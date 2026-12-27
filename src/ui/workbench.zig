@@ -1,0 +1,535 @@
+const std = @import("std");
+const ui = @import("nanoui").ui;
+const Chat = @import("../core/chat.zig");
+const Workbench = @This();
+
+allocator: std.mem.Allocator,
+threads: std.ArrayList(*Thread) = .empty,
+active: usize = 0,
+composer: @import("composer.zig") = .{},
+palette: @import("theme.zig").Palette = undefined,
+search: ui.TextBuffer = .{},
+collapsed: bool = false,
+compact_menu: bool = false,
+appearance: ?bool = null,
+settings: @import("settings.zig"),
+store: ?@import("../core/sessions.zig") = null,
+storage_warning: []const u8 = "",
+next_id: usize = 0,
+confirm_delete: ?usize = null,
+delete_pending: bool = false,
+files: @import("files.zig") = .{},
+command_env: @import("../core/command.zig").Environment = .{},
+
+const Thread = struct {
+    chat: Chat,
+    draft: ui.TextBuffer = .{},
+    id: usize,
+    visited: i64 = 0,
+    page_end: ?usize = null,
+    jump_to_latest: bool = false,
+
+    fn title(t: *Thread) []const u8 {
+        if (t.chat.history.items.len == 0) return "新对话";
+        var lines = std.mem.tokenizeAny(u8, t.chat.history.items[0].content, "\r\n");
+        const first = std.mem.trim(u8, lines.next() orelse "新对话", " \t");
+        var it = std.unicode.Utf8View.initUnchecked(first).iterator();
+        return it.peek(32);
+    }
+};
+
+pub fn start(s: *Workbench, chat: Chat) !void {
+    const t = try s.allocator.create(Thread);
+    errdefer s.allocator.destroy(t);
+    t.* = .{ .chat = chat, .id = s.next_id };
+    t.chat.command_env = s.command_env;
+    s.next_id += 1;
+    s.confirm_delete = null;
+    try s.threads.append(s.allocator, t);
+    s.active = s.threads.items.len - 1;
+    s.search.clear();
+}
+
+pub fn restore(s: *Workbench, io: std.Io) !void {
+    const Store = @import("../core/sessions.zig");
+    s.store = try Store.open(s.allocator, io, s.settings.path);
+    errdefer {
+        s.store.?.close();
+        s.store = null;
+    }
+    try s.store.?.restore(s);
+}
+
+pub fn shutdown(s: *Workbench) !void {
+    for (s.threads.items) |t| t.chat.cancel();
+    for (s.threads.items) |t| try t.chat.finish();
+    if (s.delete_pending) try s.removeActive();
+    if (s.store) |*store| try store.flush(s);
+}
+
+fn removeActive(s: *Workbench) !void {
+    s.delete_pending = false;
+    const index = s.active;
+    const t = s.threads.items[index];
+    if (t.id != s.confirm_delete or t.chat.job != null) return;
+    if (s.threads.items.len == 1) try s.start(.{ .allocator = s.allocator, .io = t.chat.io, .config = t.chat.config });
+    _ = s.threads.orderedRemove(index);
+    s.active = @min(index, s.threads.items.len - 1);
+    s.confirm_delete = null;
+    s.search.clear();
+    t.chat.deinit();
+    t.draft.deinit();
+    s.allocator.destroy(t);
+}
+
+fn checkpoint(s: *Workbench, c: *ui.Context) void {
+    const store = if (s.store) |*store| store else return;
+    const pending = store.tick(s) catch {
+        store.failed = true;
+        c.changed = true;
+        return;
+    };
+    if (pending) c.frameIn(0.1);
+}
+
+pub fn deinit(s: *Workbench) void {
+    s.files.deinit();
+    if (s.store) |*store| store.close();
+    for (s.threads.items) |t| {
+        t.chat.deinit();
+        t.draft.deinit();
+        s.allocator.destroy(t);
+    }
+    s.threads.deinit(s.allocator);
+    s.search.deinit();
+    s.composer.deinit();
+    s.settings.deinit(s.allocator);
+}
+
+fn logo(c: *ui.Context, size: f32) void {
+    _ = ui.image(c, .{ .key = if (c.theme.dark) "tanit-dark" else "tanit", .bytes = if (c.theme.dark) @embedFile("tanit-dark") else @embedFile("tanit-logo"), .box = .{ .w = size, .h = size }, .radius = 0 });
+}
+
+fn dot(c: *ui.Context, color: ui.Color) void {
+    ui.div(c).size(6, 6).roundedFull().bg(color).end();
+}
+
+fn action(c: *ui.Context, box: ui.Div, label: []const u8, selected: bool) bool {
+    c.addA11y(box.index, .button, label, "", selected, true);
+    const it = c.interact(box.index, .{ .focusable = true });
+    if (it.hovered or it.focus_visible) _ = box.bg(c.theme.accent.alpha(0.12));
+    if (it.clicked) c.changed = true;
+    return it.clicked;
+}
+
+fn iconButton(c: *ui.Context, icon: []const u8, label: []const u8) bool {
+    const button = ui.div(c).control().size(30, 30).center().rounded(7).tooltip(label, .{});
+    defer button.end();
+    ui.icon(c, icon, .{ .size = 15, .color = c.theme.muted });
+    return action(c, button, label, false);
+}
+
+fn newButton(s: *Workbench, c: *ui.Context, compact: bool) void {
+    const t = s.threads.items[s.active];
+    const clicked = if (compact) iconButton(c, "square.and.pencil", "新建对话") else ui.button(c, "新建对话", .{ .icon = "square.and.pencil", .variant = .ghost, .size = 14, .focusable = true }).clicked;
+    if (!clicked) return;
+    s.compact_menu = false;
+    if (t.chat.history.items.len > 0 or t.draft.text().len > 0 or t.chat.project.len > 0) {
+        s.start(.{ .allocator = s.allocator, .io = t.chat.io, .config = t.chat.config }) catch |err| {
+            t.chat.failure = err;
+            return;
+        };
+    }
+    if (s.settings.catalog.active.model.len != 0) s.composer.model.set(s.settings.catalog.active.model);
+    s.threads.items[s.active].draft.focus();
+}
+
+fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
+    const rail = ui.div(c).column().w(width).hFull().p(12).gap(10);
+    defer rail.end();
+    {
+        const brand = ui.div(c).row().wFull().itemsCenter().gap(8).pl(if (@import("builtin").os.tag == .macos) 66 else 4).h(32).windowDrag();
+        defer brand.end();
+        logo(c, 26);
+        ui.text(c, "Tanit", .{ .size = 16, .weight = .bold });
+        ui.div(c).grow().end();
+        if (iconButton(c, "sidebar.left", "收起侧栏")) {
+            if (c.size.w >= 800) s.collapsed = true;
+            s.compact_menu = false;
+        }
+    }
+    s.newButton(c, false);
+    {
+        const search = ui.div(c).row().itemsCenter().wFull().gap(7).px(10).h(32).rounded(8).bg(c.theme.text.alpha(0.05));
+        defer search.end();
+        ui.icon(c, "magnifyingglass", .{ .size = 13, .color = c.theme.muted });
+        _ = ui.textField(c, &s.search, .{ .bare = true, .size = 13, .width = .fill, .placeholder = "搜索对话" });
+    }
+    {
+        const section = ui.div(c).row().wFull().px(6).pt(10).justifyBetween();
+        defer section.end();
+        ui.text(c, "对话", .{ .size = 12, .weight = .medium, .color = c.theme.muted });
+        ui.text(c, c.print("{d}", .{s.threads.items.len}), .{ .size = 12, .color = c.theme.muted });
+    }
+    ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 3 });
+    var found = false;
+    var i = s.threads.items.len;
+    while (i > 0) {
+        i -= 1;
+        const t = s.threads.items[i];
+        const title = t.title();
+        if (std.ascii.findIgnoreCase(title, s.search.text()) == null) continue;
+        found = true;
+        const selected = i == s.active;
+        ui.keyInt(c, t.id);
+        const row = ui.div(c).row().control().wFull().h(34).px(12).gap(10).itemsCenter().rounded(8).clip();
+        defer row.end();
+        if (selected) _ = row.bg(c.theme.surface.alpha(0.82));
+        if (action(c, row, title, selected)) {
+            s.active = i;
+            t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
+            s.confirm_delete = null;
+            s.compact_menu = false;
+        }
+        dot(c, if (t.chat.job != null) c.theme.success else if (selected) c.theme.accent else c.theme.muted.alpha(0.32));
+        ui.text(c, title, .{ .size = 13, .weight = if (selected) .semibold else .regular, .truncate = .ellipsis });
+    }
+    if (!found) ui.text(c, "没有匹配的对话", .{ .size = 13, .color = c.theme.muted });
+    ui.end(c);
+    ui.div(c).wFull().h(1).bg(c.theme.text.alpha(0.08)).end();
+    const footer = ui.div(c).row().wFull().itemsCenter().gap(8).px(7).h(26);
+    defer footer.end();
+    if (ui.button(c, "设置", .{ .icon = "gearshape", .variant = .ghost, .focusable = true }).clicked) {
+        s.compact_menu = false;
+        s.settings.show(if (s.settings.catalog.active.endpoint.len == 0) .endpoint else .appearance);
+    }
+    ui.div(c).grow().end();
+    if (iconButton(c, if (c.theme.dark) "sun.max" else "moon", if (c.theme.dark) "切换浅色" else "切换深色")) s.appearance = !c.theme.dark;
+}
+
+fn promptsRow(t: *Thread, c: *ui.Context, first: usize, end: usize) void {
+    const chips = ui.div(c).row().itemsCenter().gap(8);
+    defer chips.end();
+    const prompts = [_][2][]const u8{
+        .{ "审查当前改动", "请审查以下改动，指出潜在缺陷和缺失的测试：" },
+        .{ "排查构建报错", "请根据以下构建日志定位根因并给出修复步骤：" },
+        .{ "梳理架构方案", "请根据以下需求梳理架构方案和实现步骤：" },
+        .{ "整理开发文档", "请将以下内容整理成简洁的开发文档：" },
+    };
+    for (prompts[first..end]) |prompt| {
+        const chip = ui.div(c).row().control().px(15).py(8).roundedFull().border(c.theme.border);
+        defer chip.end();
+        if (action(c, chip, prompt[0], false)) {
+            const existing = t.draft.text();
+            const separator = if (existing.len == 0 or existing[existing.len - 1] == '\n') "" else "\n";
+            _ = t.draft.insert(existing.len, c.print("{s}{s}", .{ separator, prompt[1] }));
+            t.draft.want_caret = t.draft.text().len;
+            t.draft.focus();
+        }
+        ui.text(c, prompt[0], .{ .size = 13, .color = c.theme.muted });
+    }
+}
+
+fn message(s: *Workbench, c: *ui.Context, user: bool, content: []const u8) void {
+    if (user) {
+        const row = ui.div(c).column().wFull().itemsEnd().pl(42);
+        defer row.end();
+        const bubble = ui.div(c).column().rounded(15).px(14).py(9).bg(s.palette.bubble);
+        c.node(bubble.index).style.selectable = true;
+        defer bubble.end();
+        ui.text(c, content, .{ .wrap = true, .size = 15, .leading = 1.35 });
+    } else {
+        const block = ui.div(c).column().wFull().gap(10);
+        defer block.end();
+        const body = ui.div(c).column().wFull();
+        c.node(body.index).style.selectable = true;
+        ui.markdown.view(c, content, .{ .wrap = true, .size = 15, .leading = 1.5 }, .{ .code_background = s.palette.inset });
+        body.end();
+        const footer = ui.div(c).row().itemsCenter().gap(8);
+        defer footer.end();
+        ui.text(c, "Tanit", .{ .size = 12, .color = c.theme.muted });
+        if (ui.button(c, "复制回复", .{ .size = 12, .icon = "doc.on.doc", .variant = .ghost, .focusable = true }).clicked) {
+            c.clipboard.write(c.clipboard.ctx, content);
+        }
+    }
+}
+
+fn status(chat: *Chat, c: *ui.Context) []const u8 {
+    if (chat.stopping()) return "正在停止…";
+    if (chat.approval != null) return "等待工具审批";
+    if (chat.running_command) return "正在执行项目命令…";
+    if (chat.project.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and chat.job == null) return "当前模型未启用工具调用，请在模型与端点中配置。";
+    if (chat.job != null) return "正在生成…";
+    const err = chat.failure orelse return "";
+    return switch (err) {
+        error.MissingEndpoint => "请在设置中的“模型与端点”配置服务。",
+        error.InvalidConfig => "请检查端点地址和密钥格式。",
+        error.QueryNotAllowed => "请移除端点查询参数，密钥应单独填写。",
+        error.InsecureEndpoint => "远程端点必须使用 HTTPS。",
+        error.MissingModel => "请输入模型名称。",
+        error.MissingKey => "请在模型与端点中重新填写此服务的 API 密钥并保存。",
+        error.EndpointChanged => "端点已更改。请切回原端点继续，或新建对话。",
+        error.EmptyMessage => "请输入消息。",
+        error.ContextTooLarge => "本轮消息超过发送上限，请缩短输入、减少工具输出或调整模型配置。",
+        error.ProjectSelection => "无法打开项目选择器。",
+        error.ToolsDisabled => "工具未启用。请在新对话中选择项目并使用支持工具的模型。",
+        error.ToolDenied => "已拒绝工具请求，本轮已结束。",
+        error.ToolLimit => "已达到单轮工具调用上限。",
+        error.InvalidPath => "工具路径无效，未访问文件。",
+        error.ParallelCalls => "当前仅支持顺序调用工具。",
+        error.InvalidToolCall, error.IncompleteToolCall, error.UnknownTool, error.DuplicateCall => "模型返回了无效、不完整或重复的工具调用。",
+        error.Canceled => "已停止",
+        error.Truncated => "已达到模型输出长度限制。",
+        error.HttpStatus => c.print("请求失败（HTTP {d}），请检查端点、密钥和模型。", .{chat.http_status}),
+        error.InvalidStream, error.StreamTooLong => "无法解析模型返回的数据。",
+        error.TlsInitializationFailed, error.CertificateBundleLoadFailure => "无法建立安全连接，请检查服务器证书和系统时间。",
+        error.ProviderError, error.UnsupportedFinish => "模型未能完成回答。",
+        error.EmptyResponse => "模型没有返回文本。",
+        error.EndOfStream, error.ReadFailed => "连接中断，已保留收到的内容。",
+        error.OutOfMemory, error.ConcurrencyUnavailable => "系统资源不足，无法继续。",
+        else => "请求失败，请检查网络、端点和证书。",
+    };
+}
+
+fn launch(s: *Workbench, c: *ui.Context, t: *Thread, width: f32) void {
+    const small = c.size.h < 530 or (width < 490 and c.size.h < 610);
+    const group = ui.div(c).column().sizeFull().center().gap(if (small) 9 else 18).pb(@max(0, (c.size.h - 500) * 0.36));
+    defer group.end();
+    if (!small) logo(c, 52);
+    ui.text(c, "今天想做什么？", .{ .size = if (small) 20 else 26, .weight = .semibold });
+    ui.key(c, c.print("composer-{d}", .{t.id}));
+    s.composer.draw(c, s.palette, &t.chat, &t.draft, @min(width, 680));
+    if (width < 490) {
+        promptsRow(t, c, 0, 2);
+        promptsRow(t, c, 2, 4);
+    } else promptsRow(t, c, 0, 4);
+}
+
+pub fn view(s: *Workbench, c: *ui.Context) void {
+    if (s.delete_pending) s.removeActive() catch |err| {
+        s.threads.items[s.active].chat.failure = err;
+    };
+    defer s.checkpoint(c);
+    // NanoUI 0.16.3 on macOS recomputes cursor_text from selectable lines
+    // between frames, excluding editors. An explicit cursor lasts until the next frame.
+    defer if (@import("builtin").os.tag == .macos and c.cursor == null and c.cursor_text and c.hot_index < c.nodes.items.len) {
+        const hit = c.nodes.items[c.hot_index];
+        if (hit.id == c.hot and hit.text_input) c.cursor = .text;
+    };
+    for (s.threads.items) |t| {
+        if (t.chat.job == null) continue;
+        t.chat.poll() catch |err| {
+            t.chat.cancel();
+            t.chat.failure = err;
+        };
+        c.frameIn(0.033);
+    }
+    s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
+    s.settings.poll(s, c);
+    if (s.files.editor.active) return s.files.editor.view(c, s.files.job.?);
+    if (!s.settings.visible and (s.composer.configure or c.shortcut(.{ .key = ',', .cmd = true }) or c.shortcut(.{ .key = ',', .ctrl = true }))) {
+        s.composer.configure = false;
+        s.composer.open = false;
+        s.compact_menu = false;
+        s.settings.show(.endpoint);
+        c.changed = true;
+    }
+    if (s.settings.visible) {
+        ui.key(c, "settings");
+        return s.settings.view(c, s);
+    }
+    const wide = c.size.w >= 800;
+    const rail: f32 = if (wide and !s.collapsed) 236 else 0;
+    const root = ui.div(c).row().sizeFull().p(8).bg(c.theme.background);
+    defer root.end();
+    if (!wide and s.compact_menu) {
+        const shade = ui.div(c).fixed().sizeFull().layer(5).bg(ui.Color.black.alpha(0.22)).occlude();
+        if (shade.clicked() or c.shortcut(.{ .key = ui.Shortcut.escape })) s.compact_menu = false;
+        shade.end();
+        const drawer = ui.div(c).fixed().w(236).hFull().layer(6).bg(c.theme.background).occlude().shadowLg();
+        defer drawer.end();
+        s.sidebar(c, 236);
+    }
+    if (wide) s.compact_menu = false;
+    if (rail > 0) s.sidebar(c, rail);
+    const current = s.threads.items[s.active];
+    s.files.update(c, current.id, current.chat.project);
+    const available = c.size.w - rail - 16;
+    const file_width: f32 = if (s.files.owner == current.id) @min(470, @max(340, available * 0.41)) else 0;
+    if (file_width > 0 and available - file_width < 420) return s.files.view(c, &current.chat, &current.draft, available);
+    defer if (file_width > 0 and s.files.owner == current.id and current.chat.project.len != 0) {
+        ui.div(c).w(8).end();
+        s.files.view(c, &current.chat, &current.draft, file_width);
+    };
+    ui.key(c, "stage");
+    const panel = ui.div(c).column().sizeFull().grow().rounded(12).bg(c.theme.surface).border(c.theme.border).clip().itemsCenter().pb(16);
+    defer panel.end();
+    {
+        const mac = @import("builtin").os.tag == .macos;
+        const header = ui.div(c).row().wFull().h(44).pl(if (mac and rail == 0) 76 else 16).pr(if (mac) 16 else 144).itemsCenter().gap(8).windowDrag();
+        defer header.end();
+        if (rail == 0) {
+            if (iconButton(c, "sidebar.left", "展开侧栏")) {
+                if (wide) s.collapsed = false else s.compact_menu = true;
+            }
+            s.newButton(c, true);
+        }
+        ui.text(c, s.threads.items[s.active].title(), .{ .weight = .semibold, .truncate = .ellipsis });
+        const selected = s.threads.items[s.active];
+        const had_project = selected.chat.project.len != 0;
+        @import("project.zig").select(c, &selected.chat, s.threads.items, selected.id);
+        if (!had_project and selected.chat.project.len != 0) selected.visited = std.Io.Timestamp.now(selected.chat.io, .real).toMilliseconds();
+        if (selected.chat.project.len != 0 and ui.button(c, "文件", .{ .variant = if (s.files.owner == selected.id) .secondary else .ghost, .size = 12, .focusable = true }).clicked) {
+            s.files.toggle(c, selected.id, &selected.chat);
+        }
+        ui.div(c).grow().end();
+        if (selected.chat.job == null and (selected.chat.history.items.len > 0 or selected.draft.text().len > 0 or s.threads.items.len > 1)) {
+            if (s.confirm_delete == selected.id) {
+                if (ui.button(c, "取消", .{ .variant = .ghost, .size = 12 }).clicked) s.confirm_delete = null;
+                if (ui.button(c, "确认删除", .{ .size = 12 }).clicked) {
+                    s.delete_pending = true;
+                    c.changed = true;
+                }
+            } else if (iconButton(c, "trash", "删除对话")) s.confirm_delete = selected.id;
+        }
+    }
+    const t = s.threads.items[s.active];
+    const width = @min(740, available - 32 - file_width - @as(f32, if (file_width > 0) 8 else 0));
+    const warning = if (s.store != null and s.store.?.failed) "会话保存失败，请检查存储空间和目录权限。" else s.storage_warning;
+    if (warning.len != 0) ui.text(c, warning, .{ .color = c.theme.danger, .size = 12, .wrap = true });
+    const notice = if (t.chat.changedEndpoint()) "端点已更改。请切回原端点继续，或新建对话。" else status(&t.chat, c);
+    if (notice.len != 0) {
+        const failed = if (t.chat.failure) |err| err != error.Canceled else false;
+        const banner = ui.div(c).w(width).h(22).center();
+        defer banner.end();
+        ui.text(c, notice, .{ .size = 12, .color = if (failed) c.theme.danger else c.theme.muted, .truncate = .ellipsis });
+    }
+    if (t.chat.history.items.len == 0) return s.launch(c, t, width);
+    if (!s.compact_menu and !s.composer.open and (c.shortcut(.{ .key = 'j', .cmd = true, .shift = true }) or c.shortcut(.{ .key = 'j', .ctrl = true, .shift = true }))) {
+        t.page_end = null;
+        t.jump_to_latest = true;
+    }
+    const history = t.chat.history.items;
+    const end = t.page_end orelse history.len;
+    const first_visible = pageStart(history, end);
+    if (first_visible > 0 or t.page_end != null) {
+        const nav = ui.div(c).row().w(width).itemsCenter().gap(5);
+        defer nav.end();
+        if (ui.button(c, "更早消息", .{ .size = 12, .disabled = first_visible == 0, .focusable = true }).clicked) t.page_end = first_visible;
+        if (t.page_end != null) {
+            if (ui.button(c, "较新消息", .{ .size = 12, .focusable = true }).clicked) t.page_end = nextPage(history, end);
+            if (ui.button(c, "回到最新", .{ .size = 12, .variant = .ghost, .focusable = true }).clicked) {
+                t.page_end = null;
+                t.jump_to_latest = true;
+            }
+        }
+        if (width > 460) ui.text(c, c.print("第 {d}–{d} 条，共 {d} 条", .{ first_visible + 1, end, history.len }), .{ .size = 12, .color = c.theme.muted });
+    }
+    const scroll = ui.scrollBox(c, .{ .width = .{ .px = width }, .height = .fill, .grow = 1, .gap = 22, .follow_end = s.settings.follow and end == history.len, .padding = .xy(0, 20) }, c.print("timeline-{d}-{d}", .{ t.id, if (end == history.len) 0 else end }));
+    // Navigation changes the scroll box ID. Target the new page, not the one being left.
+    if (t.jump_to_latest and end == history.len) {
+        ui.scrollToEnd(c, scroll);
+        t.jump_to_latest = false;
+    }
+    var request_index: usize = 0;
+    while (request_index < t.chat.sent_requests.items.len and t.chat.sent_requests.items[request_index].end <= first_visible) request_index += 1;
+    var outcome_index: usize = 0;
+    while (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end <= first_visible) outcome_index += 1;
+    for (history[first_visible..end], first_visible..) |m, index| {
+        ui.keyInt(c, index);
+        if (m.role != .tool and m.content.len != 0) s.message(c, m.role == .user, m.content);
+        if (m.role == .tool or m.tool_calls != null) @import("project.zig").activity(c, m);
+        if (request_index < t.chat.sent_requests.items.len and t.chat.sent_requests.items[request_index].end == index + 1) {
+            sentDetails(c, &t.chat, request_index);
+            request_index += 1;
+        }
+        if (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end == index + 1) {
+            const outcome = t.chat.outcomes.items[outcome_index];
+            outcome_index += 1;
+            const reason: []const u8 = switch (outcome.kind) {
+                .complete => continue,
+                .stopped => "本轮已停止",
+                .truncated => "回复已截断 · 达到模型输出限制",
+                .denied => "本轮已结束 · 工具请求被拒绝",
+                .tool_limit => "本轮已结束 · 达到工具调用上限",
+                .context_limit => "本轮已结束 · 超出上下文预算",
+                .failed => if (outcome.http_status == 0) "本轮请求失败" else c.print("本轮请求失败 · HTTP {d}", .{outcome.http_status}),
+            };
+            ui.text(c, reason, .{ .size = 12, .color = if (outcome.kind == .failed) c.theme.danger else c.theme.muted, .wrap = true });
+        }
+    }
+    if (end == history.len and t.chat.reply.items.len > 0) s.message(c, false, t.chat.reply.items);
+    ui.end(c);
+    ui.key(c, c.print("composer-{d}", .{t.id}));
+    const dock = ui.div(c).column().w(width);
+    defer dock.end();
+    if (!ui.scrollAtEnd(c, scroll)) {
+        const jump = ui.div(c).absolute().offset(width / 2 - 37, -36).layer(2);
+        defer jump.end();
+        if (ui.button(c, "回到底部", .{ .size = 12, .focusable = true }).clicked) ui.scrollToEnd(c, scroll);
+    }
+    @import("project.zig").approval(c, &t.chat);
+    ui.key(c, "input");
+    s.composer.draw(c, s.palette, &t.chat, &t.draft, width);
+    if (t.chat.history.items.len != history.len) {
+        t.page_end = null;
+        t.jump_to_latest = true;
+    }
+}
+
+fn sentDetails(c: *ui.Context, chat: *Chat, index: usize) void {
+    const record = chat.sent_requests.items[index];
+    ui.key(c, c.print("sent-{d}", .{index}));
+    const box = ui.div(c).column().wFull().gap(5);
+    defer box.end();
+    const state = c.state(struct { open: bool = false }, "sent");
+    const label = if (record.first == 0) c.print("发送详情 · {s} · {d} 条消息", .{ record.model, record.end }) else c.print("发送详情 · 已省略最早 {d} 条消息", .{record.first});
+    if (ui.button(c, label, .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) state.open = !state.open;
+    if (!state.open) return;
+    const usage = if (record.usage) |u| c.print("供应商报告的 Token：输入 {s} · 输出 {s} · 总计 {s}", .{
+        if (u.prompt_tokens) |n| c.print("{d}", .{n}) else "—",
+        if (u.completion_tokens) |n| c.print("{d}", .{n}) else "—",
+        if (u.total_tokens) |n| c.print("{d}", .{n}) else "—",
+    }) else "暂无供应商报告的 Token 用量";
+    ui.text(c, usage, .{ .size = 12, .wrap = true, .color = c.theme.muted });
+    const target = if (chat.changedEndpoint()) record.destination else chat.config.endpoint;
+    ui.text(c, c.print("模型：{s}\n目标：{s}\n请求正文：{d} 字节 · 工具：{s}\n发送范围：第 {d} 至 {d} 条消息", .{ record.model, target, record.body_bytes, if (record.tools) "已启用" else "未启用", record.first + 1, record.end }), .{ .size = 12, .wrap = true, .color = c.theme.muted });
+    _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = 155 }, .gap = 6 }, c.print("sent-body-{d}", .{index}));
+    defer ui.end(c);
+    for (chat.history.items[record.first..record.end], record.first + 1..) |message_item, n| {
+        const role: []const u8 = switch (message_item.role) {
+            .user => "用户",
+            .assistant => "助手",
+            .tool => "工具",
+        };
+        ui.text(c, c.print("{d} · {s}", .{ n, role }), .{ .size = 12, .weight = .semibold });
+        if (message_item.tool_calls) |calls| ui.text(c, c.print("{s} · {s}\n{s}", .{ calls[0].id, calls[0].function.name, calls[0].function.arguments }), .{ .size = 12, .wrap = true, .mono = true });
+        if (message_item.tool_call_id) |id| ui.text(c, id, .{ .size = 12, .color = c.theme.muted });
+        if (message_item.content.len != 0) ui.text(c, message_item.content, .{ .size = 12, .wrap = true, .mono = true });
+    }
+}
+
+const turns_per_page = 24;
+const Message = @import("../core/provider.zig").Message;
+
+fn pageStart(history: []const Message, end: usize) usize {
+    var remaining: usize = turns_per_page;
+    var i = end;
+    while (i > 0) {
+        i -= 1;
+        if (history[i].role != .user) continue;
+        remaining -= 1;
+        if (remaining == 0) return i;
+    }
+    return 0;
+}
+
+fn nextPage(history: []const Message, end: usize) ?usize {
+    var count: usize = 0;
+    for (history[end..], end..) |m, i| {
+        if (m.role != .user) continue;
+        if (count == turns_per_page) return i;
+        count += 1;
+    }
+    return null;
+}

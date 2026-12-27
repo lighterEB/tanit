@@ -1,76 +1,76 @@
 # Desktop and Agent Architecture
 
-This document describes the first milestone (M1), not a list of implemented features. See the [verification log](progress.md) for tested behavior.
+## M1: streaming chat
 
-## Boundaries
-
-The agent core is an independent Zig implementation. It does not use Pi Runtime, Bun, or NanoUI. It must build and run tests without a desktop window. The desktop app uses NanoUI for its interface and runs network I/O, streaming, and tools on a background worker.
-
-The following paths describe possible responsibilities. Create files only when needed.
+The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS, JSON, and cancellable I/O. The desktop app supplies an allocator and `std.Io` and owns the environment configuration until all requests have stopped.
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main.zig` | Application startup, allocators, and shutdown |
-| `src/core/types.zig` | Messages, tool calls, results, and agent events |
-| `src/core/sse.zig` | Server-sent event parsing |
-| `src/core/provider.zig` | HTTP requests and streaming responses |
-| `src/core/tools.zig` | Tool execution |
-| `src/core/session.zig` | Append-only session history and recovery |
-| `src/core/loop.zig` | Model turns, tool results, cancellation, and failure handling |
-| `src/ui/wake.zig` | Platform-specific wake-up of the UI thread |
-| `src/ui/app_state.zig` | Session view state, event queue, and worker lifecycle |
-| `src/ui/chat_view.zig` | Message list and multiline input |
+| `src/main.zig` | Window and app lifetime, startup configuration, and initial conversation |
+| `src/config.zig` | Profile ownership, startup precedence, and atomic local settings replacement |
+| `src/ui/settings.zig` | Settings navigation, profile editing, isolated connection test, and background save |
+| `src/ui/workbench.zig` | Responsive sidebar, threads, centered launcher, quick prompts, Markdown timeline, and status messages |
+| `src/ui/composer.zig` | Shared model ID popover, multiline input, send and stop controls |
+| `src/ui/theme.zig` | Moonstone and Obsidian palettes, NanoUI theme and focus colors |
+| `src/core/chat.zig` | In-memory conversation, one active request per thread, cancellation, and ownership of streamed text |
+| `src/core/calls.zig`, `src/core/agent.zig` | Bounded tool-call assembly, approval sequencing and correlated continuation |
+| `src/core/tools.zig`, `src/core/workspace.zig` | Tool schema, per-turn read baseline, scoped traversal, bounded text I/O and atomic file replacement |
+| `src/core/git.zig`, `src/ui/files.zig` | Background directory/preview loads, local filtering and fixed-argument Git review |
+| `src/ui/project.zig` | Directory selection, one-time approval and expandable result records |
+| `src/core/instructions.zig`, `src/ui/editor.zig` | Project guidance discovery, editable draft inclusion and local file editing |
+| `src/core/provider.zig` | Endpoint validation, Chat Completions POST, response status and JSON chunk interpretation |
+| `src/core/sse.zig` | SSE event framing independent of network read boundaries |
+| `src/core/discovery.zig` | Cancellable same-service model listing; owns URL, credential copy and results until dismissed. Rejects redirects and limits the JSON body to 1 MiB. |
 
-## Agent loop
+### Request and response
 
-A user message moves the agent from `idle` to `streaming`. The worker collects text and tool-call fragments. If the model requests tools, the agent enters `running_tools`, executes the calls in order, and sends the results back in the next streaming request. A completed turn returns to `idle`. Cancellation and unrecoverable failures end the turn as `cancelled` or `failed`.
+Each send snapshots the model name and appends a user message. The worker serializes the model ID, conversation, and `stream: true` as JSON. The endpoint is a full URL; see [configuration](../README.md#connect-a-model). Requests use one connection per inference step, with no redirects or automatic retries. The key is sent only in an optional authorization header. Error messages do not echo response bodies or credentials.
 
-- **Cancellation:** The UI sets a shared `std.atomic.Value(bool)`. The worker checks it while reading the stream and waiting for child processes. On cancellation, it stops work, terminates active child processes, and releases buffers.
-- **Errors:** Distinguish configuration, network, HTTP, and SSE parsing errors from tool failures and cancellation. Return tool failures to the model as structured results so it can decide how to proceed.
-- **Shutdown:** Signal cancellation and join the worker before destroying UI state. Make ownership and allocator lifetimes explicit, using `defer` and `errdefer` for cleanup.
+SSE data lines are assembled before decoding JSON, including when a UTF-8 character spans HTTP chunks. The parser accepts LF and CRLF, skips comments, and limits each line and event to 1 MiB. Only the first choice's text is displayed. `finish_reason: stop` or `[DONE]` ends a nonempty reply. A length limit, unsupported finish reason, provider error, invalid event, or premature EOF is not a normal completion.
 
-## Model endpoint
+### Stream accounting
 
-M1 targets one configurable OpenAI-compatible Chat Completions endpoint with SSE streaming. Read the endpoint URL, model name, and credentials from environment variables or untracked local configuration. Never hardcode credentials.
+Only profiles with `include_usage` enabled send `stream_options.include_usage`. The parser accepts nonnegative integer counts during the stream and on the final choice. If requested and absent on that choice, it waits up to one second for one usage-only event. The read is cancellable and joined before releasing the HTTP reader. Missing or malformed optional accounting does not change a finished choice into a failed generation. The worker attaches the counts under the job mutex to the latest sequential POST. Polling refreshes the last copied record before appending new requests, and the session revision includes the latest usage. Older snapshots default to unknown usage. No tokenizer or cost estimate is implied.
 
-Handle `delta.content`, `delta.tool_calls`, `finish_reason`, error responses, and `[DONE]`. Introduce additional protocol abstractions only when another provider requires them.
+### Tool loop
 
-## Tools
+`src/core/context.zig` counts serialized message bytes and selects the latest contiguous suffix starting at a user message for each inference step. No tool pair is split. Each profile carries a 32, 128 (default) or 512 KiB byte limit on encoded messages, not the full request or token count. The composer reserves space for the draft and previews omissions. The worker takes a snapshot of the budget and applies it again after each tool result. An oversized current turn stops before the next network write. After a complete request body write, the worker publishes a half-open message range, byte count, model ID, host/port and tool flag. This records a local send, not server acceptance. The UI resolves the original URL only while the current profile matches the thread fingerprint. Session records refer to immutable messages rather than duplicating prompt text, credentials or URL paths.
 
-| Tool | Behavior |
-| --- | --- |
-| `read` | Read a range of lines. Limit bytes and lines and indicate truncation. |
-| `write` | Create or overwrite a file, creating parent directories as needed. |
-| `edit` | Replace a unique exact match. Report an error if there are zero or multiple matches. |
-| `bash` | Capture stdout and stderr, limit output, and terminate the process on cancellation. |
+Only a project thread using the exact model marked tool-capable advertises `read_file`, `search_project`, `edit_file`, `create_file` and `run_command`. The independent Zig worker accepts one function call per round and at most four calls per send. It assembles index-zero fragments (128 KiB arguments), requires an explicit `tool_calls` finish, validates JSON and rejects duplicate IDs within the turn. Incomplete calls never run. An interruptible event waits for a one-time decision. Denial ends the turn with a local tool result; approval allows one operation and a continuation with the original call ID. Failure results are distinguished from file contents. No worker retains a UI handle.
 
-Resolve file operations relative to the active workspace and define which paths are allowed. Permission prompts for sensitive operations remain a separate design task. Use `/bin/sh -c` on macOS. Evaluate `cmd.exe /c` and `pwsh -NoProfile -Command` on Windows hardware before choosing a Windows shell.
+Edits require the last successful read from this turn, one nonempty unique match, a writable regular file with a single link and the same bytes immediately before replacement. Creates use atomic no-clobber publication. Writes exclude `.git` components. Atomic replacement is not compare-and-swap: external writers can still race the final rename and extended attributes are not preserved. Use trusted projects only.
 
-## Session storage
+The file panel owns its load inputs and results independently of the conversation. A worker lists up to 2,048 entries, previews up to 64 KiB, or invokes Git with a minimal environment and bounded output. The view limits line rendering to 1,000 matches. Review is user-initiated and does not stage files or send Git output. Git can consult repository-local configuration; this is not a sandbox.
 
-Store each session in an append-only `.jsonl` file under a local user data directory or an untracked `.tanit/` directory. The first line contains `id`, `created_at`, `cwd`, and `model`. Each subsequent line records one immutable event: a user message, assistant response, tool call, tool result, error, or cancellation.
+Recent projects are derived from retained conversations, ordered by last selection and deduplicated by exact path. Selecting one binds the current empty conversation, never another thread's history. Project instructions and skill documents use explicit local discovery and preview. Only the selected snapshot is appended to the user draft; it cannot change tool permissions or trigger execution. No implicit parent-directory discovery or script loading occurs.
 
-Restore sessions by replaying records in order. Consider SQLite only if cross-session full-text search or complex queries become necessary.
+The editor borrows the loaded baseline, owns its text buffer and passes an immutable copy to the save worker. The preview adopts this copy only after the worker completes successfully. Conflicts leave the buffer open. Window-close and app-quit guards ask before discarding unsaved text. Editor buffers are not written to the session file.
 
-## Worker and UI events
+`src/core/search.zig` shares the no-follow directory and UTF-8 read routines. Searches use ASCII case-insensitive literal matching, up to 10,000 entries, a 32 MiB scan threshold for accepted text, 100 hits and an approximately 30 KB result threshold. A directory limit or traversal cutoff marks results incomplete. Name-only searches never open file bodies. See the [project guide](../README.md#working-with-a-project) for skipped entries. Local search never sends results; a tool query requires separate approval.
 
-The worker posts `text_delta`, `tool_start`, `tool_end`, `turn_done`, and `err` events to a mutex-protected `ArrayList(AgentEvent)`. The UI thread drains the queue before building a frame. View functions do not perform network or disk I/O.
+`src/core/command.zig` starts each approved shell in the project directory with a small environment allowlist, not a copy of the application environment. A separate task drains both pipes and waits for exit; the supervisor covers both phases with one deadline. Cancellation terminates the process group on macOS or a Job Object on Windows. The Windows shell starts suspended until attached to the job. Shell commands run with the user's rights and are not restricted by file-tool path checks. Do not approve untrusted scripts. Output becomes part of the conversation, including on later requests.
 
-### Waking the UI thread in NanoUI 0.16.3
+The job arena owns the transcript and approval paths. The UI drains complete assistant/tool pairs under the same mutex as streamed text. Chat reserves space for the maximum number of pairs before lending its initial history to the worker. Restoring a session checks call/result correlation and does not replay operations. A project path is not a blanket grant. Only use trusted project directories: component checks and no-follow opens are not an OS sandbox.
 
-The pinned NanoUI sources expose different capabilities on the two platforms:
+Settings edit a separate draft. The connection test owns an isolated profile and chat, so it does not transmit or mutate conversation history. Saving requires idle chats. A background task atomically replaces the settings file before the UI rebinds all chats to the new profile. The catalog owns separate credentials and budgets per profile. Credential values are not serialized. Legacy single-profile files load as anonymous profiles. A restored bearer profile cannot send or discover until its credential is supplied. See [configuration](../README.md#connect-a-model) for startup precedence.
 
-- **macOS:** `src/window.zig` and `src/ui/surface_thread_wake.zig` provide `Window.redrawFromAnyThread()`. It coalesces requests and dispatches redraws to the main queue.
-- **Windows:** `src/windows/window.zig` and `src/windows/window_show.zig` expose only the main-thread `Window.redraw()`. `src/windows/fdwatch.zig` provides `reader` and `exited` callbacks through a message window.
+### Ownership and cancellation
 
-Keep the platform difference in `src/ui/wake.zig`. On macOS, call `redrawFromAnyThread()` directly. On Windows, evaluate `nanoui.fdwatch` notifications or a timer active only during a task to request a main-thread redraw. Verify the behavior on Windows before proposing an upstream change.
+The workbench owns a separate chat and draft for each in-memory thread. It shares the model field and polls running requests even when their thread is not selected. Each timeline and composer has a distinct stable widget key. The UI owns the history and the displayed reply. While a job is active, its request borrows immutable history and endpoint configuration and owns a copy of the model ID. The worker copies text out of the per-event JSON allocation into a mutex-protected buffer. The UI uses `tryLock` to drain it, scheduling another frame with NanoUI `frameIn` every 33 ms only while active. No network worker holds a window pointer.
 
-## Desktop interface
+The timeline renders at most 24 user turns per page, including associated assistant and tool records. Older pages do not follow the streaming tail. Page position is transient per thread and does not change request ranges or the durable transcript.
 
-Use Simplified Chinese for product copy. The visual design pairs dark obsidian surfaces with cool moonstone highlights.
+Stop signals a supervisor, which cancels the request task to interrupt blocked socket reads. The UI drains remaining bytes and retains partial assistant text. Shutdown signals all chats, waits for their supervisors, drains partial replies and flushes a final snapshot before freeing configuration.
 
-- **Window:** Use `nanoui.App` and `app.newWindow` with the [light icon set](../assets/icons/README.md): `.icns` on macOS and `.ico` on Windows.
-- **Messages:** Use `ui.scroll` or `ui.scrollBox` with `ui.scrollAtEnd` and `ui.scrollToEnd` to follow streaming output when the reader is at the bottom. Render content with `ui.markdown` or `ui.richText`.
-- **Input:** Use `ui.textArea` for wrapping and automatic growth up to `max_lines`, then scroll. Return submits and Shift+Return inserts a newline.
+### Local sessions
 
-Future file management, change review, Git, and editing views should use native NanoUI controls. Do not host the entire workbench in a WebView. Evaluate an embedded browser separately using `Window.dockPage`, `WKWebView` on macOS, and `WebView2` on Windows.
+`src/core/sessions.zig` holds an exclusive, nonblocking lock on a separate file. It validates a versioned snapshot before restoring and disables writes on load failure. The workbench copies immutable snapshots on change, at most once per half second. A single background worker serializes, syncs and atomically replaces the file. This first implementation favors simple whole-file recovery and deletion over a journal; large histories still incur a full copy. Partial output between checkpoints can be lost on abnormal termination. Session storage is plaintext, not a credential store. Each completed turn records its ending message index, a bounded outcome category and any HTTP failure status separately from model messages. In-flight snapshots recover as stopped, not successful. Older snapshots without these records remain readable; recovery never reissues a request.
+
+The first send binds history to a SHA-256 fingerprint of the exact URL. Chat checks the fingerprint before appending or sending another turn, including after restart. This avoids storing a second copy of the URL but does not authenticate the server. Model changes at the same URL still send history.
+
+## Later milestones (not implemented)
+
+- **M2 — Remaining harness work:** Validate model-specific token budgets and verify tools against a live provider. No multi-agent orchestration.
+- **M3 — Remaining local work:** Verify native file changes and child-process cancellation on Windows and repeat hands-on checks on macOS.
+
+Full editor integration and a separately embedded browser are future desktop features. The main interface remains native NanoUI. See the [design guide](design.md) for the target visual specification and interactive reference prototype.

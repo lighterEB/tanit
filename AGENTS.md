@@ -4,7 +4,7 @@
 
 - Tanit is a native desktop agent workbench implemented independently in Zig.
 - The initial target platforms are Windows and macOS. Use NanoUI for the interface.
-- Study [Pi](https://github.com/badlogic/pi-mono) for harness design, [Graff](https://github.com/justrach/codegraff) for Zig engineering practices, and [NanoHarness](https://github.com/justrach/nanoharness) for desktop interactions. These projects are references, not templates for the repository layout.
+- Study [Pi](https://github.com/earendil-works/pi) for harness design, [Graff](https://github.com/justrach/codegraff) for Zig engineering practices, and [NanoHarness](https://github.com/justrach/nanoharness) for desktop interactions. These projects are references, not templates for the repository layout.
 - Draw on experience with Qingluan, but do not target migration or compatibility.
 - Respect each project's license. Do not copy Graff code or code under incompatible licenses.
 
@@ -20,6 +20,12 @@
 - Prefer the Zig standard library and existing dependencies over reimplementing available functionality.
 - Organize modules by responsibility. Avoid both monolithic files and unnecessary fragmentation.
 - Fix root causes. Do not mask defects with temporary patches or silent fallbacks.
+
+## Zig Development
+
+- Load the `zig-0-17` skill before writing, reviewing, or refactoring Zig code.
+- Target Zig 0.17.1. If the skill's 0.17.0 guidance conflicts with the pinned compiler or its bundled standard library, follow the 0.17.1 toolchain.
+- Avoid APIs specific to older or unreleased Zig versions. Verify changes with the pinned toolchain.
 
 ## Architecture
 
