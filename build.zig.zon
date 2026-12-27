@@ -1,0 +1,13 @@
+.{
+    .name = .tanit,
+    .version = "0.1.0-dev",
+    .fingerprint = 0xe8f4a2950fa16879,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .nanoui = .{
+            .url = "https://github.com/justrach/nanoui/archive/refs/tags/v0.16.3.tar.gz",
+            .hash = "nanoui-0.16.3-we0KMawDjgBepC3zrMiqZshAuFnYDSYZhLXkQaiSG60I",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}
