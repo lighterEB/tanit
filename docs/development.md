@@ -34,6 +34,14 @@ Use separate output prefixes for `zig build package -Dtarget=x86_64-macos --pref
 
 Only with permission to send two potentially billable Chat Completions requests, set `TANIT_LIVE_ENDPOINT` to a full URL and `TANIT_LIVE_MODEL` to a tool-capable model ID in the local shell. Run `zig build` and `python3 tests/live_model.py --authorized --auth none` (or `--auth bearer`). Enter any required key only in the app’s masked settings field and save it for this run. Do not run a connection probe. The script uses a temporary home and disposable project, not the user's profiles. Review and send the prepared request, approve only `read_file` for `check.txt`, and quit after the final response. On reopening, review the saved history and quit without sending. The verifier checks the random file value, original endpoint fingerprint, call/result ID, response and recovered request ranges. The script does not approve tools or send messages for you. Keep live results separate from loopback tests; check interruption, native input methods and project editing independently.
 
+## Headless checks
+
+Run `zig build -Dheadless=true`, `zig build test-core -Dheadless=true` and `python3 tests/cli.py`. The CLI fixture checks stdin, plain and JSON output, overlapping Messages blocks, project guidance, one-shot tool declarations, wrong-path and write denial, missing files and cancellation of a silent connection. No desktop or external service is used.
+
+Only with authorization to make billable requests, set `TANIT_ENDPOINT`, `TANIT_PROTOCOL`, `TANIT_MODEL` and any required `TANIT_API_KEY` privately. Run `python3 tests/live_cli.py --authorized` once per protocol. The text case lists models and checks a short reply. The tool case sends a synthetic skill and a random marker from a disposable project; it requires one read and two inference requests. Use `--case text` or `--case tool` to isolate failures. Do not include service URLs, credentials or raw responses in reports.
+
+For a CPU-only context benchmark run `zig run -O fast src/core/context_bench.zig`. Compare the same workload and compiler on an idle host. Each median covers 11 measured batches of 100 scans after warm-up. Check the returned-index checksums before comparing latency. This does not measure inference speed.
+
 ## Streaming checks
 
 `zig build test` runs the core and desktop targets with the required platform libraries. On macOS, run `zig test src/core/chat.zig -framework CFNetwork -framework CoreFoundation -lc` to exercise the core without NanoUI. The core checks use fixed SSE inputs, native proxy policy lookup and loopback HTTP, not a hosted model.

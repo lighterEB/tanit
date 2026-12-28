@@ -19,6 +19,21 @@ zig build run
 
 The first build downloads NanoUI. If the download fails with `TlsInitializationFailed`, follow the [dependency setup instructions](docs/development.md#dependency-downloads).
 
+## Headless CLI
+
+Build with `zig build -Dheadless=true` and run `zig-out/bin/tanit-cli --help`. The CLI uses the environment variables below, **not** the desktop profile, proxy or session store. Set a full endpoint and model, choose a protocol and inject the key through the environment. The CLI connects directly. Do not put credentials in arguments.
+
+```sh
+zig-out/bin/tanit-cli models --json
+printf '只回复 OK' | zig-out/bin/tanit-cli chat --timeout 30
+zig-out/bin/tanit-cli skills --project ./demo
+zig-out/bin/tanit-cli chat --project ./demo --skill verify --allow-read check.txt --json '请按技能校验文件'
+```
+
+`chat` sends one user turn. Plain text streams to stdout. `--json` returns a single result with final text, protocol, model, request and read counts, first visible text and elapsed milliseconds, and per-request usage (null when not reported). Errors go to stderr with nonzero exit status. The default inference deadline is 90 seconds.
+
+`--project` does not authorize tools. `--instructions` sends the project's `AGENTS.md`; `--skill NAME` sends only the selected `.agents/skills/NAME/SKILL.md` text, never its scripts. `--allow-read FILE` discloses the relative path to the model and authorizes at most one read of that exact UTF-8 file and transmission of its contents. Use only non-sensitive files and trusted services. No write or shell tool is available in CLI mode.
+
 ## Connect a model
 
 Open **设置 → 供应商与模型** or choose **供应商与模型** from the model popover. Search settings by keyword and press Return to open the first match.
@@ -92,6 +107,9 @@ Quit Tanit before replacing a package. Copy the entire settings directory to a p
 | `zig build run` | Build and launch Tanit. |
 | `zig build package` | Assemble the desktop package with its icon and license notices. |
 | `zig build test` | Run the test suite. |
+| `zig build test-core -Dheadless=true` | Run the agent tests without configuring the desktop. |
+| `zig build cli` | Install the separate console executable. |
+| `python3 tests/cli.py` | Run the headless loopback scenarios after building the CLI. |
 | `zig fmt --check build.zig build.zig.zon src` | Check formatting without modifying files. |
 
 See the [development guide](docs/development.md) for local setup and UI checks, the [architecture guide](docs/architecture.md) for the design of the agent and desktop app, the [design guide](docs/design.md) for the target Moonstone Minimal UI specification and interactive prototype, and the [icon guide](assets/icons/README.md) for platform assets.

@@ -24,6 +24,12 @@ The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS,
 | `src/core/sse.zig` | SSE event framing independent of network read boundaries |
 | `src/core/discovery.zig` | Cancellable same-service model listing; owns URL, credential copy and results until dismissed. Rejects redirects and limits the JSON body to 1 MiB. |
 
+### Headless host
+
+`src/cli.zig` owns one ephemeral conversation, independent of NanoUI. `Chat.waitForUpdate` waits for streamed output, an approval request, a published tool pair or completion under one deadline; the desktop retains non-blocking `poll`. The CLI has no ambient project permission. A supplied read grant narrows the advertised tool schema to one exact path. The core validates the parsed request against the grant before asking the host and removes the tool on continuation. A failed read terminates the CLI turn rather than claiming a successful result. Explicit project instructions and skills contribute text only.
+
+Messages adapters track overlapping thinking, text and tool blocks by index. Thinking and signature payloads are not emitted as assistant text. A second tool call, an unclosed block or a delta for the wrong block cannot enter the approval loop.
+
 ### Request and response
 
 Each worker snapshots the protocol and model. Chat Completions uses `messages`; Responses uses `input` with `store: false`; Anthropic Messages uses `messages` and a 4096-token output limit. Discovery and inference share the configured proxy path and protocol-specific headers. One connection per inference step, no redirects or automatic retries. Responses and Chat use optional Bearer authorization; Messages uses an optional `x-api-key` and an API version. Existing Chat fingerprints are unchanged. Other protocols bind the protocol as well as the endpoint, preventing cross-protocol history replay. Error messages do not echo response bodies or credentials.

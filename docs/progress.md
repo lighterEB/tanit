@@ -2,6 +2,13 @@
 
 Use the [release and feature WBS](superpowers/plans/2026-12-28-release-wbs.md) for proposed version scope, dependencies and acceptance checklists. Keep observed results and remaining platform gaps in this log.
 
+## Headless core and CLI — 2026-12-28
+
+- Intel macOS, Zig 0.17.1: headless install, 12 core tests, 23 desktop tests, CLI loopback, protocol, agent and session regressions passed. CLI binaries cross-built for ARM64 macOS and x64 Windows; neither cross-build was executed. No front-end changes in this pass.
+- Authorized HTTPS deployment, one model through three protocols: model discovery, short text and a disposable skill plus one exact-path read passed. Final text / tool elapsed times in ms: Chat 2241 / 3258, Responses 2718 / 6816, Messages 1921 / 4515. Each tool case returned the random file value after two requests. These are individual smoke runs, not throughput or reliability estimates. No project source or deployment secrets are required in this log.
+- Initial Messages inference rejected overlapping thinking and text blocks. Track indices independently and omit non-visible deltas. Early tool runs also encountered denied or parallel requests. Narrowing the schema to the permitted path and withdrawing it after use passed two subsequent tool runs per protocol. Parallel calls remain rejected. On a missing file the CLI now fails after one request instead of reporting a successful read.
+- Context microbenchmark versus `6b2083e`, same optimized build mode, 2,048 synthetic messages and 11 measured batches: median first-turn selection 909,939 → 512,314 ns, preview 996,783 → 495,357 ns. Selected-index checksums remained 1,301,184 and 1,301,640, respectively. The speedup applies to local context scans only. See [headless checks](development.md#headless-checks).
+
 ## Provider editor and protocol follow-up
 
 - Reproduced an untouched OpenAI template prompting on Back. After comparing against the selected preset, native Intel macOS AX playback showed Save disabled and direct return for OpenAI, Anthropic and Ollama. The settings script passed before the final narrow-layout adjustment. The 600 px scenarios for creating, activating and reopening Responses and Messages passed separately after it.
