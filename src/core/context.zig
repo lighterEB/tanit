@@ -6,6 +6,14 @@ const Allocator = std.mem.Allocator;
 pub const default_kib = 128;
 pub const choices = [_]u16{ 32, default_kib, 512 };
 
+// Extra bytes for a JSON string: short escapes add one, \u00XX adds five.
+const escape_cost = blk: {
+    var table: [256]u8 = @splat(0);
+    @memset(table[0..32], 5);
+    for ("\"\\\x08\x0c\n\r\t") |byte| table[byte] = 1;
+    break :blk table;
+};
+
 fn size(message: Message) usize {
     // Invalid UTF-8 serializes as a byte array, not a JSON string.
     if (message.role != .tool and message.tool_calls == null and message.tool_call_id == null and
@@ -13,12 +21,7 @@ fn size(message: Message) usize {
     {
         const envelope = "{\"role\":\"\",\"content\":\"\"}".len + @tagName(message.role).len;
         var bytes = envelope + message.content.len;
-        for (message.content) |byte| switch (byte) {
-            '"', '\\', 0x08, 0x0c, '\n', '\r', '\t' => bytes += 1,
-            else => if (byte < 0x20) {
-                bytes += 5; // Six bytes for \u00XX instead of one.
-            },
-        };
+        for (message.content) |byte| bytes += escape_cost[byte];
         return bytes;
     }
     var buf: [256]u8 = undefined;
@@ -41,18 +44,142 @@ pub fn preview(messages: []const Message, draft: []const u8, budget: usize) !usi
 // Keep a contiguous suffix beginning at a user message. An assistant call
 // and its result must never become orphans when pruning an older turn.
 pub fn first(messages: []const Message, budget: usize) !usize {
-    var used: usize = 1;
-    var index = messages.len;
-    var start: ?usize = null;
-    while (index > 0) {
-        index -= 1;
-        const message = messages[index];
-        if (message.content.len > budget) break;
-        used += size(message) + 1;
-        if (used > budget) break;
-        if (message.role == .user) start = index;
+    return (try Window.init(messages, budget)).start;
+}
+
+// One append-only transcript per send. After the initial scan only complete
+// tool pairs are appended; a previously omitted turn can never fit again.
+pub const Window = struct {
+    start: usize,
+    bytes: usize,
+    turn_bytes: usize,
+    budget: usize,
+
+    pub fn init(messages: []const Message, budget: usize) !Window {
+        var used: usize = 1;
+        var index = messages.len;
+        var best: ?Window = null;
+        while (index > 0) {
+            index -= 1;
+            const message = messages[index];
+            if (message.content.len > budget) break;
+            used += size(message) + 1;
+            if (used > budget) break;
+            if (message.role != .user) continue;
+            const turn_bytes = if (best) |later| later.turn_bytes else used;
+            best = .{
+                .start = index,
+                .bytes = used,
+                .turn_bytes = turn_bytes,
+                .budget = budget,
+            };
+        }
+        return best orelse error.ContextTooLarge;
     }
-    return start orelse error.ContextTooLarge;
+
+    pub fn extend(w: *Window, history: []const Message, pair: *const [2]Message) !void {
+        var added: usize = 0;
+        for (pair) |m| {
+            if (m.content.len > w.budget) return error.ContextTooLarge;
+            added += size(m) + 1;
+        }
+        if (w.turn_bytes + added > w.budget) return error.ContextTooLarge;
+        w.turn_bytes += added;
+        w.bytes += added;
+        while (w.bytes > w.budget) {
+            while (true) {
+                if (w.start + 1 == history.len) return error.ContextTooLarge;
+                w.bytes -= size(history[w.start]) + 1;
+                w.start += 1;
+                if (history[w.start].role == .user) break;
+            }
+        }
+    }
+};
+
+// Rebuild only the current turn after overflow. Reserve all assistant calls
+// and small results first, then divide the remaining space among large ones.
+pub fn rebalance(a: Allocator, w: *Window, history: []const Message, originals: []const Message, outgoing: []Message) !usize {
+    const current = history.len - 1;
+    var next = try Window.init(history[current..], w.budget);
+    next.start = current;
+    const count = originals.len / 2;
+    const costs = try a.alloc(usize, count);
+    var available = w.budget - next.bytes;
+    for (costs, 0..) |*cost, i| {
+        const overhead = size(originals[2 * i]) + 2;
+        if (overhead >= available) return error.ContextTooLarge;
+        available -= overhead;
+        cost.* = size(originals[2 * i + 1]);
+    }
+    var remaining = count;
+    while (remaining != 0) {
+        const share = available / remaining;
+        const before = remaining;
+        for (costs) |*cost| {
+            if (cost.* == 0 or cost.* > share) continue;
+            available -= cost.*;
+            cost.* = 0;
+            remaining -= 1;
+        }
+        if (remaining == before) break;
+    }
+    for (costs, 0..) |cost, i| {
+        const pair = outgoing[2 * i ..][0..2];
+        const original = originals[2 * i + 1];
+        pair[1] = if (cost == 0) original else try fitResult(a, original, available / remaining);
+        try next.extend(history, pair);
+    }
+    w.* = next;
+    return remaining;
+}
+
+const Result = struct { status: []const u8, text: []const u8 };
+
+/// Only the returned content may be arena-owned. The call and ID stay borrowed.
+pub fn compactResult(a: Allocator, window: Window, assistant: Message, result: Message) !Message {
+    const budget = window.budget -| (window.turn_bytes + size(assistant) + 2);
+    return fitResult(a, result, budget);
+}
+
+fn fitResult(a: Allocator, result: Message, budget: usize) !Message {
+    if (result.content.len <= budget and size(result) <= budget) return result;
+
+    var output = try std.json.parseFromSliceLeaky(Result, a, result.content, .{});
+    const text = output.text;
+    if (!std.unicode.utf8ValidateSlice(text)) return error.ContextTooLarge;
+
+    // Measure the nested JSON envelopes and marker once, excluding decimal digits.
+    const prefix = "\n[已省略 ";
+    const suffix = " 字节]\n";
+    var copy = result;
+    output.text = prefix ++ suffix;
+    copy.content = try std.json.Stringify.valueAlloc(a, output, .{});
+    var used = size(copy);
+    var head: usize = 0;
+    var tail = text.len;
+    while (head < tail) {
+        const from_head = head <= text.len - tail;
+        var next = if (from_head) head + 1 else tail - 1;
+        while (next < text.len and text[next] & 0xc0 == 0x80) {
+            if (from_head) next += 1 else next -= 1;
+        }
+        const part = if (from_head) text[head..next] else text[next..tail];
+        // Inner escapes are escaped again in the outer message string.
+        used += switch (escape_cost[part[0]]) {
+            1 => if (part[0] == '"' or part[0] == '\\') @as(usize, 4) else 3,
+            5 => @as(usize, 7),
+            else => part.len,
+        };
+        const omitted = tail - head - part.len;
+        if (omitted == 0 or used + std.math.log10_int(omitted) + 1 > budget) break;
+        if (from_head) head = next else tail = next;
+    }
+    if (head == 0 or tail == text.len) return error.ContextTooLarge;
+    output.text = try a.print("{s}" ++ prefix ++ "{d}" ++ suffix ++ "{s}", .{ text[0..head], tail - head, text[tail..] });
+    copy.content = try std.json.Stringify.valueAlloc(a, output, .{});
+    if (size(copy) > budget) return error.ContextTooLarge;
+    return copy;
 }
 
 // Message indexes refer to the durable transcript. Never store authorization,
@@ -65,6 +192,7 @@ pub const Sent = struct {
     destination: []const u8,
     tools: bool,
     usage: ?@import("provider.zig").Usage = null,
+    compacted_results: ?usize = null,
 
     pub fn clone(r: Sent, a: Allocator) !Sent {
         var copy = r;
@@ -91,6 +219,18 @@ test "context omits whole turns and counts escaped JSON including delimiters" {
     const bytes = try std.json.Stringify.valueAlloc(std.testing.allocator, messages[2..], .{ .emit_null_optional_fields = false });
     defer std.testing.allocator.free(bytes);
     try std.testing.expectEqual(2, try first(&messages, bytes.len));
+    for (bytes.len - 1..bytes.len + 128) |budget| {
+        var window = try Window.init(messages[0..3], budget);
+        if (budget < bytes.len) {
+            try std.testing.expectError(error.ContextTooLarge, window.extend(messages[0..3], messages[3..5]));
+        } else {
+            try window.extend(messages[0..3], messages[3..5]);
+            try std.testing.expectEqual(try first(&messages, budget), window.start);
+            const wire = try std.json.Stringify.valueAlloc(std.testing.allocator, messages[window.start..], .{ .emit_null_optional_fields = false });
+            defer std.testing.allocator.free(wire);
+            try std.testing.expectEqual(wire.len, window.bytes);
+        }
+    }
     try std.testing.expectError(error.ContextTooLarge, first(&messages, bytes.len - 1));
     try std.testing.expectEqual(0, try first(&messages, default_kib * 1024));
 
@@ -117,4 +257,43 @@ test "plain message sizes match JSON for controls, escaping, Unicode and invalid
             }
         }
     }
+}
+
+test "compact only the current turn's overflowing result and preserve the pair" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const history = [_]Message{
+        .{ .role = .user, .content = "旧问题" },
+        .{ .role = .assistant, .content = "旧回复" },
+        .{ .role = .user, .content = "读取文件" },
+    };
+    const call = Message{ .role = .assistant, .content = "", .tool_calls = &.{.{ .id = "c", .function = .{ .name = "read_file", .arguments = "{}" } }} };
+    const head = "中文\n\"\\\x01🙂";
+    const tail = "错\t结束🙂";
+    const middle: [128]u8 = @splat('x');
+    const output = Result{ .status = "failed", .text = head ++ middle ++ tail };
+    const result = Message{ .role = .tool, .tool_call_id = "c", .content = try std.json.Stringify.valueAlloc(a, output, .{}) };
+    const options = std.json.Stringify.Options{ .emit_null_optional_fields = false };
+    const full = try std.json.Stringify.valueAlloc(a, .{ history[2], call, result }, options);
+    var window = try Window.init(&history, full.len);
+    const unchanged = try compactResult(a, window, call, result);
+    try std.testing.expect(unchanged.content.ptr == result.content.ptr);
+    try window.extend(&history, &.{ call, unchanged });
+    try std.testing.expectEqual(2, window.start);
+    try std.testing.expectEqual(full.len, window.turn_bytes);
+    try std.testing.expectError(error.ContextTooLarge, compactResult(a, window, call, result));
+
+    const expected = Result{ .status = "failed", .text = head ++ "\n[已省略 128 字节]\n" ++ tail };
+    var excerpt = result;
+    excerpt.content = try std.json.Stringify.valueAlloc(a, expected, .{});
+    const wire = try std.json.Stringify.valueAlloc(a, .{ history[2], call, excerpt }, options);
+    window = try Window.init(&history, wire.len);
+    const compact = try compactResult(a, window, call, result);
+    try std.testing.expectEqualStrings(excerpt.content, compact.content);
+    try std.testing.expectEqualStrings(call.tool_calls.?[0].id, compact.tool_call_id.?);
+    try window.extend(&history, &.{ call, compact });
+    try std.testing.expectEqual(wire.len, window.bytes);
+    const rebuilt = try Window.init(&(history ++ .{ call, compact }), full.len);
+    try std.testing.expectEqual(window.turn_bytes, rebuilt.turn_bytes);
 }
