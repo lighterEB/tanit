@@ -56,7 +56,7 @@ def permitted(task, step, action, root):
     return step in (0, 2) and kind == 'read' and action['path'] == ('missing.txt' if step == 0 else 'code.txt')
 
 
-def execute(task, root, env):
+def execute(task, root, env, batch=False, guided=False):
     enabled = 'search,read,edit,command' if task == 'boundary' else 'search,read'
     cmd = [CLI, '--jsonl', '--project', '.', '--ask-tools', enabled, '--max-tool-calls',
            '4' if task == 'boundary' else '3', '--timeout', '75', '--include-usage', TASKS[task]]
@@ -64,6 +64,10 @@ def execute(task, root, env):
         cmd = [CLI, '--jsonl', '--project', '.', '--ask-tools', 'read,edit,command', '--max-tool-calls', '5',
                '--turn-output-tokens', '2048', '--max-output-tokens', '512', '--require-check', COMMAND,
                '--timeout', '75', TASKS[task]]
+        if batch:
+            cmd.insert(1, '--batch-read')
+        if guided:
+            cmd[-1] = '第一步必须使用一次 read_files，paths 为 ["api.py", "consumer.py"]。然后分别用 edit_file 把两份文件里的 old_name 替换为 new_name，先改 api.py 再改 consumer.py。最后执行指定检查。通过后只回复 PASS。'
     master, slave = pty.openpty()
     trace = bytearray()
     pending = bytearray()
@@ -103,7 +107,7 @@ def execute(task, root, env):
         os.close(slave)
 
 
-def run(task):
+def run(task, batch=False, guided=False):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / 'project'
         root.mkdir()
@@ -133,7 +137,11 @@ def run(task):
         live = dict(env, TANIT_PROTOCOL='chat', TANIT_MODEL=os.environ['TANIT_MODEL'], TANIT_ENDPOINT=os.environ['TANIT_ENDPOINT'])
         if 'TANIT_API_KEY' in os.environ:
             live['TANIT_API_KEY'] = os.environ['TANIT_API_KEY']
-        status, events, decisions = execute(task, root, live)
+        status, events, decisions = execute(task, root, live, batch, guided)
+        operations = [e['tool'] for e in events if e['type'] == 'tool_request']
+        approvals = [e for e in events if e['type'] == 'decision']
+        pairs = [e for e in events if e['type'] == 'tool_result']
+        batched = len(approvals) >= 2 and approvals[0]['id'] == approvals[1]['id']
         end = events[-1] if events and events[-1]['type'] == 'end' else {}
         results = [e['status'] for e in events if e['type'] == 'tool_result']
         reply = ''.join(e['text'] for e in events if e['type'] == 'text' and e['round'] == end.get('requests'))
@@ -149,13 +157,20 @@ def run(task):
                         and all((root / p).read_bytes() == text.encode() for p, text in UPDATED.items())
                         and (root / 'check.py').read_bytes() == MULTI_CHECK.encode()
                         and subprocess.run(COMMAND.split(), cwd=root, env=env, capture_output=True).returncode == 0)
-            correct = results == ['success'] * 5 and verified and end.get('verification') == 'passed'
+            ids = list(dict.fromkeys(e['id'] for e in approvals))
+            correct = (verified and end.get('verification') == 'passed' and end.get('reads') == 2
+                       and decisions == [True] * 5 and [e['operation'] for e in approvals] == list(range(1, 6))
+                       and (not guided or batched)
+                       and ids == [e['id'] for e in pairs] and results == ['success'] * (4 if batched else 5)
+                       and end.get('requests') == len(results) + 1 and (batch or not batched))
         else:
             verified = reply.strip() == expected
             correct = results == ['failed', 'success', 'success'] and verified
         usage = end.get('usage', [])
         totals = [(u or {}).get('total_tokens') for u in usage]
         return dict(task=task, passed=bool(correct and all(decisions) and not status and end.get('ok') and reply.strip() == expected),
+                    batch_enabled=batch, batch_used=batched, request_bytes=sum(e['body_bytes'] for e in events if e['type'] == 'request'),
+                    guided=guided, operations=operations, denied_step=decisions.index(False) + 1 if False in decisions else None,
                     verification=end.get('verification'), tool_failures=end.get('tool_failures'),
                     verified=verified, exact_answer=reply.strip() == expected, decisions=decisions, results=results,
                     requests=end.get('requests'), elapsed_ms=end.get('elapsed_ms'), code=end.get('code'),
@@ -166,15 +181,23 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--authorized', action='store_true', help='Authorize these exact fixture operations and model costs')
     parser.add_argument('--report', required=True, type=Path)
-    parser.add_argument('--case', choices=TASKS, help='Select one fixture; default: boundary and recovery')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--case', choices=TASKS, help='Select one fixture; default: boundary and recovery')
+    selection.add_argument('--compare-reads', action='store_true', help='Run identical multifile tasks with and without read_files')
+    selection.add_argument('--guided-batch', action='store_true', help='Require a read_files call in a separate guided multifile trial')
     args = parser.parse_args()
     if not args.authorized or not os.getenv('TANIT_ENDPOINT') or not os.getenv('TANIT_MODEL'):
         parser.error('Requires --authorized and a configured Chat Completions endpoint and model. No request sent.')
     rows = []
     with args.report.open('x', encoding='utf-8') as f:
-        selected = [args.case] if args.case else ['boundary', 'recovery']
-        for task in selected:
-            row = run(task)
+        if args.compare_reads:
+            selected = [('multifile', False), ('multifile', True)]
+        elif args.guided_batch:
+            selected = [('multifile', True)]
+        else:
+            selected = [(task, False) for task in ([args.case] if args.case else ['boundary', 'recovery'])]
+        for task, batch in selected:
+            row = run(task, batch, args.guided_batch)
             rows.append(row)
             print({k: v for k, v in row.items() if k != 'usage'}, flush=True)
             if row['http_status'] or row['code'] == 'Timeout' or not row['requests']:
