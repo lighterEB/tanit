@@ -17,18 +17,36 @@ fn function(comptime name: []const u8, comptime description: []const u8, comptim
     };
 }
 
+pub const Kind = enum { read, search, edit, create, command };
+pub const Enabled = std.EnumSet(Kind);
+
+pub fn signature(name: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, name, "read_files")) return "read_files(paths)";
+    inline for (definitions) |def| {
+        if (std.mem.eql(u8, name, def.function.name)) {
+            comptime var args: []const u8 = "";
+            inline for (def.function.parameters.required, 0..) |key, i| args = args ++ (if (i == 0) "" else ", ") ++ key;
+            return def.function.name ++ "(" ++ args ++ ")";
+        }
+    }
+    return null;
+}
+
 pub const definitions = .{
-    function("read_file", "Read a UTF-8 text file in the selected project after approval. Maximum 64 KiB.", .{ .path = path_field }),
-    function("search_project", "Find project file names or matching UTF-8 lines by literal substring. Skips hidden paths, links and common dependency directories. Requires approval.", .{ .mode = .{ .type = "string", .@"enum" = .{ "filename", "content" } }, .query = text_field }),
-    function("edit_file", "Replace one unique literal substring in the last file read this turn. Requires separate approval.", .{ .path = path_field, .old_text = text_field, .new_text = text_field }),
-    function("create_file", "Create a new UTF-8 file in an existing project directory after approval. Never overwrites.", .{ .path = path_field, .content = text_field }),
-    function("run_command", if (@import("builtin").os.tag == .windows) "Run one noninteractive cmd.exe command in the project after explicit approval. No background jobs. 60s limit." else "Run one noninteractive /bin/sh command in the project after explicit approval. No background jobs. 60s limit.", .{ .command = text_field }),
+    function("read_file", "Read approved UTF-8 file, max 64 KiB.", .{ .path = path_field }),
+    function("search_project", "Approved literal search. Skips hidden paths, links and dependencies.", .{ .mode = .{ .type = "string", .@"enum" = .{ "filename", "content" } }, .query = text_field }),
+    function("edit_file", "Replace one unique literal in a file read this turn. Read again after an edit or command. Approval required.", .{ .path = path_field, .old_text = text_field, .new_text = text_field }),
+    function("create_file", "Create approved UTF-8 file. Existing parent, no overwrite.", .{ .path = path_field, .content = text_field }),
+    function("run_command", if (@import("builtin").os.tag == .windows) "Approved cmd.exe, project cwd, no stdin/background jobs, 60s." else "Approved /bin/sh, project cwd, no stdin/background jobs, 60s.", .{ .command = text_field }),
 };
 
-/// Advertise the same subset across protocols. The host still reviews every
-/// request; a schema is not permission to execute a tool.
+pub const read_files = function("read_files", "Read 2-4 independent UTF-8 project files concurrently. Each path requires approval and consumes one operation.", .{ .paths = .{ .type = "array", .items = path_field, .minItems = 2, .maxItems = 4, .uniqueItems = true } });
+
+/// Advertise the same subset across protocols. A schema is not permission to execute a tool.
 pub const Catalog = struct {
     read_once: ?[]const u8,
+    enabled: Enabled = .full,
+    batch_read: bool = false,
 
     const Read = struct {
         name: []const u8 = "read_file",
@@ -50,14 +68,18 @@ pub const Catalog = struct {
         if (self.read_once) |path| {
             try out.write(.{ .type = "function", .function = singleRead(path) });
         } else {
-            inline for (definitions) |definition| try out.write(definition);
+            if (self.batch_read) try out.write(read_files);
+            inline for (definitions, 0..) |definition, i| {
+                if (self.enabled.contains(@fromBackingInt(i))) try out.write(definition);
+            }
         }
         try out.endArray();
     }
 };
 
 pub const Request = struct {
-    kind: enum { read, edit, create, command, search },
+    kind: Kind,
+    batch: ?*const @import("read_batch.zig") = null,
     path: []const u8 = "",
     script: []const u8 = "",
     lookup: ?search.Query = null,
@@ -67,6 +89,14 @@ pub const Request = struct {
     pub fn parse(arena: Allocator, call: Call) !Request {
         const f = call.function;
         const options: std.json.ParseOptions = .{ .allocate = .alloc_always };
+        if (std.mem.eql(u8, f.name, "read_files")) {
+            const args = try std.json.parseFromSliceLeaky(struct { paths: []const []const u8 }, arena, f.arguments, options);
+            if (args.paths.len < 2) return error.InvalidToolCall;
+            const batch = try arena.create(@import("read_batch.zig"));
+            batch.* = .{};
+            for (args.paths) |path| try batch.add(path);
+            return .{ .kind = .read, .batch = batch };
+        }
         if (std.mem.eql(u8, f.name, "search_project")) {
             const q = try std.json.parseFromSliceLeaky(search.Query, arena, f.arguments, options);
             try q.validate();
@@ -105,8 +135,8 @@ pub const Result = struct {
 
 pub const Context = struct {
     env: command.Environment,
-    path: []const u8 = "",
-    contents: []const u8 = "",
+    // Keys and contents borrow the turn arena. A command may change any path.
+    reads: std.StringHashMapUnmanaged([]const u8) = .empty,
 
     fn apply(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) ![]const u8 {
         switch (req.kind) {
@@ -116,18 +146,26 @@ pub const Context = struct {
                 return results.report(arena);
             },
             .read => {
-                ctx.path = "";
+                if (req.batch) |batch| {
+                    for (batch.paths[0..batch.count]) |path| _ = ctx.reads.remove(path);
+                    const files = try batch.read(io, arena, root);
+                    for (files) |file| try ctx.reads.put(arena, file.path, file.text);
+                    return std.json.Stringify.valueAlloc(arena, files, .{});
+                }
+                _ = ctx.reads.remove(req.path);
                 const text = try workspace.read(io, arena, root, req.path);
-                ctx.path = req.path;
-                ctx.contents = text;
+                try ctx.reads.put(arena, req.path, text);
                 return text;
             },
             .edit => {
-                if (!std.mem.eql(u8, ctx.path, req.path)) return error.ReadRequired;
-                const changed = try workspace.replaceOnce(arena, ctx.contents, req.before, req.after);
-                try workspace.save(io, arena, root, req.path, ctx.contents, changed);
-                ctx.path = "";
-                return "已替换一处匹配文本。";
+                const baseline = ctx.reads.get(req.path) orelse return error.ReadRequired;
+                const changed = try workspace.replaceOnce(arena, baseline, req.before, req.after);
+                const offset = std.mem.find(u8, baseline, req.before).?;
+                const line = 1 + std.mem.countScalar(u8, baseline[0..offset], '\n');
+                const receipt = try arena.print("第 {d} 行起，已替换一处：\n- {s}\n+ {s}", .{ line, try excerpt(arena, req.before, 768), try excerpt(arena, req.after, 768) });
+                _ = ctx.reads.remove(req.path);
+                try workspace.save(io, arena, root, req.path, baseline, changed);
+                return receipt;
             },
             .create => {
                 try workspace.save(io, arena, root, req.path, null, req.after);
@@ -138,7 +176,7 @@ pub const Context = struct {
 
     pub fn execute(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) !Result {
         if (req.kind == .command) {
-            ctx.path = "";
+            ctx.reads.clearRetainingCapacity();
             const output = command.run(io, arena, ctx.env, root, req.script, .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(60) } }) catch |err| return .{ .status = .failed, .text = switch (err) {
                 error.OutOfMemory, error.Canceled => return err,
                 error.Timeout => "命令超过 60 秒，已请求终止。",
@@ -149,7 +187,7 @@ pub const Context = struct {
                 .exited => |code| try arena.print("退出码：{d}", .{code}),
                 else => "命令异常终止",
             };
-            const text = try arena.print("{s}\n标准输出：\n{s}\n标准错误：\n{s}", .{ status, printable(output.stdout), printable(output.stderr) });
+            const text = try arena.print("{s}\n标准输出：\n{s}\n标准错误：\n{s}", .{ status, try printable(arena, output.stdout), try printable(arena, output.stderr) });
             return .{ .status = if (output.term.success()) .success else .failed, .text = text };
         }
         const text = ctx.apply(req, io, arena, root) catch |err| return .{ .status = .failed, .text = switch (err) {
@@ -171,7 +209,28 @@ pub const Context = struct {
     }
 };
 
-fn printable(bytes: []const u8) []const u8 {
+// Allocate only on truncation or carriage-return progress output.
+fn excerpt(a: Allocator, bytes: []const u8, limit: usize) ![]const u8 {
+    if (bytes.len <= limit) return bytes;
+    var head = limit / 3;
+    var tail = bytes.len - (limit - head);
+    if (std.mem.findScalarLast(u8, bytes[head / 2 .. head], '\n')) |i| head = head / 2 + i + 1;
+    if (std.mem.findScalar(u8, bytes[tail .. tail + limit / 3], '\n')) |i| tail += i + 1;
+    while (bytes[head] & 0xc0 == 0x80) head -= 1;
+    while (bytes[tail] & 0xc0 == 0x80) tail += 1;
+    return a.print("{s}\n… 已省略 {d} 字节 …\n{s}", .{ bytes[0..head], tail - head, bytes[tail..] });
+}
+
+fn printable(a: Allocator, bytes: []const u8) ![]const u8 {
     if (!std.unicode.utf8ValidateSlice(bytes) or std.mem.findScalar(u8, bytes, 0) != null) return "（非 UTF-8 文本，已省略）";
-    return bytes;
+    if (std.mem.findScalar(u8, bytes, '\r') == null) return excerpt(a, bytes, 6144);
+    var clean = try std.ArrayList(u8).initCapacity(a, bytes.len);
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const start = if (std.mem.findScalarLast(u8, line, '\r')) |i| i + 1 else 0;
+        clean.appendSliceAssumeCapacity(line[start..]);
+        if (lines.index != null) clean.appendAssumeCapacity('\n');
+    }
+    return excerpt(a, clean.items, 6144);
 }
