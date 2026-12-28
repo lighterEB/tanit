@@ -24,8 +24,12 @@ pub const Event = struct {
 
 usage: @import("provider.zig").Usage = .{},
 received: bool = false,
-index: usize = 0,
-block: enum { none, text, tool, other } = .none,
+// Some gateways start text before closing a thinking block. Track active
+// indices separately; never retain thinking or signature payloads.
+next_index: usize = 0,
+text_index: ?usize = null,
+tool_index: ?usize = null,
+other_index: ?usize = null,
 finished: bool = false,
 
 fn eq(left: ?Str, right: Str) bool {
@@ -44,11 +48,13 @@ pub fn accept(s: *@This(), a: std.mem.Allocator, e: Event, sink: anytype) !bool 
     if (eq(e.type, "message_start")) {
         if (e.message) |msg| if (msg.usage) |u| u.report(&s.usage, sink);
     } else if (eq(e.type, "content_block_start")) {
-        if (s.finished or e.index != s.index or s.block != .none) return error.InvalidStream;
+        const index = e.index orelse return error.InvalidStream;
+        if (s.finished or index != s.next_index) return error.InvalidStream;
+        s.next_index += 1;
         const block = e.content_block orelse return error.InvalidStream;
         if (eq(block.type, "tool_use")) {
             if (b.seen) return error.ParallelCalls;
-            s.block = .tool;
+            s.tool_index = index;
             try b.append(a, .{ .index = 0, .id = block.id, .function = .{ .name = block.name } });
             if (block.input) |input| {
                 if (input != .object) return error.InvalidToolCall;
@@ -59,29 +65,39 @@ pub fn accept(s: *@This(), a: std.mem.Allocator, e: Event, sink: anytype) !bool 
                 }
             }
         } else if (eq(block.type, "text")) {
-            s.block = .text;
+            if (s.text_index != null) return error.InvalidStream;
+            s.text_index = index;
             try s.append(block.text orelse "", sink);
-        } else s.block = .other;
+        } else {
+            if (s.other_index != null) return error.InvalidStream;
+            s.other_index = index;
+        }
     } else if (eq(e.type, "content_block_delta")) {
-        if (e.index != s.index or s.block == .none) return error.InvalidStream;
+        const index = e.index orelse return error.InvalidStream;
+        if (s.text_index != index and s.tool_index != index and s.other_index != index) return error.InvalidStream;
         const d = e.delta orelse return error.InvalidStream;
         if (eq(d.type, "input_json_delta")) {
-            if (s.block != .tool) return error.InvalidToolCall;
+            if (s.tool_index != index) return error.InvalidToolCall;
             try b.append(a, .{ .index = 0, .function = .{ .arguments = d.partial_json orelse return error.InvalidStream } });
         } else if (eq(d.type, "text_delta")) {
-            if (s.block != .text) return error.InvalidStream;
+            if (s.text_index != index) return error.InvalidStream;
             try s.append(d.text orelse return error.InvalidStream, sink);
         }
     } else if (eq(e.type, "content_block_stop")) {
-        if (e.index != s.index or s.block == .none) return error.InvalidStream;
-        s.index += 1;
-        s.block = .none;
+        const index = e.index orelse return error.InvalidStream;
+        if (s.text_index == index) {
+            s.text_index = null;
+        } else if (s.tool_index == index) {
+            s.tool_index = null;
+        } else if (s.other_index == index) {
+            s.other_index = null;
+        } else return error.InvalidStream;
     } else if (eq(e.type, "message_delta")) {
         if (e.usage) |u| u.report(&s.usage, sink);
         const d = e.delta orelse return error.InvalidStream;
         const reason = d.stop_reason orelse return false;
         if (eq(reason, "max_tokens") or eq(reason, "model_context_window_exceeded")) return error.Truncated;
-        if (s.finished or s.block != .none) return error.InvalidStream;
+        if (s.finished or s.text_index != null or s.tool_index != null or s.other_index != null) return error.InvalidStream;
         if (eq(reason, "tool_use") != b.seen) return error.IncompleteToolCall;
         if (!b.seen and !eq(reason, "end_turn") and !eq(reason, "stop_sequence")) return error.UnsupportedFinish;
         s.finished = true;
