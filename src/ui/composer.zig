@@ -144,6 +144,19 @@ fn includeLineBreak(c: *ui.Context, draft: *ui.TextBuffer) void {
     }
 }
 
+// NanoUI borrows the slice until paint, after draw has returned.
+fn shellShadows(comptime dark: bool, focused: bool) []const ui.Shadow {
+    const active = comptime &[_]ui.Shadow{
+        .{ .color = .{ .a = if (dark) 0.42 else 0.08 }, .blur = 28, .y = 8 },
+        .{ .color = .{ .a = if (dark) 0.28 else 0.045 }, .blur = 4, .y = 1 },
+    };
+    const idle = comptime &[_]ui.Shadow{
+        .{ .color = .{ .a = if (dark) 0.32 else 0.055 }, .blur = 22, .y = 6 },
+        .{ .color = .{ .a = if (dark) 0.22 else 0.035 }, .blur = 3, .y = 1 },
+    };
+    return if (focused) active else idle;
+}
+
 pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextBuffer, width: f32) void {
     const shell = ui.div(c).column().w(width).pt(13).pb(10).px(14).rounded(18).bg(p.elevated).gap(10);
     defer shell.end();
@@ -165,13 +178,8 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
         if (s.send_modified and !modified and has_return and !composing) c.input.shift = true;
         break :blk ui.textArea(c, draft, .{ .placeholder = "输入消息", .size = p.reading_size, .min_lines = 2, .max_lines = if (c.size.h < 540) 3 else 7, .caret_color = p.ring });
     };
-    _ = shell.border(if (!input.focused) p.outline else if (c.focus_indicated) p.ring else p.focused).shadows(if (input.focused) &.{
-        .{ .color = .{ .a = if (c.theme.dark) 0.42 else 0.08 }, .blur = 28, .y = 8 },
-        .{ .color = .{ .a = if (c.theme.dark) 0.28 else 0.045 }, .blur = 4, .y = 1 },
-    } else &.{
-        .{ .color = .{ .a = if (c.theme.dark) 0.32 else 0.055 }, .blur = 22, .y = 6 },
-        .{ .color = .{ .a = if (c.theme.dark) 0.22 else 0.035 }, .blur = 3, .y = 1 },
-    });
+    const border = if (!input.focused) p.outline else if (c.focus_indicated) p.ring else p.focused;
+    _ = shell.border(border).shadows(if (c.theme.dark) shellShadows(true, input.focused) else shellShadows(false, input.focused));
     if (chat.job == null and draft.text().len > 0) {
         const preview = c.state(struct {
             hash: u64 = 0,
