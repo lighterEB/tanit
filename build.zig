@@ -36,6 +36,14 @@ pub fn build(b: *std.Build) void {
     });
     const test_step = b.step("test", "Run core and desktop tests");
     for ([_]*std.Build.Module{ core, root }) |module| {
+        switch (target.result.os.tag) {
+            .macos => {
+                module.linkFramework("CFNetwork", .{});
+                module.linkFramework("CoreFoundation", .{});
+            },
+            .windows => module.linkSystemLibrary("winhttp", .{}),
+            else => {},
+        }
         const tests = b.addTest(.{ .root_module = module });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }

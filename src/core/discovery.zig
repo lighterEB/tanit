@@ -7,7 +7,9 @@ const Response = struct { data: []Entry };
 arena: std.heap.ArenaAllocator,
 io: std.Io,
 uri: std.Uri,
+protocol: @import("provider.zig").Protocol,
 key: []u8,
+network: @import("network.zig").Settings,
 models: []const Entry = &.{},
 failure: ?anyerror = null,
 stop: std.Io.Event = .unset,
@@ -17,7 +19,7 @@ task: std.Io.Future(void) = undefined,
 
 pub fn start(a: std.mem.Allocator, io: std.Io, config: Config) !*Discovery {
     _ = try config.validate();
-    const suffix = "/chat/completions";
+    const suffix = config.protocol.suffix();
     const url = std.mem.trimEnd(u8, config.endpoint, "/");
     if (!std.mem.endsWith(u8, url, suffix)) return error.NonstandardPath;
     const d = try a.create(Discovery);
@@ -27,7 +29,10 @@ pub fn start(a: std.mem.Allocator, io: std.Io, config: Config) !*Discovery {
     const arena = d.arena.allocator();
     const target = try arena.print("{s}/models", .{url[0 .. url.len - suffix.len]});
     const key = try arena.dupe(u8, config.key);
-    d.* = .{ .arena = d.arena, .io = io, .uri = try std.Uri.parse(target), .key = key };
+    errdefer std.crypto.secureZero(u8, key);
+    const settings = try config.network.snapshot(arena);
+    errdefer settings.wipeSnapshot();
+    d.* = .{ .arena = d.arena, .io = io, .uri = try std.Uri.parse(target), .protocol = config.protocol, .key = key, .network = settings };
     d.task = try io.concurrent(supervise, .{d});
     return d;
 }
@@ -42,6 +47,7 @@ pub fn destroy(d: *Discovery) void {
     d.task.await(d.io);
     const a = d.arena.child_allocator;
     std.crypto.secureZero(u8, d.key);
+    d.network.wipeSnapshot();
     d.arena.deinit();
     a.destroy(d);
 }
@@ -66,34 +72,16 @@ fn request(d: *Discovery) void {
 
 fn fetch(d: *Discovery) !void {
     const a = d.arena.child_allocator;
-    const auth = try a.print("Bearer {s}", .{d.key});
-    defer {
-        std.crypto.secureZero(u8, auth);
-        a.free(auth);
-    }
-    var client: std.http.Client = .{ .allocator = a, .io = d.io };
-    defer client.deinit();
-    var req = try client.request(.GET, d.uri, .{
-        .keep_alive = false,
-        .redirect_behavior = .unhandled,
-        .headers = .{
-            .authorization = if (d.key.len == 0) .omit else .{ .override = auth },
-            .accept_encoding = .{ .override = "identity" },
-        },
-    });
-    defer {
-        if (req.connection) |conn| conn.closing = true;
-        req.deinit();
-    }
-    try req.sendBodiless();
-    var response = try req.receiveHead(&.{});
-    switch (response.head.status) {
+    const req = try @import("network.zig").Request.send(a, d.io, d.network, d.uri, d.protocol, d.key, null);
+    defer req.destroy();
+    const response = try req.receiveHead();
+    switch (response.status) {
         .ok => {},
         .unauthorized, .forbidden => return error.AuthenticationFailed,
         else => return error.HttpStatus,
     }
     var buffer: [8192]u8 = undefined;
-    const bytes = try response.reader(&buffer).allocRemaining(a, .limited(1024 * 1024));
+    const bytes = try req.reader(response, &buffer).allocRemaining(a, .limited(1024 * 1024));
     defer a.free(bytes);
     const parsed = try std.json.parseFromSlice(Response, d.arena.allocator(), bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
     const entries = parsed.value.data;

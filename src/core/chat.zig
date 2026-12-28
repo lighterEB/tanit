@@ -25,7 +25,9 @@ const Job = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     uri: std.Uri,
+    protocol: provider.Protocol,
     key: []const u8,
+    network: @import("network.zig").Settings,
     model: []const u8,
     messages: []const provider.Message,
     project: []const u8,
@@ -119,6 +121,7 @@ const Job = struct {
         j.pending.deinit(j.allocator);
         j.builder.deinit(j.allocator);
         j.round_text.deinit(j.allocator);
+        j.network.wipeSnapshot();
         j.arena.deinit();
         j.allocator.free(j.model);
         j.allocator.destroy(j);
@@ -155,7 +158,14 @@ pub fn finish(self: *Chat) !void {
 
 fn destination(self: *const Chat) [32]u8 {
     var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(self.config.endpoint, &digest, .{});
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    // Keep the original endpoint-only digest for existing chat sessions.
+    if (self.config.protocol != .chat) {
+        hash.update(@tagName(self.config.protocol));
+        hash.update("\x00");
+    }
+    hash.update(self.config.endpoint);
+    hash.final(&digest);
     return digest;
 }
 
@@ -208,7 +218,9 @@ pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
         .allocator = a,
         .io = self.io,
         .uri = uri,
+        .protocol = self.config.protocol,
         .key = self.config.key,
+        .network = .{},
         .destination_label = label,
         .model = try a.dupe(u8, name),
         .messages = self.history.items,
@@ -220,6 +232,9 @@ pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
         .arena = .init(a),
     };
     errdefer a.free(j.model);
+    errdefer j.arena.deinit();
+    j.network = try self.config.network.snapshot(j.arena.allocator());
+    errdefer j.network.wipeSnapshot();
     j.supervisor = try self.io.concurrent(Job.supervise, .{j});
     self.job = j;
     if (self.origin == null) self.origin = self.destination();
@@ -364,5 +379,21 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
         }
         const usage = chat.sent_requests.last().?.usage;
         if (mode == .late) try std.testing.expectEqual(17, usage.?.total_tokens.?) else try std.testing.expect(usage == null);
+    }
+}
+
+test "same endpoint cannot replay history under another protocol" {
+    const a = std.testing.allocator;
+    var chat: Chat = .{ .allocator = a, .io = std.testing.io, .config = .{ .endpoint = "https://example.invalid/model", .key = "" } };
+    defer chat.deinit();
+    try chat.history.append(a, try (provider.Message{ .role = .user, .content = "你好" }).clone(a));
+    var legacy: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(chat.config.endpoint, &legacy, .{});
+    chat.origin = legacy;
+    try std.testing.expect(!chat.changedEndpoint());
+    for ([_]provider.Protocol{ .responses, .anthropic, .chat }) |protocol| {
+        chat.config.protocol = protocol;
+        try std.testing.expectError(error.EndpointChanged, chat.send("model", "继续"));
+        chat.origin = chat.destination();
     }
 }

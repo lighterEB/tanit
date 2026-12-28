@@ -1,6 +1,7 @@
 const std = @import("std");
 const Events = @import("sse.zig").Events;
 const calls = @import("calls.zig");
+const network = @import("network.zig");
 
 pub const Message = struct {
     role: enum { user, assistant, tool },
@@ -41,19 +42,36 @@ pub const Message = struct {
     }
 };
 
+pub const Protocol = enum {
+    chat,
+    responses,
+    anthropic,
+
+    pub fn suffix(self: Protocol) []const u8 {
+        return switch (self) {
+            .chat => "/chat/completions",
+            .responses => "/responses",
+            .anthropic => "/messages",
+        };
+    }
+};
+
 pub const Config = struct {
+    protocol: Protocol = .chat,
     endpoint: []const u8,
     key: []const u8,
     requires_key: bool = false,
     tool_model: []const u8 = "",
     context_kib: u16 = @import("context.zig").default_kib,
     include_usage: bool = false,
+    network: @import("network.zig").Settings = .{},
 
     pub fn budget(self: Config) usize {
         return @as(usize, self.context_kib) * 1024;
     }
 
     pub fn validate(self: Config) !std.Uri {
+        try self.network.validate();
         if (self.requires_key and self.key.len == 0) return error.MissingKey;
         if (self.endpoint.len == 0) return error.MissingEndpoint;
         if (std.mem.findAny(u8, self.endpoint, " \r\n\t") != null or std.mem.findAny(u8, self.key, "\r\n") != null) return error.InvalidConfig;
@@ -173,7 +191,8 @@ fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, read
 pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []const u8, model: []const u8, messages: []const Message, sink: anytype) !?calls.Call {
     const context = @import("context.zig");
     const start = try context.first(messages, sink.budget);
-    const body = try std.json.Stringify.valueAlloc(allocator, .{
+    const native = @import("native.zig");
+    const body = if (sink.protocol != .chat) try native.encode(allocator, sink.protocol, model, messages[start..], sink.tools) else try std.json.Stringify.valueAlloc(allocator, .{
         .model = model,
         .messages = messages[start..],
         .stream = true,
@@ -182,38 +201,25 @@ pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []con
         .parallel_tool_calls = if (sink.tools) @as(?bool, false) else null,
     }, .{ .emit_null_optional_fields = false });
     defer allocator.free(body);
-    const auth = try std.fmt.allocPrint(allocator, "Bearer {s}", .{key});
-    defer allocator.free(auth);
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
-    defer client.deinit();
-    var request = try client.request(.POST, uri, .{
-        .keep_alive = false,
-        .redirect_behavior = .unhandled,
-        .headers = .{
-            .authorization = if (key.len == 0) .omit else .{ .override = auth },
-            .content_type = .{ .override = "application/json" },
-            .accept_encoding = .{ .override = "identity" },
-        },
-        .extra_headers = &.{.{ .name = "Accept", .value = "text/event-stream" }},
-    });
-    defer {
-        // Never drain an open-ended error body on shutdown.
-        if (request.connection) |connection| connection.closing = true;
-        request.deinit();
-    }
-    try request.sendBodyComplete(body);
+    const request = try network.Request.send(allocator, io, sink.network, uri, sink.protocol, key, body);
+    defer request.destroy();
     sink.sent(start, messages.len, body.len);
-    var response = try request.receiveHead(&.{});
-    if (response.head.status != .ok) {
-        sink.http_status = @backingInt(response.head.status);
+    const response = try request.receiveHead();
+    if (response.status != .ok) {
+        sink.http_status = @backingInt(response.status);
         return error.HttpStatus;
     }
-    if (response.head.content_type) |content_type| {
+    if (response.content_type) |content_type| {
         var parts = std.mem.splitScalar(u8, content_type, ';');
         if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, parts.first(), " \t"), "text/event-stream")) return error.InvalidStream;
     }
     var buffer: [8192]u8 = undefined;
-    return consume(io, allocator, response.reader(&buffer), sink, &sink.builder);
+    const reader = request.reader(response, &buffer);
+    return switch (sink.protocol) {
+        .chat => consume(io, allocator, reader, sink, &sink.builder),
+        .responses => native.consume(@import("responses.zig"), io, allocator, reader, sink),
+        .anthropic => native.consume(@import("anthropic.zig"), io, allocator, reader, sink),
+    };
 }
 
 test "partial text survives truncation, broken streams and provider errors" {
