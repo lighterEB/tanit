@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     (root / 'allowed.txt').write_text('one-time-token')
     (root / 'unapproved.txt').write_text('private-file')
     (root / 'AGENTS.md').write_text('project-rule')
+    (root / 'DESIGN.md').write_text('design-rule')
     skill = root / '.agents/skills/selected'
     skill.mkdir(parents=True)
     (skill / 'SKILL.md').write_text('skill-rule')
@@ -83,9 +84,19 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
 
     try:
         sources = json.loads(run('skills', '--project', '.', '--json'))['sources']
-        assert not calls and {s['path'] for s in sources} == {'AGENTS.md', '.agents/skills/selected/SKILL.md'}
+        assert not calls and {s['path'] for s in sources} == {'AGENTS.md', 'DESIGN.md', '.agents/skills/selected/SKILL.md'}
         assert run('chat', '--project', '.') == '校验通过\n'
         assert calls[0]['messages'] == [dict(role='user', content='任务\n继续')] and 'tools' not in calls[0]
+        calls.clear()
+        missing = subprocess.run([cli, 'chat', '--design', '任务'], cwd=root, env=env,
+                                 capture_output=True, encoding='utf-8', timeout=8)
+        assert missing.returncode == 2 and 'MissingProject' in missing.stderr and not calls
+        run('chat', '--project', '.', '--design')
+        design = calls[0]['messages'][0]['content']
+        assert '【设计规范：DESIGN.md】' in design and 'design-rule' in design
+        assert 'project-rule' not in design and 'skill-rule' not in design and 'tools' not in calls[0]
+        run('chat', '--project', '.', '--instructions')
+        assert 'project-rule' in str(calls) and 'design-rule' not in str(calls)
         assert 'InvalidPath' in run('chat', '--project', '.', '--allow-read', '../escape', ok=False) and not calls
         assert 'UnknownSkill' in run('chat', '--project', '.', '--skill', '../escape', ok=False) and not calls
         mode = 'overlap'

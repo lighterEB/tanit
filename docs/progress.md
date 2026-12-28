@@ -2,6 +2,13 @@
 
 Use the [release and feature WBS](superpowers/plans/2026-12-28-release-wbs.md) for proposed version scope, dependencies and acceptance checklists. Keep observed results and remaining platform gaps in this log.
 
+## Desktop design and project guidance
+
+- ARM64 macOS, Zig 0.17.1: reproduced missing probe cost information at 600 px and a failed search past the first 32 title characters. Both regressions passed after the fixes. The provider layout test checks notice and action bounds at 380, 600 and 1160 px. Sampled hint, status and enabled stop-button color pairs in both themes met 4.5:1 (minimum 4.88:1). This is a palette calculation, not a rendered accessibility audit.
+- Native build, core and desktop tests, formatting and diff checks passed. Automated macOS runs passed for settings, discovery, streaming, outcomes, sessions, agent, files and instructions. CLI and terminal-turn loopback runs passed. Closing a design preview left the draft unchanged; after explicit insertion, later edits did not change the transmitted snapshot or grant tools.
+- Windows x64 and Intel macOS cross-builds passed. The Intel CLI ran under Rosetta with a Linear design document and UI UX Pro Max skill text against a local recorder. No implicit references or tool grants were sent. A linked design file was not listed and explicit selection failed before any request. This checks text transport, not model quality or script support. Keep external scripts separate until the scoped grants and skill-library requirements in the release WBS are met.
+- Hands-on checks remain open on ARM64 macOS, Intel macOS and Windows x64: compare both themes and scaling, check Chinese candidate selection and Escape, distinguish long identifiers, verify focus after dismissing overlays, and review approval and interruption feedback. No Intel or Windows native desktop run or hosted model evaluation in this pass.
+
 ## Headless core and CLI — 2026-12-28
 
 - Intel macOS, Zig 0.17.1: headless install, 12 core tests, 23 desktop tests, CLI loopback, protocol, agent and session regressions passed. CLI binaries cross-built for ARM64 macOS and x64 Windows; neither cross-build was executed. No front-end changes in this pass.

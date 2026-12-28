@@ -7,13 +7,14 @@ const workspace = @import("core/workspace.zig");
 const config = @import("config.zig");
 
 const help =
-    \\tanit-cli chat [--json] [--timeout 秒] [--project 目录] [--skill 名称] [--instructions] [--allow-read 相对路径] [消息]
+    \\tanit-cli chat [--json] [--timeout 秒] [--project 目录] [--skill 名称] [--instructions] [--design] [--allow-read 相对路径] [消息]
     \\tanit-cli models [--json] [--timeout 秒]
     \\tanit-cli skills --project 目录 [--json]
     \\通过 TANIT_ENDPOINT、TANIT_MODEL、TANIT_PROTOCOL 和 TANIT_API_KEY 指定连接。
     \\协议：chat（默认）、responses、anthropic。请输入完整端点地址。
     \\省略消息时从标准输入读取。默认不读取项目内容、不使用工具、不保存会话。
-    \\--instructions 和 --skill 会把选中的文本发送给模型。--allow-read 仅授权读取并发送指定文件一次。
+    \\--instructions、--design 和 --skill 分别发送 AGENTS.md、DESIGN.md 和所选技能文本。
+    \\--allow-read 仅授权读取并发送指定文件一次。
     \\
 ;
 
@@ -24,6 +25,7 @@ const Options = struct {
     project: ?[]const u8 = null,
     skill: ?[]const u8 = null,
     instructions: bool = false,
+    design: bool = false,
     read: ?[]const u8 = null,
     prompt: ?[]const u8 = null,
 
@@ -37,6 +39,8 @@ const Options = struct {
                 o.json = true;
             } else if (eq(u8, opt, "--instructions")) {
                 o.instructions = true;
+            } else if (eq(u8, opt, "--design")) {
+                o.design = true;
             } else if (std.mem.startsWith(u8, opt, "--")) {
                 i += 1;
                 if (i == args.len or args[i].len == 0) return error.InvalidArguments;
@@ -54,7 +58,7 @@ const Options = struct {
                 } else return error.InvalidArguments;
             } else if (o.prompt == null) o.prompt = opt else return error.InvalidArguments;
         }
-        const uses_project = o.instructions or o.skill != null or o.read != null;
+        const uses_project = o.instructions or o.design or o.skill != null or o.read != null;
         if (o.command != .chat and (o.prompt != null or uses_project)) return error.InvalidArguments;
         if (o.command == .models and o.project != null) return error.InvalidArguments;
         if ((o.command == .skills or uses_project) and o.project == null) return error.MissingProject;
@@ -140,6 +144,7 @@ fn run(init: std.process.Init) !void {
     if (!std.unicode.utf8ValidateSlice(prompt) or std.mem.trim(u8, prompt, " \t\r\n").len == 0) return error.EmptyMessage;
     var text: std.ArrayList(u8) = .empty;
     if (opts.instructions) try addSource(io, arena, &text, root, "AGENTS.md");
+    if (opts.design) try addSource(io, arena, &text, root, "DESIGN.md");
     if (opts.skill) |name| {
         if (std.mem.findAny(u8, name, "/\\") != null or name[0] == '.') return error.UnknownSkill;
         const path = try arena.print(".agents/skills/{s}/SKILL.md", .{name});

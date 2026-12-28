@@ -247,10 +247,10 @@ pub fn view(s: *Files, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextB
         return;
     }
     if (l.mode == .catalog) {
-        ui.text(c, "项目根目录的 AGENTS.md 和 .agents/skills 下的技能。点击预览，不会自动发送或运行脚本。", .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.muted });
+        ui.text(c, "选择项目指令、设计规范或技能进行预览。不会自动发送内容或运行脚本。", .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.muted });
         if (l.catalog.partial) ui.text(c, "部分目录或链接已略过。", .{ .size = 11.5, .color = p.hint });
         if (l.catalog.sources.len == 0) {
-            controls.banner(c, p, "未发现项目指令或技能。", .neutral);
+            controls.banner(c, p, "未发现项目指令、设计规范或技能。", .neutral);
             return;
         }
         ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 6 });

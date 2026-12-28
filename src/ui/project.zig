@@ -141,7 +141,7 @@ pub fn approval(c: *ui.Context, p: Palette, chat: *Chat) void {
         }, .{ .weight = .semibold, .size = 13.5, .wrap = true });
         left.end();
         if (risky) {
-            controls.badge(c, "非沙箱", p.warning_bg, p.warning, null);
+            controls.badge(c, "非沙箱", p.warning_bg, c.theme.text, null);
         } else {
             controls.badge(c, "需确认", p.inset, c.theme.muted, p.divider);
         }

@@ -34,7 +34,7 @@ fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) voi
     }
     const fg = if (it.hovered or s.open) c.theme.text else c.theme.muted;
     ui.icon(c, "cpu", .{ .size = 13, .color = fg });
-    ui.text(c, label, .{ .size = 12.5, .weight = .medium, .color = fg, .truncate = .ellipsis });
+    ui.text(c, label, .{ .size = 12.5, .weight = .medium, .color = fg, .truncate = .middle });
     ui.icon(c, "chevron.down", .{ .size = 9, .color = p.hint });
     trigger.end();
     if (s.open) {
@@ -61,7 +61,7 @@ fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) voi
                 c.addA11y(row.index, .button, model, "", selected, true);
                 if (item.hovered or item.focus_visible or selected) _ = row.bg(p.hover);
                 if (selected) ui.icon(c, "checkmark", .{ .size = 11, .color = c.theme.accent });
-                ui.text(c, model, .{ .size = 12.5, .truncate = .ellipsis });
+                ui.text(c, model, .{ .size = 12.5, .truncate = .middle });
                 if (item.clicked) {
                     s.model.set(model);
                     s.open = false;
@@ -216,8 +216,9 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
             chat.cancel();
             c.changed = true;
         }
-        ui.div(c).size(9, 9).rounded(2).bg(.white).end();
-        ui.text(c, "停止", .{ .size = 12.5, .weight = .medium, .color = .white });
+        const fg = c.theme.danger_text orelse c.theme.accent_text;
+        ui.div(c).size(9, 9).rounded(2).bg(fg).end();
+        ui.text(c, "停止", .{ .size = 12.5, .weight = .medium, .color = fg });
         return;
     }
     const enabled = std.mem.trim(u8, draft.text(), " \t\r\n").len != 0;

@@ -34,9 +34,9 @@ pub fn apply(c: *ui.Context, dark: bool) Palette {
     t.accent_text = if (dark) .hex(0x111318) else .hex(0xf8f9fb);
     t.track = if (dark) .hex(0x2d3340) else .hex(0xd6dae2);
     t.knob = .white;
-    t.success = if (dark) .hex(0x36b37e) else .hex(0x1e8759);
-    t.danger = if (dark) .hex(0xe25b58) else .hex(0xc73e3a);
-    t.danger_text = .white;
+    t.success = if (dark) .hex(0x36b37e) else .hex(0x186e4b);
+    t.danger = if (dark) .hex(0xff7772) else .hex(0xb73733);
+    t.danger_text = t.accent_text;
     const warning: Color = if (dark) .hex(0xd99b38) else .hex(0xb5761b);
     const ring: Color = if (dark) .hex(0x7aa7d9) else .hex(0x3b6ea5);
     t.warning = warning;
@@ -49,7 +49,7 @@ pub fn apply(c: *ui.Context, dark: bool) Palette {
         .focused = if (dark) .hex(0x454d60) else .hex(0xb6bcc8),
         .bubble = if (dark) .hex(0x212630) else .hex(0xeef0f4),
         .inset = if (dark) .hex(0x111419) else .hex(0xf6f7f9),
-        .hint = if (dark) .hex(0x636a79) else .hex(0x8c93a1),
+        .hint = if (dark) .hex(0x8994a6) else .hex(0x5f6674),
         .ring = ring,
         .divider = if (dark) .hex(0x20242d) else .hex(0xe9ebef),
         .hover = if (dark) Color.hex(0xeceff4).alpha(0.07) else Color.hex(0x121418).alpha(0.055),

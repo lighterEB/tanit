@@ -171,9 +171,14 @@ test "provider form reserves the scrollbar rail and only shows protocols on dema
     try window.clickText("高级选项");
     window.settle(0.3);
     try std.testing.expect(window.hasText("模型支持工具调用"));
-    for ([_]f32{ 1160, 600 }) |width| {
+    for ([_]f32{ 1160, 380, 600 }) |width| {
         window.resize(width, 760);
         window.settle(0.3);
+        const notice = window.findText("测试连接会发送独立请求，可能计费。已有对话仍使用原连接。") orelse return error.MissingCostNotice;
+        const probe = window.findText("测试连接") orelse return error.MissingProbe;
+        const save = window.findText("保存配置") orelse return error.MissingSave;
+        try std.testing.expect(notice.x >= 0 and notice.y + notice.h <= 760 and save.x + save.w <= width);
+        try std.testing.expect(notice.y + notice.h <= probe.y or notice.x + notice.w <= probe.x);
         const field = window.ctx.rects.get(state.settings.url.last_id) orelse return error.MissingInput;
         var checked = false;
         for (window.ctx.nodes.items) |node| {
@@ -438,4 +443,26 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
     try std.testing.expectEqual(@as(usize, 1), state.active);
     try std.testing.expectEqualStrings("第二条草稿", state.threads.items[1].draft.text());
+}
+
+test "sidebar searches the full first line even when the title is clipped" {
+    const a = std.testing.allocator;
+    const profile = try @import("config.zig").Profile.init(a, "", "", "");
+    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    defer state.deinit();
+    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
+    const thread = state.threads.items[0];
+    try thread.chat.history.append(a, .{
+        .role = .user,
+        .content = try a.dupe(u8, "请检查供应商切换时历史对话的模型绑定以及网络设置变更后的恢复情况 CASE-42\n仅正文"),
+    });
+    var window: nanoui.ui.Tester = undefined;
+    try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
+    defer window.deinit();
+    state.search.set("仅正文");
+    window.settle(0.3);
+    try std.testing.expect(window.hasText("没有匹配的对话"));
+    state.search.set("case-42");
+    window.settle(0.3);
+    try std.testing.expect(!window.hasText("没有匹配的对话"));
 }

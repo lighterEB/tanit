@@ -36,9 +36,17 @@ const Thread = struct {
     fn title(t: *Thread) []const u8 {
         if (t.chat.history.items.len == 0) return "新对话";
         var lines = std.mem.tokenizeAny(u8, t.chat.history.items[0].content, "\r\n");
-        const first = std.mem.trim(u8, lines.next() orelse "新对话", " \t");
-        var it = std.unicode.Utf8View.initUnchecked(first).iterator();
-        return it.peek(32);
+        return std.mem.trim(u8, lines.next() orelse "新对话", " \t");
+    }
+
+    fn preview(c: *ui.Context, line: []const u8) []const u8 {
+        // Bound shaping cost for pasted single-line messages, keeping identifying suffixes.
+        if (line.len <= 128) return line;
+        var end: usize = 96;
+        while (line[end] & 0xc0 == 0x80) end -= 1;
+        var suffix_start = line.len - 28;
+        while (line[suffix_start] & 0xc0 == 0x80) suffix_start += 1;
+        return c.print("{s}…{s}", .{ line[0..end], line[suffix_start..] });
     }
 };
 
@@ -206,8 +214,9 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
     while (i > 0) {
         i -= 1;
         const t = s.threads.items[i];
-        const title = t.title();
-        if (std.ascii.findIgnoreCase(title, s.search.text()) == null) continue;
+        const line = t.title();
+        if (std.ascii.findIgnoreCase(line, s.search.text()) == null) continue;
+        const title = Thread.preview(c, line);
         found = true;
         const selected = i == s.active;
         ui.keyInt(c, t.id);
@@ -234,7 +243,7 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
             .size = 13,
             .weight = if (selected) .medium else .regular,
             .color = if (selected or it.hovered) c.theme.text else c.theme.muted,
-            .truncate = .ellipsis,
+            .truncate = .middle,
         });
         name_wrap.end();
         if (t.chat.project.len != 0) ui.icon(c, "folder", .{ .size = 11, .color = p.hint });
@@ -461,7 +470,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         const selected = s.threads.items[s.active];
         const title_max = @max(96, available - file_width - 260);
         const title_wrap = ui.div(c).row().maxW(title_max).itemsCenter().clip();
-        ui.text(c, selected.title(), .{ .size = 13.5, .weight = .semibold, .truncate = .ellipsis });
+        ui.text(c, Thread.preview(c, selected.title()), .{ .size = 13.5, .weight = .semibold, .truncate = .middle });
         title_wrap.end();
         const had_project = selected.chat.project.len != 0;
         @import("project.zig").select(c, p, &selected.chat, s.threads.items, selected.id);
@@ -511,14 +520,14 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         const failed = t.chat.changedEndpoint() or (if (t.chat.failure) |err| err != error.Canceled else false);
         const strip = ui.div(c).row().w(width).pt(8).justifyCenter();
         defer strip.end();
-        const pill = ui.div(c).row().itemsCenter().gap(6).px(10).py(4).roundedFull().bg(if (failed) p.danger_bg else p.inset);
+        const pill = ui.div(c).row().maxW(width).itemsCenter().gap(6).px(10).py(4).rounded(10).bg(if (failed) p.danger_bg else p.inset);
         defer pill.end();
         if (failed) {
             ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
         } else if (t.chat.job != null) {
             dot(c, c.theme.success);
         }
-        ui.text(c, notice, .{ .size = 12, .color = if (failed) c.theme.danger else c.theme.muted, .truncate = .ellipsis });
+        ui.text(c, notice, .{ .size = 12, .color = if (failed) c.theme.danger else c.theme.muted, .wrap = true });
     }
     if (t.chat.history.items.len == 0) return s.launch(c, t, width);
     if (!s.compact_menu and !s.composer.open and (c.shortcut(.{ .key = 'j', .cmd = true, .shift = true }) or c.shortcut(.{ .key = 'j', .ctrl = true, .shift = true }))) {

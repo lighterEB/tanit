@@ -8,7 +8,33 @@ The [v3 concept](design/workbench-v3.html) retains the full workspace and M1 com
 
 The product interface uses Simplified Chinese. Labels and examples below are kept verbatim.
 
+## Design principles and guardrails
+
+This is the shared design reference for the native workbench. The rules below are acceptance criteria, not claims of shipped behavior. Use the [settings ownership map](design/settings.md) for page boundaries and the [verification log](progress.md) for evidence. Prototypes illustrate flows; they do not establish native behavior.
+
+- **Keep the task in view.** Give conversation text room to breathe, align form labels and actions for scanning, and keep file and diff rows compact. Use spacing and alignment before adding borders. Reserve elevated surfaces for controls above the working surface, not every message or setting. Avoid nested cards, decorative gradients and unrelated accent colors.
+- **Keep critical information readable.** Use system UI text with Chinese fallback and monospace for code and output. In narrow windows or at larger reading sizes, wrap or stack before hiding actions. If two model names or paths differ only at the end, make both distinguishable before selection. Never truncate an approval scope or recovery step without a keyboard-accessible way to read it in full.
+- **Preserve the user's place.** Keep drafts, selection and reading position through temporary overlays. Do not move focus when output arrives. Follow the end of a response only when the user is following it; let someone reading earlier output return to the latest content explicitly.
+- **Respect native input.** Expose essential actions without hover. Keep keyboard focus visible. While an IME owns composition, Enter confirms text and Escape cancels composition before the app handles either key. Otherwise Escape dismisses only the top overlay. Consume outside dismissal clicks; do not activate the control behind them. Contain Tab in modal dialogs, not inline approvals. Restore focus to the opener or its nearest surviving logical successor.
+
+## Agent UX
+
+Describe what the host can confirm. Keep routine progress compact; make decisions and incomplete work easy to find. These are observable situations, not a required sequence or a list of new controls.
+
+| Situation | What to show | Interaction boundary |
+| --- | --- | --- |
+| Sending or streaming | Distinguish waiting for a reply from receiving text. Keep partial text readable. | Prevent duplicate submission. Offer **停止** only for work the host can interrupt. |
+| Approval requested | Show the proposed action, target and scope before the decision. Distinguish one-time from broader grants. | A declared tool is not permission. Offer only supported choices. Do not preselect a broader grant or let Enter in the composer approve a request. |
+| Tool running or denied | Identify the action and target. Keep details available without flooding the conversation. | Distinguish a refusal from an execution failure. Do not imply the refused action ran. |
+| Stop requested | Show **正在停止** until the host reports an outcome. | Suppress repeated stop requests. A request to stop is neither confirmation nor rollback. |
+| Interrupted or failed | Retain known results and identify what did not finish or remains uncertain. | Offer a concrete next step. If effects are uncertain, guide the user to inspect them before retrying. Never replay work just because a conversation reopened. |
+| Finished | Separate completed actions from checks that passed, failed or were not run. | Do not infer task success from the end of a stream or the success of one tool. |
+
+For example, after a confirmed write and an interrupted build, show **文件已保存，构建已中断。** If the write outcome is unknown, use **连接已断开，请先检查文件是否已保存。** Do not claim that changes were undone.
+
 ## Color System (Moonstone Minimal)
+
+Check contrast on the actual surface in both themes: aim for at least 4.5:1 for ordinary readable text and 3:1 for essential control boundaries and focus indicators. Reserve amber for warning symbols and fills, not light-theme text. Pair status color with words or a distinct symbol. Use primary text on tinted banners and the accent foreground on solid danger buttons.
 
 Palette pairs cold white moonstone paper with graphite actions in light mode, and obsidian surfaces with cool silver-white actions in dark mode, matching the brand icons in [`assets/icons/`](../assets/icons/README.md).
 
@@ -20,17 +46,18 @@ Palette pairs cold white moonstone paper with graphite actions in light mode, an
 | Elevated surface (composer, popovers) | `#FFFFFF` | `#1B1F27` | Opaque solid fill only; no translucent blur behind text. Border `#D8DCE3` / `#2D323E` |
 | Inset fill (code, command blocks, editor) | `#F6F7F9` | `#111419` | Reduces glare on large code/log surfaces |
 | User message bubble | `#EEF0F4` | `#212630` | Restrained neutral bubble |
-| Text (primary / secondary / muted) | `#121418` / `#59606E` / `#8C93A1` | `#ECEFF4` / `#959DAE` / `#636A79` | `text` / `muted` / secondary hints |
+| Text (primary / secondary / hint) | `#121418` / `#59606E` / `#5F6674` | `#ECEFF4` / `#959DAE` / `#8994A6` | `text` / `muted` / `hint` |
 | Primary accent | `#16181D` (hover `#262A33`) | `#EAECEF` (hover `#FFFFFF`) | `accent` / `accent_hover` |
 | Accent foreground | `#F8F9FB` | `#111318` | `accent_text` |
 | Focus ring / links | `#3B6EA5` | `#7AA7D9` | Low-saturation moonsteel blue |
-| Success / warning / danger | `#1E8759` / `#B5761B` / `#C73E3A` | `#36B37E` / `#D99B38` / `#E25B58` | Runtime state, approval boundaries, diffs |
+| Success / warning / danger | `#186E4B` / `#B5761B` / `#B73733` | `#36B37E` / `#D99B38` / `#FF7772` | Runtime state, approval boundaries, diffs |
 | Context ring track (`--ring-track`) | `#DCE0E7` | `#343B4A` | Keeps the `28%` micro-ring readable on dark elevated surfaces |
 | Composer pointer-focus border | `#B6BCC8` | `#454D60` | Subtle border darkening on mouse focus; focus ring reserved for keyboard nav |
 
 ## Spatial Architecture
 
 - **Left sidebar (`236px`):** Window controls, collapse toggle, brand header, **新建对话**, search filter, grouped conversation list, and bottom **设置** plus quick light/dark toggle. Becomes an overlay drawer below `800px`. When collapsed, macOS traffic lights remain visible at the top-left of the primary paper.
+  - Search the full first nonempty line, not just its preview. Preserve both ends of long titles and model IDs when space is limited.
 - **Center conversation paper:**
   - **`44px` clean header:** Displays only the thread title (plus traffic lights and expand toggle when the sidebar is collapsed) and a restrained workspace/branch pill. No `ⓘ` info button or horizontal panel switcher buttons.
   - **Timeline:** Centered content column (`max-width: 740px`) with collapsible vertical tool-execution timeline and non-blocking inline approval cards (**允许一次** / **本会话允许同类** / **拒绝**).
@@ -47,7 +74,7 @@ When a thread has no messages, the center paper switches into a vertically biase
 2. Floating composer shell (`18px` radius, opaque elevated fill, soft two-layer shadow).
 3. **Empty-state environment row** (hidden in M1-minimal mode): Single `12px` borderless line immediately below the composer containing:
    - **工作区：tanit (main) ▾** — solid popover switching between `tanit · main` and `自由对话`.
-   - **围栏审批 ▾** — solid popover offering **每次询问**, **围栏审批（推荐）**, and **自动放行**. Selecting **自动放行** turns only the shield icon and label amber (`#B5761B` / `#D99B38`) with a risk note inside the popover; the composer shell material never changes.
+   - **围栏审批 ▾** — solid popover offering **每次询问**, **围栏审批（推荐）**, and **自动放行**. Selecting **自动放行** turns the shield icon amber (`#B5761B` / `#D99B38`). Keep the label in primary text and explain the risk inside the popover; the composer shell material never changes.
 4. **Four quick prompt pills:** **审查当前改动**, **排查构建报错**, **梳理架构方案**, and **整理开发文档**. Clicking **appends** the prompt to the end of the draft (without overwriting existing text), focuses the input, and lights up the send button.
 
 Sending the first message smoothly transitions the composer to a bottom-docked conversation layout (`max-width: 740px`) and hides the environment row and quick prompt pills.
@@ -81,6 +108,7 @@ The [ownership map](design/settings.md) reconciles the seven earlier pages with 
 - **常规** owns appearance, reading size, follow, send gesture and shortcut reference. Apply reversible changes immediately.
 - **网络与代理** shows the applied route above the draft. Offer direct, simulated system HTTP and manual HTTP with separate optional authentication and exact-host bypass. A cancellable draft test does not apply changes. Discovery, provider checks and chat use only the applied route. No direct retry on failure.
 - **供应商与模型** separates saved connections from templates. Select the protocol, check the request destination and authentication, then manage models on the same page. Advanced options start collapsed. Compare edits to the selected template or saved profile, not an empty form. Probe, save and activation are distinct. Tool declarations never authorize actions.
+  - Keep the possible cost of a connection test visible before submission, above the actions when space is tight.
   - Use a single dropdown for 请求协议, not tabs. The selected value takes the same space regardless of the number of adapters. Keep the scrollbar at the viewport edge, outside the form's interactive area, with at least 16 px of horizontal inset in compact layouts and 24 px on desktop.
 - OpenAI and Ollama marks come from [Simple Icons](../src/ui/brands/README.md). Trademarks belong to their owners. Example addresses and models do not imply verified provider compatibility. Hosted tools and per-conversation capability controls are outside this checkpoint.
 

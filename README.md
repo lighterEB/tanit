@@ -32,7 +32,7 @@ zig-out/bin/tanit-cli chat --project ./demo --skill verify --allow-read check.tx
 
 `chat` sends one user turn. Plain text streams to stdout. `--json` returns a single result with final text, protocol, model, request and read counts, first visible text and elapsed milliseconds, and per-request usage (null when not reported). Errors go to stderr with nonzero exit status. The default inference deadline is 90 seconds.
 
-`--project` does not authorize tools. `--instructions` sends the project's `AGENTS.md`; `--skill NAME` sends only the selected `.agents/skills/NAME/SKILL.md` text, never its scripts. `--allow-read FILE` discloses the relative path to the model and authorizes at most one read of that exact UTF-8 file and transmission of its contents. Use only non-sensitive files and trusted services. No write or shell tool is available in CLI mode.
+`--project` does not authorize tools. Select root files independently: `--instructions` sends `AGENTS.md`, and `--design` sends `DESIGN.md`. `--skill NAME` sends only the selected `.agents/skills/NAME/SKILL.md` text, never its scripts. `--allow-read FILE` discloses the relative path to the model and authorizes at most one read of that exact UTF-8 file and transmission of its contents. Use only non-sensitive files and trusted services. No write or shell tool is available in CLI mode.
 
 ## Connect a model
 
@@ -85,7 +85,7 @@ Choose **文件** to browse one directory at a time, filter filenames, preview U
 
 Choose **编辑** on a text preview to edit the whole file locally. Return inserts a newline. **保存文件** or Cmd/Ctrl+S saves only if the file still matches the loaded version. If another editor changed the file, copy your unsaved changes before returning and refreshing. The editor is limited to 64 KiB UTF-8 files; unsaved edits are not session drafts.
 
-**文件 → 指令与技能** lists the project root’s `AGENTS.md` and `.agents/skills/<name>/SKILL.md`. Review a document, then choose **加入草稿** to append its current contents and source path. Nothing is sent until you send the draft. This is an editable user message, not an automatic policy, system prompt or permission grant. Skill scripts and references are not loaded automatically.
+**文件 → 指令与技能** lists the project root’s `AGENTS.md` (**项目指令**), `DESIGN.md` (**设计规范**) and `.agents/skills/<name>/SKILL.md`. Review a document, then choose **加入草稿** to append its current contents and source path. Nothing is sent until you send the draft. This is an editable user message, not an automatic policy, system prompt or permission grant. Scripts and linked references are not loaded automatically.
 
 Type a literal substring in the directory filter and choose **搜文件名** or **搜内容** for project-wide search. Open a result to preview the file. Search skips dot-prefixed entries, links, `node_modules`, `zig-out` and `zig-pkg`; it does not interpret `.gitignore`. Text search skips non-UTF-8 and oversized files. Results are bounded and indicate skipped items and truncation. A model-initiated search requires **确认搜索** before paths or matching snippets are shared.
 

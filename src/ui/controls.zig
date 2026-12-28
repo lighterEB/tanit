@@ -137,5 +137,5 @@ pub fn banner(c: *ui.Context, p: Palette, text: []const u8, tone: Tone) void {
     ui.icon(c, icon_name, .{ .size = 14, .color = fg });
     const wrap = ui.div(c).column().grow();
     defer wrap.end();
-    ui.text(c, text, .{ .size = 12.5, .color = fg, .wrap = true, .leading = 1.4 });
+    ui.text(c, text, .{ .size = 12.5, .color = c.theme.text, .wrap = true, .leading = 1.4 });
 }

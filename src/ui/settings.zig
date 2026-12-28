@@ -462,7 +462,7 @@ fn endpoint(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
         const title = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8).pb(4);
         const is_new = s.edited == null or (s.edited == 0 and s.catalog.active.endpoint.len == 0);
         ui.text(c, if (is_new) "新建连接" else "连接设置", .{ .size = 16, .weight = .semibold });
-        if (s.dirty()) ui.text(c, "尚未保存", .{ .size = 12, .color = p.warning });
+        if (s.dirty()) ui.text(c, "尚未保存", .{ .size = 12, .color = c.theme.text });
         title.end();
         ui.text(c, "供应商名称", .{ .size = 13, .weight = .medium });
         _ = ui.textField(c, &s.name, .{ .label = "供应商名称", .placeholder = "可选，例如团队网关", .width = .fill, .size = 13, .select_all_on_focus = true });
@@ -664,16 +664,16 @@ fn endpointFooter(s: *Settings, c: *ui.Context, p: Palette, app: anytype, narrow
     const running = s.probe != null;
     const busy = s.saving != null;
     controls.divider(c, p);
-    const foot = ui.div(c).row().wFull().itemsCenter().justifyBetween().px(if (narrow) 16 else 24).py(11).gap(12).bg(c.theme.surface);
+    const stacked = c.size.w < 560;
+    const foot = ui.div(c).wFull().px(if (narrow) 16 else 24).py(11).gap(8).bg(c.theme.surface);
     defer foot.end();
-    if (!narrow) {
-        const note = ui.div(c).row().grow().itemsCenter().clip();
-        ui.text(c, "测试连接将发送一条独立请求（可能计费）；已有对话仍沿用原端点。", .{ .size = 11.5, .color = p.hint, .truncate = .ellipsis });
-        note.end();
-    } else {
-        ui.div(c).grow().end();
-    }
+    if (stacked) _ = foot.column() else _ = foot.row().itemsCenter();
+    const note = ui.div(c).column();
+    if (stacked) _ = note.wFull() else _ = note.grow();
+    ui.text(c, "测试连接会发送独立请求，可能计费。已有对话仍使用原连接。", .{ .size = 12, .color = c.theme.muted, .wrap = true });
+    note.end();
     const actions = ui.div(c).row().itemsCenter().gap(8);
+    if (stacked) _ = actions.wFull().justifyEnd();
     defer actions.end();
     if (ui.button(c, if (running) "取消测试" else "测试连接", .{ .variant = .secondary, .size = 13, .disabled = busy, .focusable = true }).clicked) {
         if (s.probe) |*probe| probe.chat.cancel() else s.submit(app, true) catch |err| s.failure(err);
@@ -913,7 +913,7 @@ pub fn view(s: *Settings, c: *ui.Context, app: anytype) void {
                 controls.sectionHead(c, p, "工具审批边界");
                 infoRow(c, "文件读写与搜索", "在项目对话中，每次读取、精确修改、创建文件或项目搜索均需单独确认。仅支持不超过 64 KiB 的 UTF-8 文本，修改前须先读取，新建不会覆盖已有文件。", .{ .text = "逐次确认", .bg = p.inset, .fg = c.theme.muted, .border = c.theme.border });
                 controls.divider(c, p);
-                infoRow(c, "项目命令执行", "命令以当前用户权限直接运行，不是沙箱。执行前请核对命令、工作目录与接收端点。限时 60 秒，标准输出和错误输出各限 64 KiB；停止不会撤销已发生的修改。", .{ .text = "非沙箱", .bg = p.warning_bg, .fg = p.warning });
+                infoRow(c, "项目命令执行", "命令以当前用户权限直接运行，不是沙箱。执行前请核对命令、工作目录与接收端点。限时 60 秒，标准输出和错误输出各限 64 KiB；停止不会撤销已发生的修改。", .{ .text = "非沙箱", .bg = p.warning_bg, .fg = c.theme.text });
             }
             {
                 const sec = ui.div(c).column().wFull().gap(0);

@@ -13,6 +13,10 @@
 - Use English for repository documentation, code comments, commit messages, and pull requests.
 - Use Simplified Chinese for the product interface, including labels, prompts, and user-facing errors. Keep UI examples and test fixtures faithful to the product.
 
+## Desktop UI
+
+- For Tanit interface design, implementation, or review, follow the [tanit-ui skill](.agents/skills/tanit-ui/SKILL.md) and the relevant sections of [the desktop design reference](docs/design.md). Treat prototype behavior as a design target, not evidence of native support.
+
 ## UI Copy
 
 - Describe what users can do, what happened, and what to do next. Use concise, natural, precise language. Avoid redundant explanations and unnecessary guidance.

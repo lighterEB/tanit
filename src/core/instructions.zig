@@ -13,11 +13,16 @@ pub const Catalog = struct {
     partial: bool = false,
 };
 
+const project_docs = [_]Source{
+    .{ .name = "项目指令", .path = "AGENTS.md" },
+    .{ .name = "设计规范", .path = "DESIGN.md" },
+};
+
 // Inspect names and file types only. The UI loads the selected document separately.
 pub fn discover(io: std.Io, arena: Allocator, root: []const u8, stop: *const std.Io.Event) !Catalog {
     var sources: std.ArrayList(Source) = .empty;
-    if (try workspace.isRegularFile(io, root, "AGENTS.md")) {
-        try sources.append(arena, .{ .name = "项目指令", .path = "AGENTS.md" });
+    for (project_docs) |doc| {
+        if (try workspace.isRegularFile(io, root, doc.path)) try sources.append(arena, doc);
     }
     const listing = workspace.list(io, arena, root, skills_dir) catch |err| switch (err) {
         error.FileNotFound => return .{ .sources = sources.items },
@@ -42,6 +47,8 @@ pub fn discover(io: std.Io, arena: Allocator, root: []const u8, stop: *const std
 }
 
 pub fn draftBlock(a: Allocator, path: []const u8, text: []const u8, has_draft: bool) ![]const u8 {
-    const kind = if (std.mem.eql(u8, path, "AGENTS.md")) "项目指令" else "项目技能";
+    const kind = for (project_docs) |doc| {
+        if (std.mem.eql(u8, path, doc.path)) break doc.name;
+    } else "项目技能";
     return a.print("{s}【{s}：{s}】\n{s}\n【结束】\n", .{ if (has_draft) "\n\n" else "", kind, path, text });
 }
