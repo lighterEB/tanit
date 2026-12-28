@@ -13,6 +13,14 @@
 - Use English for repository documentation, code comments, commit messages, and pull requests.
 - Use Simplified Chinese for the product interface, including labels, prompts, and user-facing errors. Keep UI examples and test fixtures faithful to the product.
 
+## UI Copy
+
+- Describe what users can do, what happened, and what to do next. Use concise, natural, precise language. Avoid redundant explanations and unnecessary guidance.
+- Write for the finished product. Do not include internal discussions, thought processes, design rationale, trade-offs, or notes from developers or AI assistants.
+- Leave out development milestones, temporary workarounds, refactoring plans, and TODOs. Describe current limitations in terms of their impact on users.
+- Omit implementation details such as internal architecture, function names, variables, and data structures unless users need them to complete a task or resolve an error.
+- These rules apply to interface copy, not to conversation content, code, commands, logs, or model parameters that users view or edit.
+
 ## Development Principles
 
 - Meet real needs with simple, clear, maintainable code.
