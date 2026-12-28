@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def run(steps):
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/session.png',
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/session.png',
                         '--nanoui-script=' + steps], env=env, check=True, timeout=15)
 
     try:
@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         saved = folder / 'sessions.json'
         assert saved.stat().st_mode & 0o077 == 0
         details = Path(home) / 'details'
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-play=wait:0.4;axpress:发送详情 · one · 1 条消息;wait:0.4;ax:{details};menukey:q'],
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-play=wait:0.4;axpress:发送详情 · one · 1 条消息;wait:0.4;ax:{details};menukey:q'],
                        env=env, check=True, timeout=12)
         trace = details.read_text()
         assert f'目标：http://127.0.0.1:{server.server_port}' in trace and '第 1 至 1 条消息' in trace, trace[-1300:]
@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert [t['draft'] for t in data['threads']] == ['保留草稿', '另一草稿']
         run('click:另一草稿;key:enter;live:0.5')
         assert len(json.loads(saved.read_text())['threads'][1]['messages']) == 4
-        subprocess.run(['zig-out/bin/tanit', '--nanoui-play=wait:0.5;axpress:删除对话;wait:0.4;tap:确认删除;wait:0.8;menukey:q'],
+        subprocess.run(['zig-out/bin/tanit-desktop', '--nanoui-play=wait:0.5;axpress:删除对话;wait:0.4;tap:确认删除;wait:0.8;menukey:q'],
                        env=env, check=True, timeout=16)
         assert calls[-1] == ('/other/chat/completions', ['第二段', 'OK', '另一草稿']), calls
         assert len(json.loads(saved.read_text())['threads']) == 1
@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         thread['draft'] = '预算核对'
         saved.write_text(json.dumps(data))
         preview = Path(home) / 'budget'
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-play=wait:0.4;ax:{preview};axpress:发送;wait:0.6;menukey:q'],
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-play=wait:0.4;ax:{preview};axpress:发送;wait:0.6;menukey:q'],
                        env=env, check=True, timeout=12)
         assert '将省略最早 2 条消息' in preview.read_text()
         assert calls[-1][1] == [m['content'] for m in original] + ['预算核对']
@@ -121,7 +121,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         count = len(calls)
         thread['draft'] = '超' * 12000
         saved.write_text(json.dumps(data))
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-play=wait:0.4;axpress:发送;wait:0.4;ax:{preview};menukey:q'],
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-play=wait:0.4;axpress:发送;wait:0.4;ax:{preview};menukey:q'],
                        env=env, check=True, timeout=12)
         assert '超过 32 KiB' in preview.read_text() and len(calls) == count
         assert json.loads(saved.read_text())['threads'][data['active']]['draft'] == thread['draft']

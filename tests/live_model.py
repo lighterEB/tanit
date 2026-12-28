@@ -52,7 +52,7 @@ def main():
         parser.error('HTTPS is required outside loopback.')
     if sys.platform not in ('darwin', 'win32'):
         parser.error('A native macOS or Windows desktop is required.')
-    binary = Path('zig-out/bin') / ('tanit.exe' if os.name == 'nt' else 'tanit')
+    binary = Path('zig-out/bin') / ('tanit-desktop.exe' if os.name == 'nt' else 'tanit-desktop')
     if not binary.is_file():
         parser.error('Build the native application first with zig build.')
     with tempfile.TemporaryDirectory() as home:

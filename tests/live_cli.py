@@ -13,7 +13,7 @@ parser.add_argument('--case', choices=('text', 'tool', 'both'), default='both')
 args = parser.parse_args()
 if not args.authorized or not all(os.environ.get(k) for k in ('TANIT_ENDPOINT', 'TANIT_MODEL')):
     parser.error('Require --authorized, TANIT_ENDPOINT and TANIT_MODEL. No request sent.')
-cli = Path('zig-out/bin/tanit-cli.exe' if os.name == 'nt' else 'zig-out/bin/tanit-cli').resolve()
+cli = Path('zig-out/bin/tanit.exe' if os.name == 'nt' else 'zig-out/bin/tanit').resolve()
 protocol = os.environ.get('TANIT_PROTOCOL', 'chat')
 
 

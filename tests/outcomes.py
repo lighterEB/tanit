@@ -37,9 +37,9 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     try:
         steps = ('click:输入消息;type:截断场景;key:enter;live:0.5;'
                  'click:输入消息;type:错误场景;key:enter;live:0.5')
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/failure.png', '--nanoui-script=' + steps],
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/failure.png', '--nanoui-script=' + steps],
                        env=env, check=True, timeout=12)
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-play=wait:0.5;ax:{ax};menukey:q'], env=env, check=True, timeout=12)
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-play=wait:0.5;ax:{ax};menukey:q'], env=env, check=True, timeout=12)
         trace = ax.read_text()
         assert len(requests) == 2 and 'partial' in trace
         assert '已截断' in trace and 'HTTP 429' in trace, trace[-1100:]
@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert 'private-provider-error' not in saved and 'fixture-only-key' not in saved
         # Kill only after the in-flight reply has reached the atomic checkpoint.
         steps = 'wait:0.5;tap:输入消息;type:意外中断;key:enter;wait:30'
-        with subprocess.Popen(['zig-out/bin/tanit', '--nanoui-play=' + steps], env=env) as app:
+        with subprocess.Popen(['zig-out/bin/tanit-desktop', '--nanoui-play=' + steps], env=env) as app:
             try:
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             finally:
                 app.kill()
         ax.unlink()
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-play=wait:0.8;ax:{ax};menukey:q'], env=env, check=True, timeout=12)
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-play=wait:0.8;ax:{ax};menukey:q'], env=env, check=True, timeout=12)
         trace = ax.read_text()
         assert 'unfinished' in trace and '已停止' in trace, trace[-1100:]
         assert len(requests) == 3, 'unexpected replay after crash'

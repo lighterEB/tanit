@@ -7,9 +7,9 @@ const workspace = @import("core/workspace.zig");
 const config = @import("config.zig");
 
 const help =
-    \\tanit-cli chat [--json] [--timeout 秒] [--project 目录] [--skill 名称] [--instructions] [--design] [--allow-read 相对路径] [消息]
-    \\tanit-cli models [--json] [--timeout 秒]
-    \\tanit-cli skills --project 目录 [--json]
+    \\tanit chat [--json] [--timeout 秒] [--project 目录] [--skill 名称] [--instructions] [--design] [--allow-read 相对路径] [消息]
+    \\tanit models [--json] [--timeout 秒]
+    \\tanit skills --project 目录 [--json]
     \\通过 TANIT_ENDPOINT、TANIT_MODEL、TANIT_PROTOCOL 和 TANIT_API_KEY 指定连接。
     \\协议：chat（默认）、responses、anthropic。请输入完整端点地址。
     \\省略消息时从标准输入读取。默认不读取项目内容、不使用工具、不保存会话。
@@ -69,7 +69,7 @@ const Options = struct {
 pub fn main(init: std.process.Init) u8 {
     run(init) catch |err| {
         const reason: []const u8 = switch (err) {
-            error.InvalidArguments => "参数不正确。请运行 tanit-cli --help。",
+            error.InvalidArguments => "参数不正确。请运行 tanit --help。",
             error.MissingProject => "请使用 --project 指定项目目录。",
             error.MissingEndpoint => "请设置 TANIT_ENDPOINT。",
             error.MissingModel => "请设置 TANIT_MODEL。",

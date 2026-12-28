@@ -96,7 +96,7 @@ def exercise(protocol, server, home):
     def run(steps, *modes, **extra):
         server.calls.clear()
         server.modes = list(modes)
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/fixture.png', '--nanoui-script=' + steps],
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/fixture.png', '--nanoui-script=' + steps],
                        env=dict(env, **extra), timeout=20, check=True)
         assert not server.modes, (protocol, server.modes, server.calls)
         for target, headers, body in server.calls:

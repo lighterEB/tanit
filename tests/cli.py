@@ -52,7 +52,7 @@ class Fixture(BaseHTTPRequestHandler):
             send(choices=[{'delta': {'tool_calls': [call]}, 'finish_reason': 'tool_calls'}])
 
 
-cli = Path('zig-out/bin/tanit-cli.exe' if os.name == 'nt' else 'zig-out/bin/tanit-cli').resolve()
+cli = Path('zig-out/bin/tanit.exe' if os.name == 'nt' else 'zig-out/bin/tanit').resolve()
 closed = threading.Event()
 with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as server:
     root = Path(home)

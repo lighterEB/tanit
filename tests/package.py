@@ -45,6 +45,7 @@ bundle = Path('zig-out/Tanit.app')
 contents = bundle / 'Contents'
 subprocess.run(['codesign', '--verify', '--strict', str(bundle)], check=True)
 info = plistlib.loads((contents / 'Info.plist').read_bytes())
+assert info['CFBundleExecutable'] == 'Tanit'
 exe = contents / 'MacOS' / info['CFBundleExecutable']
 assert os.access(exe, os.X_OK)
 assert (contents / 'Resources' / info['CFBundleIconFile']).read_bytes() == Path('assets/icons/light/Tanit.icns').read_bytes()
@@ -55,7 +56,7 @@ with tempfile.TemporaryDirectory() as home:
     for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
         env.pop(key, None)
     session = Path(home) / 'Library/Application Support/Tanit/sessions.json'
-    for binary, script in [('zig-out/bin/tanit', 'click:输入消息;type:打包验证'),
+    for binary, script in [('zig-out/bin/tanit-desktop', 'click:输入消息;type:打包验证'),
                            (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
         subprocess.run([binary, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
                        env=env, check=True, timeout=12)

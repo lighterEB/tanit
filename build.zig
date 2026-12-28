@@ -21,7 +21,7 @@ pub fn build(b: *std.Build) void {
             .include_paths = &.{b.path("assets/icons/light")},
         });
         const exe = b.addExecutable(.{
-            .name = "tanit",
+            .name = "tanit-desktop",
             .root_module = root,
             .win32_manifest = if (windows) b.path("assets/packaging/tanit.manifest") else null,
         });
@@ -30,7 +30,7 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(exe);
         const run = b.addRunArtifact(exe);
         run.addPassthruArgs();
-        b.step("run", "Run Tanit").dependOn(&run.step);
+        b.step("run", "Run the Tanit desktop app").dependOn(&run.step);
         break :blk root;
     };
     const core = b.createModule(.{
@@ -39,7 +39,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const cli_module = b.createModule(.{ .root_source_file = b.path("src/cli.zig"), .target = target, .optimize = optimize });
-    const cli = b.addExecutable(.{ .name = "tanit-cli", .root_module = cli_module });
+    const cli = b.addExecutable(.{ .name = "tanit", .root_module = cli_module });
     const install_cli = b.addInstallArtifact(cli, .{});
     b.step("cli", "Build the headless Tanit CLI").dependOn(&install_cli.step);
     b.getInstallStep().dependOn(&install_cli.step);

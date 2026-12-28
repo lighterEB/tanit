@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             actions = action if isinstance(action, list) else [action] * (4 if prompt == '上限' else 1)
             for button in actions:
                 steps += f';click:{button};live:0.6'
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/agent.png',
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/agent.png',
                         '--nanoui-script=' + steps], env=env, check=True, timeout=12)
         assert requests and requests[0]['tools'][0]['function']['name'] == 'read_file', requests
         for tool in requests[0]['tools']:
@@ -193,7 +193,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         diff = subprocess.check_output(git + ['diff', '--no-ext-diff', '--no-textconv', '--', 'src/你好.txt']).decode()
         assert '-版本一\n+版本二\n' in diff, diff
         review = Path(home) / 'review'
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-play=wait:0.5;tap:文件;wait:0.4;tap:未暂存;wait:0.6;ax:{review};menukey:q'],
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-play=wait:0.5;tap:文件;wait:0.4;tap:未暂存;wait:0.6;ax:{review};menukey:q'],
                        env=env, check=True, timeout=14)
         assert '-版本一' in review.read_text() and '+版本二' in review.read_text()
         assert len(requests) == 4, 'review or restart repeated a request'

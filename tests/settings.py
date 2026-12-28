@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def run(steps):
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/settings-test.png',
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/settings-test.png',
                         '--nanoui-script=resize:1160x1120;' + steps], env=env, check=True, timeout=22)
 
     try:
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             label = 'same · ' + url.replace('/v1/', '/second/v1/')
             steps = ('wait:0.5;axpress:设置;wait:0.3;axpress:供应商与模型;wait:0.3;'
                      f'axpress:{label};wait:0.3;axpress:设为当前;wait:0.7;menukey:q')
-            subprocess.run(['zig-out/bin/tanit', '--nanoui-play=' + steps], env=env, check=True, timeout=15)
+            subprocess.run(['zig-out/bin/tanit-desktop', '--nanoui-play=' + steps], env=env, check=True, timeout=15)
         switch()
         assert saved.read_text() == old and backup.read_text() == 'different original'
         backup.unlink()

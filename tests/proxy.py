@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     chat = 'click:返回对话;click:输入消息;type:你好;key:enter;live:0.6'
 
     def run(steps):
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/proxy.png',
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/proxy.png',
                         '--nanoui-script=resize:1160x1100;' + steps], env=env, check=True, timeout=30)
 
     try:

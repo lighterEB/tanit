@@ -44,7 +44,7 @@ with ThreadingHTTPServer(('127.0.0.1', 0), Endpoint) as server, tempfile.Tempora
              f'tap:停止;wait:0.4;ax:{stopped};tap:local-test;type:next;tap:应用;'
              f'tap:输入消息;type:继续;key:enter;wait:0.8;ax:{final};menukey:q')
     try:
-        subprocess.run(['zig-out/bin/tanit', '--nanoui-play=' + steps], env=env,
+        subprocess.run(['zig-out/bin/tanit-desktop', '--nanoui-play=' + steps], env=env,
                        check=True, timeout=18)
     finally:
         server.shutdown()

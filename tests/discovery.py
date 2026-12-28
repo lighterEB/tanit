@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     try:
         steps = ('click:设置;click:供应商与模型;click:发现模型;live:0.5;click:取消发现;live:0.4;'
                  'click:发现模型;live:0.5;click:发现模型;live:0.5;click:recovered-model;click:保存配置;live:0.5')
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/discovery.png',
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/discovery.png',
                         '--nanoui-script=' + steps], env=env, check=True, timeout=15)
     finally:
         server.shutdown()

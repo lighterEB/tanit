@@ -21,13 +21,13 @@ The first build downloads NanoUI. If the download fails with `TlsInitializationF
 
 ## Headless CLI
 
-Build with `zig build -Dheadless=true` and run `zig-out/bin/tanit-cli --help`. The CLI uses the environment variables below, **not** the desktop profile, proxy or session store. Set a full endpoint and model, choose a protocol and inject the key through the environment. The CLI connects directly. Do not put credentials in arguments.
+Build with `zig build -Dheadless=true` and run `zig-out/bin/tanit --help`. The CLI uses the environment variables below, **not** the desktop profile, proxy or session store. Set a full endpoint and model, choose a protocol and inject the key through the environment. The CLI connects directly. Do not put credentials in arguments.
 
 ```sh
-zig-out/bin/tanit-cli models --json
-printf '只回复 OK' | zig-out/bin/tanit-cli chat --timeout 30
-zig-out/bin/tanit-cli skills --project ./demo
-zig-out/bin/tanit-cli chat --project ./demo --skill verify --allow-read check.txt --json '请按技能校验文件'
+zig-out/bin/tanit models --json
+printf '只回复 OK' | zig-out/bin/tanit chat --timeout 30
+zig-out/bin/tanit skills --project ./demo
+zig-out/bin/tanit chat --project ./demo --skill verify --allow-read check.txt --json '请按技能校验文件'
 ```
 
 `chat` sends one user turn. Plain text streams to stdout. `--json` returns a single result with final text, protocol, model, request and read counts, first visible text and elapsed milliseconds, and per-request usage (null when not reported). Errors go to stderr with nonzero exit status. The default inference deadline is 90 seconds.

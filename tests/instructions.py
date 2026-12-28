@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def run(steps):
-        subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/instructions.png',
+        subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/instructions.png',
                         '--nanoui-script=' + steps], env=env, check=True, timeout=15)
 
     try:
@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert '未选择的内容' not in draft
         skill.write_text('后续变更不得自动发送')
         design.write_text('未预览的新规范')
-        subprocess.run(['zig-out/bin/tanit', '--nanoui-play=wait:0.5;axpress:发送;wait:0.7;menukey:q'],
+        subprocess.run(['zig-out/bin/tanit-desktop', '--nanoui-play=wait:0.5;axpress:发送;wait:0.7;menukey:q'],
                        env=env, check=True, timeout=12)
         assert len(received) == 1 and received[0]['messages'] == [{'role': 'user', 'content': draft}]
         assert 'tools' not in received[0]

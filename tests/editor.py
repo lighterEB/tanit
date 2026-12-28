@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as home:
     steps = ('click:文件;live:0.3;click:说明.txt;live:0.3;click:编辑;key:enter;type:新增行;'
              'click:保存文件;live:0.5;click:编辑;type:丢弃;click:返回文件;click:放弃修改;'
              'click:编辑;type:继续;click:保存文件;live:0.5')
-    subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/editor.png', '--nanoui-script=' + steps],
+    subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/editor.png', '--nanoui-script=' + steps],
                    env=env, check=True, timeout=15)
     assert source.read_text() == '原文\n新增行继续', repr(source.read_text())
     assert source.stat().st_mode & 0o777 == 0o750
@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as home:
         steps = (f'wait:0.5;tap:文件;wait:0.5;tap:说明.txt;wait:0.5;tap:编辑;wait:0.4;type:保留修改;ax:{ready};'
                  f'tap:保存文件;wait:0.6;ax:{conflict};tap:返回文件;tap:放弃修改;wait:0.4;menukey:q')
         try:
-            subprocess.run(['zig-out/bin/tanit', '--nanoui-play=' + steps], env=env, check=True, timeout=20)
+            subprocess.run(['zig-out/bin/tanit-desktop', '--nanoui-play=' + steps], env=env, check=True, timeout=20)
         finally:
             writer.join()
     assert source.read_text() == '其他程序写入'

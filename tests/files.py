@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as home:
              f'tap:src;wait:0.4;tap:筛选当前目录;type:说明;ax:{listing};tap:搜文件名;wait:0.5;ax:{names};'
              f'tap:目录;wait:0.4;tap:筛选当前目录;type:目标;tap:搜内容;wait:0.5;ax:{hits};'
              f'tap:src/说明.txt:2;wait:0.5;ax:{preview};tap:引用路径;wait:0.4;menukey:q')
-    subprocess.run(['zig-out/bin/tanit', '--nanoui-play=' + steps], env=env, check=True, timeout=40)
+    subprocess.run(['zig-out/bin/tanit-desktop', '--nanoui-play=' + steps], env=env, check=True, timeout=40)
     assert '不是 UTF-8 文本' in binary.read_text()
     assert '说明.txt' in listing.read_text() and 'other.txt' not in listing.read_text()
     assert 'src/说明.txt' in names.read_text() and '目标内容' not in names.read_text()
