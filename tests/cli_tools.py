@@ -20,6 +20,11 @@ class Fixture(BaseHTTPRequestHandler):
         calls.append(json.loads(raw))
         sizes.append(len(raw))
         i = len(calls) - 1
+        if interrupt and i == 1:
+            continuation.set()
+            self.connection.settimeout(6)
+            self.connection.recv(1)
+            return
         if i < len(actions):
             name, args = actions[i]
             call = dict(index=0, id=f'c{i}', type='function', function=dict(name=name, arguments=json.dumps(args)))
@@ -44,6 +49,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     calls, sizes = [], []
 
     usage = None
+    interrupt = False
+    continuation = threading.Event()
 
     def run(enabled, answers, error=None, budget=None, extra=()):
         calls.clear()
@@ -67,6 +74,11 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                     if callable(answer):
                         answer = answer()
                     os.write(master, (match[1] if answer else b'no') + b'\n')
+            if interrupt:
+                assert continuation.wait(4)
+                proc.kill()
+                proc.communicate(timeout=4)
+                return
             stdout, _ = proc.communicate(timeout=5)
             events = [json.loads(line) for line in stdout.splitlines()]
             assert proc.returncode == int(error is not None) and events[-1]['code'] == error, events
@@ -190,12 +202,39 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         actions = [test, ('create_file', dict(path='later', content='change'))]
         assert run('command,create', [True, True], 'CheckRequired', extra=verify)[-1]['verification'] == 'stale'
         consumer.write_text('import api\nassert api.old_name() == 42\n')
+        command = 'echo once >> checkpoint-marker'
+        actions = [('run_command', dict(command=command))]
+        interrupt = True
+        run('command', [True], extra=('--require-check', command, '--session', 'interrupted.json'))
+        interrupt = False
+        snapshot = json.loads((root / 'interrupted.json').read_text())
+        assert snapshot['outcomes'][0]['kind'] == 'stopped' and snapshot['outcomes'][0]['verification'] == 'passed'
+        assert snapshot['messages'] == calls[1]['messages']
+        master, slave = pty.openpty()
+        try:
+            with subprocess.Popen([cli, '--project', '.', '--session', 'interrupted.json'], cwd=root, env=env,
+                                  stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as resumed:
+                os.write(master, b'/status\n/exit\n')
+                stdout, stderr = resumed.communicate(timeout=5)
+                assert resumed.returncode == 0 and not stdout
+                assert '已停止或中断' in stderr.decode() and '指定检查：已通过' in stderr.decode()
+        finally:
+            os.close(master)
+            os.close(slave)
+        assert len(calls) == 2 and (root / 'checkpoint-marker').read_text() == 'once\n'
         actions = [test]
         failed = run('command', [True], 'CheckFailed', extra=verify)
         assert failed[-1]['verification'] == 'failed' and failed[-1]['tool_failures'] == 1
         actions = [test, reads[1], edits[1], test]
-        fixed = run('read,edit,command', [True]*4, extra=verify)
+        persisted = verify + ('--session', 'verified.json')
+        fixed = run('read,edit,command', [True]*4, extra=persisted)
         assert fixed[-1]['verification'] == 'passed' and fixed[-1]['tool_failures'] == 1
+        previous = json.loads((root / 'verified.json').read_text())['outcomes']
+        assert len(previous) == 1 and previous[0]['verification'] == 'passed' and previous[0]['tool_failures'] == 1
+        actions = []
+        fresh = run('command', [], 'CheckRequired', extra=persisted)
+        assert fresh[-1]['verification'] == 'missing' and fresh[-1]['tool_failures'] == 0
+        assert len(calls) == 1 and json.loads((root / 'verified.json').read_text())['outcomes'][:-1] == previous
         actions = [reads[0], test, ('edit_file', dict(path='api.py', old_text='42', new_text='41'))]
         invalidated = run('read,edit,command', [True]*3, 'CheckRequired', extra=verify)
         assert invalidated[-1]['tool_failures'] == 1 and '42' in api.read_text()

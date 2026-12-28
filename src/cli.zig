@@ -245,6 +245,7 @@ fn run(init: std.process.Init) !void {
     chat.max_tool_calls = opts.max_calls orelse agent.max_calls;
     chat.compact_results = opts.compact;
     chat.batch_read = opts.batch_read;
+    chat.checkpoint_pairs = opts.session != null;
     chat.turn_output_tokens = opts.turn_output;
     chat.config.reasoning = opts.reasoning;
     chat.required_check = opts.check;
@@ -278,7 +279,7 @@ fn run(init: std.process.Init) !void {
         for (files) |file| try text.appendSlice(arena, try arena.print("【文件：{s}】\n{s}\n【文件结束】\n", .{ file.path, file.text }));
     }
     var session = if (opts.session) |path| try Session.open(&chat, path, root, profile.model) else null;
-    defer if (session) |s| s.lock.close(io);
+    defer if (session) |s| s.close(&chat);
     const store = if (session) |*s| s else null;
     if (interactive) {
         _ = try chat.config.validate();
@@ -296,6 +297,29 @@ fn run(init: std.process.Init) !void {
             if (std.mem.eql(u8, line, "/status")) {
                 var status: [256]u8 = undefined;
                 try terminal.writeStreamingAll(io, try std.fmt.bufPrint(&status, "历史 {d} 轮 · 上限 {d} KiB · 每轮最多 {d} 次工具调用 · {s}\n", .{ chat.outcomes.items.len, chat.config.context_kib, if (opts.ask == null) 0 else chat.max_tool_calls, if (store == null) "临时对话" else "本地保存" }));
+                if (chat.outcomes.last()) |last| {
+                    const check: []const u8 = if (last.verification) |v| switch (v) {
+                        .passed => "已通过",
+                        .missing => "未执行",
+                        .failed => "未通过",
+                        .stale => "需重新检查",
+                    } else "未指定";
+                    const state: []const u8 = switch (last.kind) {
+                        .complete => "正常结束",
+                        .stopped => "已停止或中断",
+                        .truncated => "已截断",
+                        .denied => "已拒绝",
+                        .tool_limit => "工具次数达到上限",
+                        .context_limit => "上下文超限",
+                        .failed => "失败",
+                    };
+                    const failures = if (store == null) chat.tool_failures else last.tool_failures;
+                    if (failures) |n| {
+                        try terminal.writeStreamingAll(io, try std.fmt.bufPrint(&status, "上一轮：{s} · 指定检查：{s} · 工具失败 {d} 次\n", .{ state, check, n }));
+                    } else {
+                        try terminal.writeStreamingAll(io, try std.fmt.bufPrint(&status, "上一轮：{s} · 检查结果和工具失败次数未记录\n", .{state}));
+                    }
+                }
                 continue;
             }
             if (line[0] == '/' and !std.mem.startsWith(u8, line, "//")) {
@@ -331,17 +355,17 @@ fn turn(chat: *Chat, opts: Options, model: []const u8, prefix: []const u8, promp
     var out: Output = .{ .io = io, .start = .now(io, .awake), .buffer = .init(chat.allocator), .next = chat.history.items.len + 1, .request_start = chat.sent_requests.items.len, .mode = if (opts.jsonl) .jsonl else if (opts.json) .json else .plain };
     defer out.buffer.deinit();
     try out.event(.{ .type = "start", .protocol = chat.config.protocol, .model = model, .context_kib = chat.config.context_kib, .max_output_tokens = opts.max_output_tokens, .turn_output_tokens = opts.turn_output, .check_required = opts.check != null, .max_tool_calls = chat.max_tool_calls, .compact_results = chat.compact_results });
-    var failure: ?anyerror = drive(chat, &out, opts, model, message, timeout.toDeadline(io)) catch |err| blk: {
+    var failure: ?anyerror = drive(chat, &out, opts, model, message, timeout.toDeadline(io), session) catch |err| blk: {
         try chat.finish();
         break :blk err;
     };
     if (session) |s| {
-        if (chat.outcomes.items.len > previous_turns) s.save(chat) catch |err| {
-            failure = switch (err) {
-                error.FileChanged, error.PathAlreadyExists, error.FileNotFound => error.SessionConflict,
-                else => error.SessionSaveFailed,
+        const save_failed = if (failure) |err| err == error.SessionConflict or err == error.SessionSaveFailed else false;
+        if (chat.outcomes.items.len > previous_turns and !save_failed) {
+            s.save(chat) catch |err| {
+                failure = err;
             };
-        };
+        }
     }
     if (chat.expected_tool) |signature| {
         try out.event(.{ .type = "invalid_arguments", .expected = signature });
@@ -354,11 +378,19 @@ fn turn(chat: *Chat, opts: Options, model: []const u8, prefix: []const u8, promp
     }
 }
 
-fn drive(chat: *Chat, out: *Output, opts: Options, model: []const u8, prompt: []const u8, deadline: Io.Timeout) !?anyerror {
+fn drive(chat: *Chat, out: *Output, opts: Options, model: []const u8, prompt: []const u8, deadline: Io.Timeout, session: ?*Session) !?anyerror {
     try chat.send(model, prompt);
     while (chat.job != null) {
         if (out.elapsed() >= @as(i64, opts.timeout) * 1000) return error.Timeout;
+        const before = chat.history.items.len;
         try chat.waitForUpdate(deadline);
+        if (session) |s| {
+            if (chat.job != null and chat.history.items.len > before) {
+                try s.save(chat);
+                if (out.elapsed() >= @as(i64, opts.timeout) * 1000) return error.Timeout;
+                chat.checkpointSaved();
+            }
+        }
         try out.drain(chat);
         if (chat.approval) |approval| {
             try out.event(.{ .type = "tool_request", .round = out.round, .operation = approval.round, .id = approval.id, .tool = approval.request.kind });

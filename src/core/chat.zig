@@ -14,9 +14,13 @@ enabled: @import("tools.zig").Enabled = .full,
 max_tool_calls: usize = agent.max_calls,
 compact_results: bool = false,
 batch_read: bool = false,
+checkpoint_pairs: bool = false,
 running_command: bool = false,
 approval: ?agent.Approval = null,
 history: std.ArrayList(provider.Message) = .empty,
+// CLI snapshots borrow strings from the input buffer until all workers have joined.
+restored: ?std.heap.ArenaAllocator = null,
+restored_count: usize = 0,
 sent_requests: std.ArrayList(@import("context.zig").Sent) = .empty,
 outcomes: std.ArrayList(Outcome) = .empty,
 reply: std.ArrayList(u8) = .empty,
@@ -47,6 +51,8 @@ const Job = struct {
     max_tool_calls: usize,
     compact_results: bool,
     batch_read: bool,
+    checkpoint_pairs: bool,
+    checkpoint_done: std.Io.Event = .unset,
     compacted: usize = 0,
     read_once: ?[]const u8,
     enabled: @import("tools.zig").Enabled,
@@ -116,14 +122,17 @@ const Job = struct {
         return j.approved;
     }
 
-    pub fn publish(j: *Job, assistant: provider.Message, result: provider.Message) void {
+    pub fn publish(j: *Job, assistant: provider.Message, result: provider.Message) !void {
         j.mutex.lockUncancelable(j.io);
-        defer j.mutex.unlock(j.io);
+        if (j.checkpoint_pairs) j.checkpoint_done.reset();
         j.pairs[j.published] = assistant;
         j.pairs[j.published + 1] = result;
         j.published += 2;
         j.pending.clearRetainingCapacity();
         j.updated.set(j.io);
+        j.mutex.unlock(j.io);
+        // Only the persistent headless host asks for this barrier. Never wait under the mutex.
+        if (j.checkpoint_pairs) try j.checkpoint_done.wait(j.io);
     }
 
     fn request(j: *Job) void {
@@ -163,6 +172,8 @@ pub const Outcome = struct {
     end: usize,
     kind: enum { complete, stopped, truncated, denied, tool_limit, context_limit, failed },
     http_status: u16 = 0,
+    verification: ?agent.Verification = null,
+    tool_failures: ?usize = null,
 
     fn fromChat(chat: *const Chat) Outcome {
         return .{
@@ -176,6 +187,8 @@ pub const Outcome = struct {
                 else => .failed,
             } else .complete,
             .http_status = chat.http_status,
+            .verification = chat.verification,
+            .tool_failures = if (chat.checkpoint_pairs) chat.tool_failures else null,
         };
     }
 };
@@ -213,7 +226,8 @@ pub fn deinit(self: *Chat) void {
         j.destroy();
     }
     self.reply.deinit(self.allocator);
-    for (self.history.items) |message| message.deinit(self.allocator);
+    for (self.history.items[self.restored_count..]) |message| message.deinit(self.allocator);
+    if (self.restored) |*arena| arena.deinit();
     self.allocator.free(self.project);
     self.history.deinit(self.allocator);
     for (self.sent_requests.items) |r| r.deinit(self.allocator);
@@ -263,6 +277,7 @@ pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
         .max_tool_calls = self.max_tool_calls,
         .compact_results = self.compact_results,
         .batch_read = self.batch_read and self.enabled.contains(.read) and self.read_once == null,
+        .checkpoint_pairs = self.checkpoint_pairs,
         .read_once = self.read_once,
         .enabled = self.enabled,
         .budget = self.config.budget(),
@@ -287,6 +302,10 @@ pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
     self.files_read = 0;
     self.expected_tool = null;
     self.http_status = 0;
+}
+
+pub fn checkpointSaved(self: *Chat) void {
+    if (self.job) |j| j.checkpoint_done.set(self.io);
 }
 
 pub fn decide(self: *Chat, round: usize, approve: bool) void {
@@ -335,6 +354,10 @@ pub fn poll(self: *Chat) !void {
         self.approval = if (done or j.stop.isSet()) null else j.prompt;
         if (done or j.consumed < j.published) self.running_command = false;
         while (j.consumed < j.published) : (j.consumed += 2) {
+            if (j.checkpoint_pairs) {
+                self.verification = j.verification;
+                self.tool_failures = j.tool_failures;
+            }
             const assistant = try j.pairs[j.consumed].clone(self.allocator);
             errdefer assistant.deinit(self.allocator);
             const result = try j.pairs[j.consumed + 1].clone(self.allocator);

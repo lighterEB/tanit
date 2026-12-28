@@ -4,21 +4,102 @@ const Chat = @import("core/chat.zig");
 const sessions = @import("core/sessions.zig");
 const Session = @This();
 const permissions: Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+const threshold = 1024 * 1024;
+const Message = @import("core/provider.zig").Message;
 
 const Snapshot = struct {
     version: u8,
     origin: [32]u8,
     model: []const u8,
     project: []const u8,
-    messages: []const @import("core/provider.zig").Message,
+    messages: []const Message,
+    outcomes: []const Chat.Outcome,
+    merged: ?[16]u8 = null,
+};
+
+// A checkpoint replaces only the suffix since the last full snapshot. Outcome
+// offsets stay absolute, including after a second interruption during recovery.
+const Pending = struct {
+    version: u8,
+    id: [16]u8,
+    base: Stamp,
+    from: usize,
+    messages: []const Message,
     outcomes: []const Chat.Outcome,
 };
 
+const Stamp = struct {
+    inode: Io.File.INode,
+    size: u64,
+    mtime: i96,
+    ctime: i96,
+
+    fn get(io: Io, path: []const u8) !?Stamp {
+        const st = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => return err,
+        };
+        if (st.kind != .file) return error.InvalidSnapshot;
+        return .{ .inode = st.inode, .size = st.size, .mtime = st.mtime.nanoseconds, .ctime = st.ctime.nanoseconds };
+    }
+};
+
 path: []const u8,
+pending_path: []const u8,
 lock: Io.File,
-baseline: ?Io.File.Stat = null,
+baseline: ?Stamp = null,
+pending: ?Stamp = null,
+base_messages: usize = 0,
+base_turns: usize = 0,
+incremental: bool = false,
+id: ?[16]u8 = null,
 project: []const u8,
 model: []const u8,
+
+fn restore(chat: *Chat, messages: []const Message, outcomes: []const Chat.Outcome) !void {
+    if (outcomes.len == 0) return error.InvalidSnapshot;
+    try sessions.validateMessages(messages);
+    const offset = chat.history.items.len;
+    var start: usize = 0;
+    for (outcomes) |turn| {
+        if (turn.end <= offset + start or turn.end > offset + messages.len or messages[start].role != .user) return error.InvalidSnapshot;
+        const end = turn.end - offset;
+        for (messages[start + 1 .. end]) |m| if (m.role == .user) return error.InvalidSnapshot;
+        start = end;
+    }
+    if (start != messages.len) return error.InvalidSnapshot;
+    try chat.history.appendSlice(chat.allocator, messages);
+    chat.restored_count = chat.history.items.len;
+    try chat.outcomes.appendSlice(chat.allocator, outcomes);
+}
+
+fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Stamp) !void {
+    if (stamp.size > sessions.max_bytes) return error.InvalidSnapshot;
+    const file = try Io.Dir.cwd().openFile(chat.io, path, .{ .follow_symlinks = false });
+    defer file.close(chat.io);
+    if (chat.restored == null) chat.restored = .init(chat.allocator);
+    const a = chat.restored.?.allocator();
+    const bytes = try a.alloc(u8, @intCast(stamp.size));
+    if (try file.readPositionalAll(chat.io, bytes, 0) != bytes.len) return error.InvalidSnapshot;
+    const data = std.json.parseFromSliceLeaky(T, a, bytes, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return error.InvalidSnapshot,
+    };
+    if (data.version != 1) return error.InvalidSnapshot;
+    if (comptime T == Snapshot) {
+        if (!std.mem.eql(u8, &data.origin, &chat.destination()) or !std.mem.eql(u8, s.model, data.model) or !std.mem.eql(u8, s.project, data.project)) return error.SessionMismatch;
+        chat.origin = data.origin;
+        s.id = data.merged;
+    } else {
+        // A crash between replacing the main file and removing the suffix is harmless.
+        if (s.id) |merged| if (std.mem.eql(u8, &merged, &data.id)) return;
+        if (!std.meta.eql(data.base, s.baseline.?) or data.from != s.base_messages) return error.SessionConflict;
+        if (stamp.size + s.baseline.?.size > sessions.max_bytes or data.messages.len == 0 or data.messages[data.messages.len - 1].role != .tool) return error.InvalidSnapshot;
+        for (data.outcomes) |turn| if (turn.kind != .stopped) return error.InvalidSnapshot;
+        s.id = data.id;
+    }
+    try restore(chat, data.messages, data.outcomes);
+}
 
 pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) !Session {
     const a = chat.allocator;
@@ -28,53 +109,79 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) 
     defer a.free(lock_name);
     const lock = try dir.createFile(io, lock_name, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = permissions });
     errdefer lock.close(io);
-    var session: Session = .{ .path = path, .lock = lock, .project = root, .model = model };
-    const stat = dir.statFile(io, path, .{ .follow_symlinks = false }) catch |err| switch (err) {
-        error.FileNotFound => return session,
-        else => return err,
+    const pending_path = try a.print("{s}.pending", .{path});
+    errdefer a.free(pending_path);
+    var s: Session = .{ .path = path, .pending_path = pending_path, .lock = lock, .project = root, .model = model };
+    s.pending = try Stamp.get(io, pending_path);
+    s.baseline = try Stamp.get(io, path);
+    const stamp = s.baseline orelse {
+        if (s.pending != null) return error.SessionConflict;
+        return s;
     };
-    if (stat.kind != .file or stat.size > sessions.max_bytes) return error.InvalidSnapshot;
-    const file = try dir.openFile(io, path, .{ .follow_symlinks = false });
-    defer file.close(io);
-    const bytes = try a.alloc(u8, @intCast(stat.size));
-    defer a.free(bytes);
-    if (try file.readPositionalAll(io, bytes, 0) != bytes.len) return error.InvalidSnapshot;
-    const parsed = std.json.parseFromSlice(Snapshot, a, bytes, .{}) catch return error.InvalidSnapshot;
-    defer parsed.deinit();
-    const data = parsed.value;
-    if (data.version != 1 or data.outcomes.len == 0) return error.InvalidSnapshot;
-    if (!std.mem.eql(u8, &data.origin, &chat.destination()) or !std.mem.eql(u8, model, data.model) or !std.mem.eql(u8, root, data.project)) return error.SessionMismatch;
-    try sessions.validateMessages(data.messages);
-    var start: usize = 0;
-    for (data.outcomes) |turn| {
-        if (turn.end <= start or turn.end > data.messages.len or data.messages[start].role != .user) return error.InvalidSnapshot;
-        for (data.messages[start + 1 .. turn.end]) |m| if (m.role == .user) return error.InvalidSnapshot;
-        start = turn.end;
-    }
-    if (start != data.messages.len) return error.InvalidSnapshot;
-    chat.origin = data.origin;
-    try chat.history.ensureTotalCapacity(a, data.messages.len);
-    for (data.messages) |m| chat.history.appendAssumeCapacity(try m.clone(a));
-    try chat.outcomes.appendSlice(a, data.outcomes);
-    session.baseline = stat;
-    return session;
+    try s.load(chat, Snapshot, path, stamp);
+    s.incremental = stamp.size >= threshold;
+    s.base_messages = chat.history.items.len;
+    s.base_turns = chat.outcomes.items.len;
+    if (s.pending) |p| try s.load(chat, Pending, pending_path, p);
+    try s.check(io);
+    return s;
+}
+
+pub fn close(s: Session, chat: *Chat) void {
+    s.lock.close(chat.io);
+    chat.allocator.free(s.pending_path);
 }
 
 pub fn save(s: *Session, chat: *Chat) !void {
-    const snapshot: Snapshot = .{ .version = 1, .origin = chat.destination(), .model = s.model, .project = s.project, .messages = chat.history.items, .outcomes = chat.outcomes.items };
-    const bytes = try std.json.Stringify.valueAlloc(chat.allocator, snapshot, .{ .emit_null_optional_fields = false });
-    defer chat.allocator.free(bytes);
-    if (bytes.len > sessions.max_bytes) return error.FileTooBig;
-    var file = try Io.Dir.cwd().createFileAtomic(chat.io, s.path, .{ .replace = s.baseline != null, .permissions = permissions });
-    defer file.deinit(chat.io);
-    try file.file.writeStreamingAll(chat.io, bytes);
-    try file.file.sync(chat.io);
-    if (s.baseline) |original| {
-        // The sidecar lock coordinates CLI writers, not editors or approved commands.
-        const current = try Io.Dir.cwd().statFile(chat.io, s.path, .{ .follow_symlinks = false });
-        if (current.kind != .file or current.inode != original.inode or current.size != original.size or
-            !std.meta.eql(current.mtime, original.mtime) or !std.meta.eql(current.ctime, original.ctime)) return error.FileChanged;
-        try file.replace(chat.io);
-    } else try file.link(chat.io);
-    s.baseline = try Io.Dir.cwd().statFile(chat.io, s.path, .{ .follow_symlinks = false });
+    const pending = chat.job != null;
+    if (pending) chat.outcomes.appendAssumeCapacity(.{ .end = chat.history.items.len, .kind = .stopped, .verification = chat.verification, .tool_failures = chat.tool_failures });
+    defer if (pending) {
+        _ = chat.outcomes.pop();
+    };
+    s.write(chat, pending) catch |err| return switch (err) {
+        error.FileChanged, error.PathAlreadyExists, error.FileNotFound => error.SessionConflict,
+        else => error.SessionSaveFailed,
+    };
+}
+
+fn check(s: *const Session, io: Io) !void {
+    if (!std.meta.eql(s.baseline, try Stamp.get(io, s.path)) or !std.meta.eql(s.pending, try Stamp.get(io, s.pending_path))) return error.FileChanged;
+}
+
+fn publish(s: *Session, io: Io, path: []const u8, replace: bool, value: anytype, limit: u64) !Stamp {
+    var file = try Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = replace, .permissions = permissions });
+    defer file.deinit(io);
+    var buffer: [32768]u8 = undefined;
+    var writer = file.file.writer(io, &buffer);
+    try std.json.Stringify.value(value, .{ .emit_null_optional_fields = false }, &writer.interface);
+    try writer.interface.flush();
+    if (writer.pos > limit) return error.FileTooBig;
+    try file.file.sync(io);
+    try s.check(io);
+    if (replace) try file.replace(io) else try file.link(io);
+    return try Stamp.get(io, path) orelse error.FileChanged;
+}
+
+fn write(s: *Session, chat: *Chat, pending: bool) !void {
+    if (pending and s.incremental) {
+        var id: [16]u8 = undefined;
+        chat.io.random(&id);
+        const delta: Pending = .{ .version = 1, .id = id, .base = s.baseline.?, .from = s.base_messages, .messages = chat.history.items[s.base_messages..], .outcomes = chat.outcomes.items[s.base_turns..] };
+        s.pending = try s.publish(chat.io, s.pending_path, s.pending != null, delta, sessions.max_bytes - s.baseline.?.size);
+        s.id = id;
+        return;
+    }
+    const snapshot: Snapshot = .{ .version = 1, .origin = chat.destination(), .model = s.model, .project = s.project, .messages = chat.history.items, .outcomes = chat.outcomes.items, .merged = s.id };
+    s.baseline = try s.publish(chat.io, s.path, s.baseline != null, snapshot, sessions.max_bytes);
+    if (s.pending != null) {
+        try s.check(chat.io);
+        try Io.Dir.cwd().deleteFile(chat.io, s.pending_path);
+        s.pending = null;
+        s.id = null;
+    }
+    if (!pending) {
+        s.incremental = s.baseline.?.size >= threshold;
+        s.base_messages = chat.history.items.len;
+        s.base_turns = chat.outcomes.items.len;
+    }
 }

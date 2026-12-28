@@ -112,7 +112,7 @@ pub fn run(j: anytype) !void {
         }
         const assistant = try (Message{ .role = .assistant, .content = j.round_text.items, .tool_calls = &[_]Call{call} }).clone(arena);
         const result = Message{ .role = .tool, .tool_call_id = assistant.tool_calls.?[0].id, .content = try std.json.Stringify.valueAlloc(arena, output, .{}) };
-        j.publish(assistant, result);
+        try j.publish(assistant, result);
         if (j.read_once != null) j.tools = false;
         j.builder.deinit(j.allocator);
         j.builder = .{};

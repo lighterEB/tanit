@@ -20,7 +20,14 @@ class Model(BaseHTTPRequestHandler):
             self.send_response(429)
             self.end_headers()
             return
-        if last['content'] == '读取':
+        if last['role'] == 'tool' and body['messages'][-3]['content'] == '中断续推':
+            continuation.set()
+            self.connection.settimeout(6)
+            self.connection.recv(1)
+            return
+        if last['content'] == '保存冲突':
+            (root / 'conflict.json').write_text('external')
+        if last['content'] in ('读取', '中断续推', '保存冲突'):
             call = dict(index=0, id='read-1', type='function',
                         function=dict(name='read_file', arguments=json.dumps({'path': 'large.txt'})))
             choice = dict(delta=dict(tool_calls=[call]), finish_reason='tool_calls')
@@ -39,6 +46,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     env.update(HOME=home, APPDATA=home, TANIT_MODEL='fixture',
                TANIT_ENDPOINT=f'http://127.0.0.1:{server.server_port}/v1/chat/completions')
     calls = []
+    continuation = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def run(*args, stdin='', code=0):
@@ -86,11 +94,87 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                 assert calls[-1]['messages'][1]['content'] == '完成1'
                 saved = json.loads(session.read_text())
                 assert [t['kind'] for t in saved['outcomes']] == ['complete', 'failed', 'complete']
+                assert saved['outcomes'][-1]['tool_failures'] == 0
+                for prior in saved['outcomes']:
+                    del prior['tool_failures']
+                legacy = json.dumps(saved)
+                session.write_text(legacy)
+                with subprocess.Popen([cli, '--session', session], stdin=slave, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, cwd=root, env=env) as resumed:
+                    os.write(master, b'/status\n/exit\n')
+                    stdout, stderr = resumed.communicate(timeout=5)
+                    assert resumed.returncode == 0 and not stdout and '未记录' in stderr.decode()
+                    assert len(calls) == 3 and session.read_text() == legacy
                 run('--session', session, '重启')
                 assert calls[0]['messages'][:-1] == saved['messages']
             finally:
                 os.close(master)
                 os.close(slave)
+        (root / 'large.txt').write_text('original')
+        grant = ['--project', '.', '--allow-read', 'large.txt', '--session']
+        calls.clear()
+        with subprocess.Popen([cli, *grant, 'interrupted.json', '中断续推'], cwd=root, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
+            try:
+                assert continuation.wait(5) and len(calls) == 2
+            finally:
+                active.kill()
+                active.wait(timeout=4)
+        interrupted = json.loads((root / 'interrupted.json').read_text())
+        assert interrupted['outcomes'][0]['kind'] == 'stopped'
+        assert interrupted['messages'] == calls[1]['messages']
+        (root / 'large.txt').write_text('changed')
+        run('--project', '.', '--session', 'interrupted.json', '恢复')
+        assert len(calls) == 1 and 'tools' not in calls[0]
+        assert calls[0]['messages'][:-1] == interrupted['messages']
+        assert json.loads(calls[0]['messages'][-2]['content'])['text'] == 'original'
+        # A long legacy snapshot stays intact while interrupted turns accumulate in its suffix.
+        main = root / 'long.json'
+        pending = root / 'long.json.pending'
+        base = dict(interrupted, messages=[dict(role='user', content='旧'), dict(role='assistant', content='x' * 1100000)],
+                    outcomes=[dict(end=2, kind='complete')])
+        original = json.dumps(base).encode()
+        main.write_bytes(original)
+        for n in (1, 2):
+            continuation.clear()
+            calls.clear()
+            (root / 'large.txt').write_text(f'result-{n}')
+            with subprocess.Popen([cli, *grant, main, '中断续推'], cwd=root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
+                try:
+                    assert continuation.wait(5) and len(calls) == 2
+                finally:
+                    active.kill()
+                    active.wait(timeout=4)
+            assert main.read_bytes() == original and pending.stat().st_size < 4096
+            if os.name == 'posix':
+                assert pending.stat().st_mode & 0o077 == 0
+            delta = json.loads(pending.read_bytes())
+            assert delta['from'] == 2 and len(delta['messages']) == 3*n
+            assert [o['end'] for o in delta['outcomes']] == [2 + 3*i for i in range(1, n+1)]
+            assert all(o['kind'] == 'stopped' for o in delta['outcomes'])
+        suffix = pending.read_bytes()
+        for bad in (b'{', json.dumps(dict(delta, **{'from': 99})).encode()):
+            pending.write_bytes(bad)
+            run('--project', '.', '--session', main, '拒绝损坏内容', code=1)
+            assert not calls and pending.read_bytes() == bad and main.read_bytes() == original
+        pending.write_bytes(suffix)
+        run('--project', '.', '--session', main, '继续')
+        assert len(calls) == 1 and calls[0]['messages'][:-1] == delta['messages'] and 'tools' not in calls[0]
+        merged = json.loads(main.read_bytes())
+        assert merged['messages'][:8] == base['messages'] + delta['messages'] and not pending.exists()
+        # Crash after main publication but before unlink: do not append the same suffix twice.
+        pending.write_bytes(suffix)
+        run('--project', '.', '--session', main, '再次继续')
+        assert len(calls) == 1 and not pending.exists()
+        assert json.loads(main.read_bytes())['messages'][:-2] == merged['messages']
+        pending.write_bytes(suffix)
+        main.write_bytes(original + b' ')
+        run('--project', '.', '--session', main, '拒绝错配文件', code=1)
+        assert not calls and pending.read_bytes() == suffix and main.read_bytes() == original + b' '
+        conflict = run(*grant, 'conflict.json', '保存冲突', '--jsonl', code=1)
+        assert json.loads(conflict.splitlines()[-1])['code'] == 'SessionConflict'
+        assert len(calls) == 1 and (root / 'conflict.json').read_text() == 'external'
         data = '开头' + '中文"\\\n' * 4600 + '结尾'
         (root / 'large.txt').write_text(data, encoding='utf-8')
         args = ['--jsonl', '--project', '.', '--allow-read', 'large.txt', '--context-kib', '32', '读取']
