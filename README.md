@@ -21,18 +21,46 @@ The first build downloads NanoUI. If the download fails with `TlsInitializationF
 
 ## Headless CLI
 
-Build with `zig build -Dheadless=true` and run `zig-out/bin/tanit --help`. The CLI uses the environment variables below, **not** the desktop profile, proxy or session store. Set a full endpoint and model, choose a protocol and inject the key through the environment. The CLI connects directly. Do not put credentials in arguments.
+Build with `zig build -Dheadless=true` and run `zig-out/bin/tanit --help`. The development GUI is `tanit-desktop`; packaged desktop names are unchanged. The CLI uses the environment variables below, **not** the desktop profile, proxy or session store. Set a full endpoint and model, choose a protocol and inject the key through the environment. The CLI connects directly. Do not put credentials in arguments.
 
 ```sh
-zig-out/bin/tanit models --json
-printf '只回复 OK' | zig-out/bin/tanit chat --timeout 30
-zig-out/bin/tanit skills --project ./demo
-zig-out/bin/tanit chat --project ./demo --skill verify --allow-read check.txt --json '请按技能校验文件'
+export PATH="$PWD/zig-out/bin:$PATH"
+tanit
+tanit '只回复 OK'
+tanit models --json
+printf '只回复 OK' | tanit --timeout 30
+tanit skills --project ./demo
+tanit --project ./demo --skill verify --allow-read check.txt --json '请按技能校验文件'
 ```
 
-`chat` sends one user turn. Plain text streams to stdout. `--json` returns a single result with final text, protocol, model, request and read counts, first visible text and elapsed milliseconds, and per-request usage (null when not reported). Errors go to stderr with nonzero exit status. The default inference deadline is 90 seconds.
+`tanit` starts a line-oriented chat on a terminal. `/status`, `/help` and `/exit` are local; type `//` for a leading slash. `tanit 'message'`, `tanit chat 'message'` and piped stdin each send one turn. Use `tanit -- 'models'` for a literal subcommand. Optional shell shortcut: `alias tt='tanit'` or `Set-Alias tt tanit` in PowerShell.
 
-`--project` does not authorize tools. Select root files independently: `--instructions` sends `AGENTS.md`, and `--design` sends `DESIGN.md`. `--skill NAME` sends only the selected `.agents/skills/NAME/SKILL.md` text, never its scripts. `--allow-read FILE` discloses the relative path to the model and authorizes at most one read of that exact UTF-8 file and transmission of its contents. Use only non-sensitive files and trusted services. No write or shell tool is available in CLI mode.
+Plain text streams to stdout. One-shot `--json` returns final text, protocol, model, request and read counts, first visible text and elapsed milliseconds, and per-request usage (null when not reported). A failed one-shot command exits nonzero. The interactive prompt remains available after a failed model turn. `--json`, `--jsonl` and `--allow-read` require single-turn mode. Selected project documents and skills are attached to the first turn only.
+
+`--project` does not authorize tools. Select root files independently: `--instructions` sends `AGENTS.md`, and `--design` sends `DESIGN.md`. For example, `tanit --project ./demo --design '根据设计规范检查表单布局'` includes only the design document and the prompt in a fresh conversation. `--skill NAME` sends the selected `.agents/skills/NAME/SKILL.md` text, never its scripts. `--allow-read FILE` discloses the relative path to the model and authorizes at most one read of that exact UTF-8 file and transmission of its contents. Use only non-sensitive files and trusted services. For a noninteractive run this is the only tool grant.
+
+For a terminal review, select a comma-separated subset of `read,search,edit,create,command` with `--ask-tools`. Do not combine it with `--allow-read`. Each call requires its own displayed code on terminal stdin; stderr must also be a terminal. Other answers deny the action. The per-turn 90-second default deadline includes approval time. **Commands are not sandboxed** and may access the network and files outside the project. Tool results can be sent to the model. Each stream has a 64 KiB hard limit; long command results retain up to 6 KiB per stream plus omission markers. Edits return bounded excerpts of the approved replacement only.
+
+`--max-output-tokens N` requests a positive output limit **per model request**. `--turn-output-tokens N` requests usage and reduces the next limit by reported output across the turn. The smaller remaining limit wins. Missing output usage stops the turn; exhausted budgets prevent further tools. Neither option caps input costs or guarantees provider billing. A truncated tool call is not executed.
+
+`--reasoning-effort low|medium|high` is opt-in for compatible Chat Completions and Responses endpoints. Chat uses `reasoning_effort` and, when capped, `max_completion_tokens` instead of `max_tokens`. Responses uses `reasoning.effort` and `max_output_tokens`. Messages rejects this effort flag and otherwise uses `max_tokens` (default 4,096). No retry or protocol switch is implied.
+
+`--attach PATH` sends one named project text file in the first prompt. Repeat for up to four files. All must pass the project read checks; no tools are granted. `--batch-read` with `--ask-tools read` lets the model request `read_files` for two to four files. Each path costs one operation and needs a separate confirmation. No file is read before all approvals; no partial content is sent on failure. Both modes read concurrently and preserve argument order.
+
+`--require-check 'COMMAND'` sends the exact command as part of the prompt and requires `--ask-tools` with `command`. It is not an approval. A missing, failed or stale check returns nonzero even if the model claims success. Later commands or writes invalidate a pass. Inspect `verification` and `tool_failures` in JSONL. Without a required check, `ok` describes execution, not task correctness. Use trusted checks without secrets; Tanit cannot establish that the check itself is sufficient.
+
+`--max-tool-calls 0..16` limits operations per turn (default 4; zero disables tools). It never grants access. `--compact-results` allows marked head/tail excerpts when removing older turns cannot fit a new tool result. It never invokes a summarization model. The local history keeps the original tool result, which can be sent in a later turn if the budget allows. JSONL `request.compacted_results` counts excerpts in that request. If even an excerpt cannot fit, the turn stops.
+
+```sh
+tanit --project ./demo --ask-tools search,read,edit,command --timeout 180 --jsonl '定位问题，修改并运行检查'
+tanit --project ./demo --ask-tools read,edit,command --batch-read --max-tool-calls 6 --turn-output-tokens 2048 --require-check 'python3 -B check.py' --jsonl '同步修改接口及调用方'
+tanit --session "$HOME/tanit-review.json" --context-kib 32 '说明这个方案'
+tanit --session "$HOME/tanit-review.json" '继续比较替代方案'
+```
+
+`--session FILE` opts into a separate **plaintext** transcript (32 MiB limit). Use a private location outside the project. Reusing it sends retained history, including previous tool results, to the same endpoint, protocol and model with the same resolved project. It does not grant permissions or rerun tools. The file is written at turn end, including handled timeouts, not on forced process termination. `--context-kib 32|128|512` bounds encoded message bytes, not tokens or saved history.
+
+Use `--jsonl` instead of `--json` for `start`, `request`, `text`, `tool_request`, `decision`, `tool_result`, optional `invalid_arguments` and one `end` event per started run with a writable pipe. Preflight failures use stderr and exit status. `request` contains the zero-based half-open range and body bytes. The trace omits raw tool arguments and results, but model text can repeat sensitive material. `--include-usage` requests optional Chat Completions accounting. Missing counts stay null. `total_derived: true` identifies a sum, and `input_includes_cache: true` marks combined cache counters.
 
 ## Connect a model
 
@@ -89,7 +117,7 @@ Choose **编辑** on a text preview to edit the whole file locally. Return inser
 
 Type a literal substring in the directory filter and choose **搜文件名** or **搜内容** for project-wide search. Open a result to preview the file. Search skips dot-prefixed entries, links, `node_modules`, `zig-out` and `zig-pkg`; it does not interpret `.gitignore`. Text search skips non-UTF-8 and oversized files. Results are bounded and indicate skipped items and truncation. A model-initiated search requires **确认搜索** before paths or matching snippets are shared.
 
-Check the directory, requested path and destination before choosing **允许一次**. Approved UTF-8 file contents (up to 64 KiB) go to the endpoint and remain in local history, including on subsequent sends. Do not approve sensitive files. **确认修改** replaces one unique match in the last file read during this turn. **确认创建** creates a file in an existing directory without overwriting. Review the proposed text before approving; keep other editors from writing concurrently. **拒绝** ends this turn without performing the requested operation; **停止** cancels pending work, not changes already made. Expand **查看结果** for the tool response. Up to four sequential calls are allowed per send.
+Check the directory, requested path and destination before choosing **允许一次**. Approved UTF-8 file contents (up to 64 KiB) go to the endpoint and remain in local history, including on subsequent sends. Do not approve sensitive files. **确认修改** replaces one unique match in a file read during this turn. Each path has its own baseline. Read the file again after editing; a command invalidates all baselines. **确认创建** creates a file in an existing directory without overwriting. Review the proposed text before approving; keep other editors from writing concurrently. **拒绝** ends this turn without performing the requested operation; **停止** cancels pending work, not changes already made. Expand **查看结果** for the tool response. Up to four sequential calls are allowed per send.
 
 **确认运行** executes the displayed command in the project via `/bin/sh` on macOS or `cmd.exe` on Windows. **This is not a sandbox.** A command runs with your user permissions and can access files outside the project or the network. Approve only commands and projects you trust. Standard output and errors are sent to the endpoint and stored locally. Do not run commands that print credentials. Input is disabled; the limit is 60 seconds and 64 KiB per output stream. Non-UTF-8 streams are omitted. Stop requests termination, but cannot undo side effects or guarantee cleanup of detached processes.
 
