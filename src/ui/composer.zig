@@ -7,6 +7,8 @@ const controls = @import("controls.zig");
 const Composer = @This();
 
 model: ui.TextBuffer = .{},
+models: []const []const u8 = &.{},
+send_modified: bool = false,
 editing: ui.TextBuffer = .{},
 open: bool = false,
 configure: bool = false,
@@ -35,9 +37,38 @@ fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) voi
     ui.text(c, label, .{ .size = 12.5, .weight = .medium, .color = fg, .truncate = .ellipsis });
     ui.icon(c, "chevron.down", .{ .size = 9, .color = p.hint });
     trigger.end();
+    if (s.open) {
+        // Consume the outside press before it can activate the workbench.
+        const shield = ui.div(c).fixed().sizeFull().layer(19).occlude();
+        if (shield.clicked() or controls.escape(c)) {
+            s.open = false;
+            c.changed = true;
+        }
+        shield.end();
+    }
     if (nanoui.kit.popover(c, "model-picker", &s.open, c.rects.get(trigger.id()), .{ .placement = if (empty) .bottom_start else .top_start, .width = 280 })) |popup| {
         defer popup.end();
         _ = popup.div.bg(p.elevated).border(p.outline).gap(8);
+        if (s.models.len != 0) {
+            const height = @as(f32, @floatFromInt(@min(s.models.len, 4))) * 28;
+            _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = height } }, "saved-models");
+            defer ui.end(c);
+            for (s.models) |model| {
+                const row = ui.div(c).row().control().wFull().h(28).px(8).gap(6).itemsCenter().rounded(7);
+                defer row.end();
+                const item = c.interact(row.index, .{ .focusable = true });
+                const selected = std.mem.eql(u8, model, s.model.text());
+                c.addA11y(row.index, .button, model, "", selected, true);
+                if (item.hovered or item.focus_visible or selected) _ = row.bg(p.hover);
+                if (selected) ui.icon(c, "checkmark", .{ .size = 11, .color = c.theme.accent });
+                ui.text(c, model, .{ .size = 12.5, .truncate = .ellipsis });
+                if (item.clicked) {
+                    s.model.set(model);
+                    s.open = false;
+                    c.changed = true;
+                }
+            }
+        }
         ui.text(c, "自定义模型 ID", .{ .size = 11.5, .weight = .semibold, .color = p.hint });
         const field = ui.textField(c, &s.editing, .{
             .placeholder = "输入模型名称",
@@ -61,10 +92,10 @@ fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) voi
         const settings_row = ui.div(c).row().control().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7);
         defer settings_row.end();
         const sit = c.interact(settings_row.index, .{ .focusable = true });
-        c.addA11y(settings_row.index, .button, "模型与端点", "", false, true);
+        c.addA11y(settings_row.index, .button, "供应商与模型", "", false, true);
         if (sit.hovered or sit.focus_visible) _ = settings_row.bg(p.hover);
         ui.icon(c, "gearshape", .{ .size = 13, .color = if (sit.hovered) c.theme.text else c.theme.muted });
-        ui.text(c, "模型与端点", .{ .size = 12.5, .weight = .medium, .color = if (sit.hovered) c.theme.text else c.theme.muted });
+        ui.text(c, "供应商与模型", .{ .size = 12.5, .weight = .medium, .color = if (sit.hovered) c.theme.text else c.theme.muted });
         ui.div(c).grow().end();
         ui.icon(c, "chevron.right", .{ .size = 10, .color = p.hint });
         if (sit.clicked) {
@@ -120,11 +151,20 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
     // A Return delivered in that same input batch belongs to the IME.
     const field_id = draft.last_id;
     var composing = if (c.edits.getPtr(field_id)) |edit| edit.marked != null else false;
+    var has_return = c.input.key == .enter;
     for (c.input.opsFor(field_id)) |op| {
         if (op == .set_marked or op == .unmark) composing = true;
+        if (op == .command and op.command == .insert_newline) has_return = true;
     }
     includeLineBreak(c, draft);
-    const input = ui.textArea(c, draft, .{ .placeholder = "输入消息", .size = 15, .min_lines = 2, .max_lines = if (c.size.h < 540) 3 else 7, .caret_color = p.ring });
+    const modified = c.input.cmd or c.input.ctrl;
+    const input = blk: {
+        // Let NanoUI insert a line break with its normal selection and undo handling.
+        const shift = c.input.shift;
+        defer c.input.shift = shift;
+        if (s.send_modified and !modified and has_return and !composing) c.input.shift = true;
+        break :blk ui.textArea(c, draft, .{ .placeholder = "输入消息", .size = p.reading_size, .min_lines = 2, .max_lines = if (c.size.h < 540) 3 else 7, .caret_color = p.ring });
+    };
     _ = shell.border(if (!input.focused) p.outline else if (c.focus_indicated) p.ring else p.focused).shadows(if (input.focused) &.{
         .{ .color = .{ .a = if (c.theme.dark) 0.42 else 0.08 }, .blur = 28, .y = 8 },
         .{ .color = .{ .a = if (c.theme.dark) 0.28 else 0.045 }, .blur = 4, .y = 1 },
@@ -181,7 +221,8 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
         return;
     }
     const enabled = std.mem.trim(u8, draft.text(), " \t\r\n").len != 0;
-    if (sendButton(c, enabled) or (enabled and input.submitted and !s.open and !composing)) {
+    const submit = input.submitted and (!s.send_modified or modified) and !s.open and !composing;
+    if (sendButton(c, enabled) or (enabled and submit)) {
         c.changed = true;
         if (chat.config.endpoint.len == 0 or s.model.text().len == 0) {
             s.configure = true;

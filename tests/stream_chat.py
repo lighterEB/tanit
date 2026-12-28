@@ -40,7 +40,7 @@ with ThreadingHTTPServer(('127.0.0.1', 0), Endpoint) as server, tempfile.Tempora
     env = dict(os.environ, HOME=tmp, TANIT_ENDPOINT=f'http://127.0.0.1:{server.server_port}/v1/chat/completions',
                TANIT_MODEL='local-test', TANIT_API_KEY='fixture')
     partial, stopped, final = [Path(tmp) / name for name in ('partial', 'stopped', 'final')]
-    steps = (f'wait:0.5;tap:输入消息;type:开始;axpress:发送;wait:0.8;ax:{partial};'
+    steps = (f'wait:0.5;tap:输入消息;type:开始;tap:新建对话;tap:新建对话;axpress:发送;wait:0.8;ax:{partial};'
              f'tap:停止;wait:0.4;ax:{stopped};tap:local-test;type:next;tap:应用;'
              f'tap:输入消息;type:继续;key:enter;wait:0.8;ax:{final};menukey:q')
     try:
@@ -51,6 +51,11 @@ with ThreadingHTTPServer(('127.0.0.1', 0), Endpoint) as server, tempfile.Tempora
     assert '中文片段' in partial.read_text() and '停止' in partial.read_text()
     assert '中文片段' in stopped.read_text() and '已停止' in stopped.read_text()
     assert '继续成功' in final.read_text() and '发送' in final.read_text()
+    saved = json.loads((Path(tmp) / 'Library/Application Support/Tanit/sessions.json').read_text())
+    thread, = saved['threads']
+    assert not thread['draft'] and not thread['interrupted']
+    assert thread['messages'] == requests[1][2]['messages'] + [dict(role='assistant', content='继续成功')]
+    assert thread['outcomes'][0]['kind'] == 'stopped'
     assert len(closed) == 1 and len(requests) == 2
     # NanoUI 0.16.3 waits 500 ms after ax and holds taps for 140 ms.
     # Measure the whole interval, not a claimed click-to-close latency.

@@ -14,6 +14,8 @@ search: ui.TextBuffer = .{},
 collapsed: bool = false,
 compact_menu: bool = false,
 appearance: ?bool = null,
+reading_size: u8 = 15,
+send_modified: bool = false,
 settings: @import("settings.zig"),
 store: ?@import("../core/sessions.zig") = null,
 storage_warning: []const u8 = "",
@@ -77,6 +79,7 @@ fn removeActive(s: *Workbench) !void {
     if (s.threads.items.len == 1) try s.start(.{ .allocator = s.allocator, .io = t.chat.io, .config = t.chat.config });
     _ = s.threads.orderedRemove(index);
     s.active = @min(index, s.threads.items.len - 1);
+    s.restoreModel();
     s.confirm_delete = null;
     s.search.clear();
     t.chat.deinit();
@@ -219,6 +222,7 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
         }
         if (it.clicked) {
             s.active = i;
+            if (!selected) s.restoreModel();
             t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
             s.confirm_delete = null;
             s.compact_menu = false;
@@ -296,13 +300,13 @@ fn message(s: *Workbench, c: *ui.Context, user: bool, content: []const u8, max_w
         const bubble = ui.div(c).column().maxW(@max(180, max_width * 0.85)).rounded(16).px(14).py(10).bg(s.palette.bubble);
         c.node(bubble.index).style.selectable = true;
         defer bubble.end();
-        ui.text(c, content, .{ .wrap = true, .size = 15, .leading = 1.4 });
+        ui.text(c, content, .{ .wrap = true, .size = @floatFromInt(s.reading_size), .leading = 1.4 });
     } else {
         const block = ui.div(c).column().wFull().gap(8);
         defer block.end();
         const body = ui.div(c).column().wFull();
         c.node(body.index).style.selectable = true;
-        ui.markdown.view(c, content, .{ .wrap = true, .size = 15, .leading = 1.55 }, .{ .code_background = s.palette.inset });
+        ui.markdown.view(c, content, .{ .wrap = true, .size = @floatFromInt(s.reading_size), .leading = 1.55 }, .{ .code_background = s.palette.inset });
         body.end();
         const footer = ui.div(c).row().itemsCenter().gap(8);
         defer footer.end();
@@ -326,17 +330,18 @@ fn status(chat: *Chat, c: *ui.Context) []const u8 {
     if (chat.stopping()) return "正在停止…";
     if (chat.approval != null) return "等待工具审批";
     if (chat.running_command) return "正在执行项目命令…";
-    if (chat.project.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and chat.job == null) return "当前模型未启用工具调用，请在模型与端点中配置。";
+    if (chat.project.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and chat.job == null) return "当前模型未启用工具调用，请在供应商与模型中配置。";
     if (chat.job != null) return "正在生成…";
     const err = chat.failure orelse return "";
+    if (@import("network_form.zig").failure(err)) |text| return text;
     return switch (err) {
-        error.MissingEndpoint => "请在设置中的“模型与端点”配置服务。",
+        error.MissingEndpoint => "请在设置中的“供应商与模型”配置服务。",
         error.InvalidConfig => "请检查端点地址和密钥格式。",
         error.QueryNotAllowed => "请移除端点查询参数，密钥应单独填写。",
         error.InsecureEndpoint => "远程端点必须使用 HTTPS。",
         error.MissingModel => "请输入模型名称。",
-        error.MissingKey => "请在模型与端点中重新填写此服务的 API 密钥并保存。",
-        error.EndpointChanged => "端点已更改。请切回原端点继续，或新建对话。",
+        error.MissingKey => "请在供应商与模型中重新填写此服务的 API 密钥并保存。",
+        error.EndpointChanged => "连接已更改。请切回原端点和协议，或新建对话。",
         error.EmptyMessage => "请输入消息。",
         error.ContextTooLarge => "本轮消息超过发送上限，请缩短输入、减少工具输出或调整模型配置。",
         error.ProjectSelection => "无法打开项目选择器。",
@@ -373,6 +378,12 @@ fn launch(s: *Workbench, c: *ui.Context, t: *Thread, width: f32) void {
     } else promptsRow(t, c, s.palette, 0, 4);
 }
 
+pub fn restoreModel(s: *Workbench) void {
+    const requests = s.threads.items[s.active].chat.sent_requests.items;
+    s.composer.model.set(if (requests.len > 0) requests[requests.len - 1].model else s.settings.catalog.active.model);
+    s.composer.open = false;
+}
+
 pub fn view(s: *Workbench, c: *ui.Context) void {
     if (s.delete_pending) s.removeActive() catch |err| {
         s.threads.items[s.active].chat.failure = err;
@@ -393,8 +404,11 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         c.frameIn(0.033);
     }
     s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
+    s.palette.reading_size = @floatFromInt(s.reading_size);
     const p = s.palette;
     s.settings.poll(s, c);
+    s.composer.models = s.settings.catalog.active.models;
+    s.composer.send_modified = s.send_modified;
     if (s.files.editor.active) return s.files.editor.view(c, p, s.files.job.?);
     if (!s.settings.visible and (s.composer.configure or c.shortcut(.{ .key = ',', .cmd = true }) or c.shortcut(.{ .key = ',', .ctrl = true }))) {
         s.composer.configure = false;
@@ -492,7 +506,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         defer box.end();
         controls.banner(c, p, warning, .danger);
     }
-    const notice = if (t.chat.changedEndpoint()) "端点已更改。请切回原端点继续，或新建对话。" else status(&t.chat, c);
+    const notice = if (t.chat.changedEndpoint()) "连接已更改。请切回原端点和协议，或新建对话。" else status(&t.chat, c);
     if (notice.len != 0) {
         const failed = t.chat.changedEndpoint() or (if (t.chat.failure) |err| err != error.Canceled else false);
         const strip = ui.div(c).row().w(width).pt(8).justifyCenter();

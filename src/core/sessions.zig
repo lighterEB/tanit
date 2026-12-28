@@ -20,6 +20,8 @@ const Snapshot = struct {
     active: usize,
     dark: ?bool = null,
     follow: bool,
+    reading_size: u8 = 15,
+    send_modified: bool = false,
     threads: []const Thread,
 };
 
@@ -109,6 +111,11 @@ pub fn restore(s: *Store, app: anytype) !void {
     app.active = data.active;
     app.appearance = data.dark;
     app.settings.follow = data.follow;
+    app.reading_size = switch (data.reading_size) {
+        14, 15, 17 => data.reading_size,
+        else => 15,
+    };
+    app.send_modified = data.send_modified;
     s.last = revision(app);
 }
 
@@ -118,11 +125,14 @@ fn revision(app: anytype) u64 {
     std.hash.autoHash(&hash, app.active);
     std.hash.autoHash(&hash, app.appearance);
     std.hash.autoHash(&hash, app.settings.follow);
+    std.hash.autoHash(&hash, app.reading_size);
+    std.hash.autoHash(&hash, app.send_modified);
     for (app.threads.items) |t| {
         std.hash.autoHash(&hash, t.id);
         std.hash.autoHash(&hash, t.visited);
         hash.update(t.chat.project);
         std.hash.autoHash(&hash, t.chat.history.items.len);
+        std.hash.autoHash(&hash, t.chat.reply.items.len);
         std.hash.autoHash(&hash, t.chat.sent_requests.items.len);
         if (t.chat.sent_requests.last()) |request| std.hash.autoHash(&hash, request.usage);
         std.hash.autoHash(&hash, t.chat.outcomes.items.len);
@@ -191,7 +201,14 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
             .interrupted = chat.job != null or (chat.failure != null and chat.failure.? == error.Canceled),
         };
     }
-    return .{ .threads = threads, .active = app.active, .dark = app.appearance, .follow = app.settings.follow };
+    return .{
+        .threads = threads,
+        .active = app.active,
+        .dark = app.appearance,
+        .follow = app.settings.follow,
+        .reading_size = app.reading_size,
+        .send_modified = app.send_modified,
+    };
 }
 
 fn write(s: *Store, owned: std.heap.ArenaAllocator, data: Snapshot) anyerror!void {

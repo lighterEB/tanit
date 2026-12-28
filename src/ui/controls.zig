@@ -3,6 +3,10 @@ const Palette = @import("theme.zig").Palette;
 
 pub const Tone = enum { neutral, success, warning, danger };
 
+pub fn escape(c: *ui.Context) bool {
+    return c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape;
+}
+
 pub fn logo(c: *ui.Context, size: f32) void {
     _ = ui.image(c, .{
         .key = if (c.theme.dark) "tanit-dark" else "tanit",

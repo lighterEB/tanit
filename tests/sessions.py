@@ -45,10 +45,13 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                         '--nanoui-script=' + steps], env=env, check=True, timeout=15)
 
     try:
-        run('click:输入消息;type:第一段;key:enter;live:0.5;click:设置;click:模型与端点;'
-            f'click:two · {other};click:保存配置;live:0.4;click:返回对话;'
+        original = (folder / 'settings.json').read_bytes()
+        run('click:输入消息;type:第一段;key:enter;live:0.5;click:设置;click:供应商与模型;'
+            'click:two;click:设为当前;live:0.4;click:返回对话;'
             'click:输入消息;type:保留草稿;key:enter;live:0.5')
         assert calls == [('/first/chat/completions', ['第一段'])], calls
+        assert (folder / 'settings.json.v1').read_bytes() == original
+        assert json.loads((folder / 'settings.json').read_text())['version'] == 2
         saved = folder / 'sessions.json'
         assert saved.stat().st_mode & 0o077 == 0
         details = Path(home) / 'details'
@@ -60,10 +63,11 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert '供应商报告的 Token：输入 13 · 输出 0 · 总计 13' in trace, trace[-1400:]
         assert json.loads(saved.read_text())['threads'][0]['draft'] == '保留草稿'
         run('click:保留草稿;key:enter;live:0.3;click:新建对话;click:输入消息;type:第二段;key:enter;live:0.5;'
-            'click:输入消息;type:另一草稿;click:设置;click:深色;click:流式输出自动跟随底部;click:返回对话;live:0.8')
+            'click:输入消息;type:另一草稿;click:设置;click:深色;click:大号;click:流式输出自动跟随底部;click:返回对话;live:0.8')
         assert calls == [('/first/chat/completions', ['第一段']), ('/other/chat/completions', ['第二段'])], calls
         data = json.loads(saved.read_text())
         assert data['active'] == 1 and data['dark'] and not data['follow'], data
+        assert data['reading_size'] == 17 and not data['send_modified']
         assert [t['draft'] for t in data['threads']] == ['保留草稿', '另一草稿']
         run('click:另一草稿;key:enter;live:0.5')
         assert len(json.loads(saved.read_text())['threads'][1]['messages']) == 4
@@ -71,9 +75,10 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                        env=env, check=True, timeout=16)
         assert calls[-1] == ('/other/chat/completions', ['第二段', 'OK', '另一草稿']), calls
         assert len(json.loads(saved.read_text())['threads']) == 1
-        run(f'click:设置;click:模型与端点;click:one · {first};click:保存配置;live:0.4;'
+        run('click:设置;click:供应商与模型;click:one;click:设为当前;live:0.4;'
             'click:返回对话;click:保留草稿;key:enter;live:0.5')
         assert calls[-1] == ('/first/chat/completions', ['第一段', 'OK', '保留草稿']), calls
+        assert (folder / 'settings.json.v1').read_bytes() == original
         before = saved.read_bytes()
         with (folder / 'sessions.lock').open('r+') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

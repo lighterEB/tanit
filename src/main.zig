@@ -13,7 +13,7 @@ pub fn main(init: nanoui.Init) u8 {
 
 fn shouldTerminate(ctx: ?*anyopaque) bool {
     const state: *Workbench = @ptrCast(@alignCast(ctx orelse return true));
-    return state.files.editor.canClose();
+    return state.files.editor.canClose() and state.settings.canClose();
 }
 
 fn shouldClose(ctx: *anyopaque, _: *nanoui.Window) bool {
@@ -52,11 +52,12 @@ fn run(init: nanoui.Init) !void {
         state.storage_warning = if (err == error.WouldBlock) "其他窗口正在使用会话文件，本窗口不会保存对话。" else "无法读取本地会话，本次不会保存或覆盖原文件。";
     };
     if (state.threads.items.len == 0) try state.start(.{ .allocator = app.gpa, .io = app.io, .config = catalog.active.provider() });
-    state.composer.model.set(catalog.active.model);
+    if (vars.get("TANIT_MODEL")) |model| state.composer.model.set(model) else state.restoreModel();
     if (invalid) {
         state.settings.show(.endpoint);
         state.settings.failed = true;
-        state.settings.notice = "无法读取设置文件，请检查配置后重新保存。";
+        state.settings.load_failed = true;
+        state.settings.notice = "无法读取设置，请修复原文件并重启。已暂停保存设置。";
     }
     _ = try app.newWindow(.{
         .title = "Tanit",
@@ -155,11 +156,106 @@ test "timeline selection copies rendered words and full reply copies original Ma
     try std.testing.expectEqualStrings(markdown, window.clipboard.items);
 }
 
-test "candidate confirmation does not submit the draft but a subsequent Return does" {
+test "provider form reserves the scrollbar rail and only shows protocols on demand" {
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
     defer state.deinit();
+    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
+    state.settings.show(.endpoint);
+    var window: nanoui.ui.Tester = undefined;
+    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
+    defer window.deinit();
+    window.settle(0.5);
+    try window.clickText("OpenAI");
+    try window.clickText("高级选项");
+    window.settle(0.3);
+    try std.testing.expect(window.hasText("模型支持工具调用"));
+    for ([_]f32{ 1160, 600 }) |width| {
+        window.resize(width, 760);
+        window.settle(0.3);
+        const field = window.ctx.rects.get(state.settings.url.last_id) orelse return error.MissingInput;
+        var checked = false;
+        for (window.ctx.nodes.items) |node| {
+            if (!node.style.scroll or !node.rect.contains(.{ .x = field.x + 1, .y = field.y + 1 })) continue;
+            const gap = node.rect.x + node.rect.w - field.x - field.w;
+            try std.testing.expect(gap >= 14);
+            checked = true;
+        }
+        try std.testing.expect(checked);
+        try std.testing.expect(!window.hasText("Responses"));
+        try window.clickText("Chat Completions");
+        window.settle(0.3);
+        try std.testing.expect(window.hasText("Anthropic Messages"));
+        window.key(.escape);
+        window.settle(0.5);
+        try std.testing.expect(state.settings.visible and !window.hasText("Responses"));
+    }
+    try window.clickText("Chat Completions");
+    window.settle(0.3);
+    try window.clickText("返回对话");
+    window.settle(0.5);
+    try std.testing.expect(state.settings.visible and !window.hasText("Responses"));
+    try window.clickText("Chat Completions");
+    window.settle(0.3);
+    try window.clickText("Responses");
+    window.settle(0.5);
+    try std.testing.expect(state.settings.protocol == .responses);
+    try std.testing.expect(window.hasText("POST  https://api.openai.com/v1/responses"));
+    try window.clickText("Responses");
+    window.settle(0.3);
+    try window.hoverText("Chat Completions");
+    window.settle(0.2);
+    try std.testing.expect(window.shortcut(.{ .key = nanoui.ui.Shortcut.down }));
+    window.settle(0.2);
+    try std.testing.expect(window.shortcut(.{ .key = nanoui.ui.Shortcut.down }));
+    try std.testing.expect(window.shortcut(.{ .key = nanoui.ui.Shortcut.enter }));
+    window.settle(0.3);
+    try std.testing.expect(state.settings.protocol == .anthropic);
+    try std.testing.expect(window.hasText("POST  https://api.openai.com/v1/messages"));
+}
+
+test "selecting a saved model keeps the draft and provider default" {
+    const a = std.testing.allocator;
+    const profile = try @import("config.zig").Profile.init(a, "", "first", "");
+    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    defer state.deinit();
+    try state.settings.catalog.active.addModel(a, "second");
+    state.composer.model.set(profile.model);
+    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
+    state.threads.items[0].draft.set("保留草稿");
+    var window: nanoui.ui.Tester = undefined;
+    try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
+    defer window.deinit();
+    window.settle(1);
+    try window.clickText("first");
+    window.settle(0.2);
+    try window.clickText("second");
+    window.settle(0.2);
+    try std.testing.expect(!state.composer.open);
+    try std.testing.expectEqualStrings("second", state.composer.model.text());
+    try std.testing.expectEqualStrings("first", state.settings.catalog.active.model);
+    try std.testing.expectEqualStrings("保留草稿", state.threads.items[0].draft.text());
+    try window.clickText("second");
+    window.settle(0.2);
+    try std.testing.expect(state.composer.open);
+    try window.clickText("设置");
+    window.settle(0.2);
+    try std.testing.expect(!state.composer.open and !state.settings.visible);
+}
+
+test "candidate confirmation is separate from either send shortcut" {
+    try checkSendShortcut(false, false);
+    try checkSendShortcut(true, false);
+    try checkSendShortcut(true, true);
+}
+
+fn checkSendShortcut(modified: bool, ctrl: bool) !void {
+    const a = std.testing.allocator;
+    const profile = try @import("config.zig").Profile.init(a, "", "", "");
+    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    defer state.deinit();
+    state.send_modified = modified;
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     var window: nanoui.ui.Tester = undefined;
     try window.init(a, .init(&state, Workbench.view), .{ .width = 760, .height = 600 });
@@ -173,9 +269,55 @@ test "candidate confirmation does not submit the draft but a subsequent Return d
     try std.testing.expectEqualStrings("你好", draft.text());
     // Without a configured endpoint a submit opens settings, never a network request.
     try std.testing.expect(!state.settings.visible and !state.composer.configure);
+    if (modified) {
+        window.textOps(&.{.{ .command = .insert_newline }});
+        window.typeText("第二行");
+        window.key(.enter);
+        window.typeText("第三行");
+        try std.testing.expectEqualStrings("你好\n第二行\n第三行", draft.text());
+        try std.testing.expect(!state.settings.visible and !state.composer.configure);
+        window.setMods(.{ .cmd = !ctrl, .ctrl = ctrl });
+    }
     window.key(.enter);
     window.settle(0.1);
     try std.testing.expect(state.settings.visible);
+    try std.testing.expectEqualStrings(if (modified) "你好\n第二行\n第三行" else "你好", draft.text());
+}
+
+test "old sessions keep defaults and preference-only changes survive restart" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const path = try std.fs.path.join(a, &.{ root, "settings.json" });
+    defer a.free(path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "sessions.json", .data =
+        \\{"active":0,"follow":true,"threads":[{"messages":[],"draft":"草稿","interrupted":false}]}
+    });
+    for (0..2) |pass| {
+        const profile = try @import("config.zig").Profile.init(a, "", "", "");
+        var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = path } };
+        defer state.deinit();
+        try state.restore(io);
+        try std.testing.expectEqualStrings("草稿", state.threads.items[0].draft.text());
+        if (pass == 0) {
+            try std.testing.expect(state.reading_size == 15 and !state.send_modified);
+            state.reading_size = 17;
+            try std.testing.expect(try state.store.?.tick(&state));
+            state.reading_size = 15;
+            state.send_modified = true;
+            try std.testing.expect(try state.store.?.tick(&state));
+            state.reading_size = 17;
+            state.appearance = true;
+            state.settings.follow = false;
+            try state.shutdown();
+        } else {
+            try std.testing.expect(state.reading_size == 17 and state.send_modified);
+            try std.testing.expect(state.appearance == true and !state.settings.follow);
+        }
+    }
 }
 
 test "reading older turns across a resize preserves the draft and allows returning to the latest reply" {

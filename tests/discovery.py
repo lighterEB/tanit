@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                TANIT_ENDPOINT=f'http://127.0.0.1:{server.server_port}/prefix/v1/chat/completions')
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        steps = ('click:设置;click:模型与端点;click:发现模型;live:0.5;click:取消发现;live:0.4;'
+        steps = ('click:设置;click:供应商与模型;click:发现模型;live:0.5;click:取消发现;live:0.4;'
                  'click:发现模型;live:0.5;click:发现模型;live:0.5;click:recovered-model;click:保存配置;live:0.5')
         subprocess.run(['zig-out/bin/tanit', f'--nanoui-snapshot={home}/discovery.png',
                         '--nanoui-script=' + steps], env=env, check=True, timeout=15)
@@ -41,5 +41,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     import json
     from pathlib import Path
     saved = Path(home) / 'Library/Application Support/Tanit/settings.json'
-    assert json.loads(saved.read_text())['model'] == 'recovered-model'
+    data = json.loads(saved.read_text())
+    assert data['endpoint'] == '' and data['model'] == ''
+    assert data['others'][0]['model'] == 'recovered-model'
+    assert 'scoped' not in saved.read_text()
     print('PASS: silent listing canceled, redirect refused, next listing selected')

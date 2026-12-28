@@ -2,6 +2,7 @@ const ui = @import("nanoui").ui;
 const Color = ui.Color;
 
 pub const Palette = struct {
+    reading_size: f32 = 15,
     elevated: Color,
     outline: Color,
     focused: Color,
