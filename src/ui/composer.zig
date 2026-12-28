@@ -3,6 +3,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const Chat = @import("../core/chat.zig");
 const Palette = @import("theme.zig").Palette;
+const controls = @import("controls.zig");
 const Composer = @This();
 
 model: ui.TextBuffer = .{},
@@ -17,10 +18,10 @@ pub fn deinit(s: *Composer) void {
 
 fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) void {
     const label = if (s.model.text().len == 0) "选择模型" else s.model.text();
-    const trigger = ui.div(c).row().itemsCenter().gap(6).maxW(width - 115).px(6).h(28).rounded(7).control();
+    const trigger = ui.div(c).row().itemsCenter().gap(5).maxW(@max(120, width - 110)).px(8).h(28).rounded(7).control();
     const it = c.interact(trigger.index, .{ .focusable = true });
     c.addA11y(trigger.index, .button, label, "", s.open, true);
-    if (it.hovered or s.open) _ = trigger.bg(c.theme.background);
+    if (it.hovered or s.open or it.focus_visible) _ = trigger.bg(p.hover);
     if (it.clicked) {
         s.open = !s.open;
         if (s.open) {
@@ -29,24 +30,45 @@ fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) voi
         }
         c.changed = true;
     }
-    ui.icon(c, "cpu", .{ .size = 14, .color = c.theme.muted });
-    ui.text(c, label, .{ .size = 13, .color = c.theme.muted, .truncate = .ellipsis });
-    ui.icon(c, "chevron.down", .{ .size = 9, .color = c.theme.muted });
+    const fg = if (it.hovered or s.open) c.theme.text else c.theme.muted;
+    ui.icon(c, "cpu", .{ .size = 13, .color = fg });
+    ui.text(c, label, .{ .size = 12.5, .weight = .medium, .color = fg, .truncate = .ellipsis });
+    ui.icon(c, "chevron.down", .{ .size = 9, .color = p.hint });
     trigger.end();
-    if (nanoui.kit.popover(c, "model-picker", &s.open, c.rects.get(trigger.id()), .{ .placement = if (empty) .bottom_start else .top_start, .width = 274 })) |popup| {
+    if (nanoui.kit.popover(c, "model-picker", &s.open, c.rects.get(trigger.id()), .{ .placement = if (empty) .bottom_start else .top_start, .width = 280 })) |popup| {
         defer popup.end();
-        _ = popup.div.bg(p.elevated).border(p.outline).gap(10);
-        if (ui.button(c, "模型与端点", .{ .icon = "gearshape", .variant = .ghost, .size = 13 }).clicked) {
-            s.configure = true;
-            s.open = false;
-        }
-        const field = ui.textField(c, &s.editing, .{ .placeholder = "输入模型名称", .width = .fill, .select_all_on_focus = true });
+        _ = popup.div.bg(p.elevated).border(p.outline).gap(8);
+        ui.text(c, "自定义模型 ID", .{ .size = 11.5, .weight = .semibold, .color = p.hint });
+        const field = ui.textField(c, &s.editing, .{
+            .placeholder = "输入模型名称",
+            .width = .fill,
+            .mono = true,
+            .size = 12.5,
+            .select_all_on_focus = true,
+        });
         const name = std.mem.trim(u8, s.editing.text(), " \t\r\n");
-        const buttons = ui.div(c).row().wFull().justifyEnd().gap(6);
-        defer buttons.end();
-        if (ui.button(c, "取消", .{ .variant = .ghost, .size = 12 }).clicked) s.open = false;
-        if ((ui.button(c, "应用", .{ .variant = .primary, .size = 12, .disabled = name.len == 0 }).clicked or field.submitted) and name.len > 0) {
-            s.model.set(name);
+        {
+            const buttons = ui.div(c).row().wFull().justifyEnd().gap(6);
+            defer buttons.end();
+            if (ui.button(c, "取消", .{ .variant = .ghost, .size = 12 }).clicked) s.open = false;
+            if ((ui.button(c, "应用", .{ .variant = .primary, .size = 12, .disabled = name.len == 0 }).clicked or field.submitted) and name.len > 0) {
+                s.model.set(name);
+                s.open = false;
+                c.changed = true;
+            }
+        }
+        controls.divider(c, p);
+        const settings_row = ui.div(c).row().control().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7);
+        defer settings_row.end();
+        const sit = c.interact(settings_row.index, .{ .focusable = true });
+        c.addA11y(settings_row.index, .button, "模型与端点", "", false, true);
+        if (sit.hovered or sit.focus_visible) _ = settings_row.bg(p.hover);
+        ui.icon(c, "gearshape", .{ .size = 13, .color = if (sit.hovered) c.theme.text else c.theme.muted });
+        ui.text(c, "模型与端点", .{ .size = 12.5, .weight = .medium, .color = if (sit.hovered) c.theme.text else c.theme.muted });
+        ui.div(c).grow().end();
+        ui.icon(c, "chevron.right", .{ .size = 10, .color = p.hint });
+        if (sit.clicked) {
+            s.configure = true;
             s.open = false;
             c.changed = true;
         }
@@ -58,8 +80,8 @@ fn sendButton(c: *ui.Context, enabled: bool) bool {
     defer button.end();
     const it = c.interact(button.index, .{ .focusable = enabled });
     c.addA11y(button.index, .button, "发送", "", false, enabled);
-    _ = button.bg(if (it.hovered) c.theme.accent_hover else c.theme.accent);
-    ui.icon(c, "arrow.up", .{ .size = 16, .weight = .semibold, .color = c.theme.accent_text });
+    _ = button.bg(if (enabled and it.hovered) c.theme.accent_hover else c.theme.accent);
+    ui.icon(c, "arrow.up", .{ .size = 15, .weight = .semibold, .color = c.theme.accent_text });
     return enabled and it.clicked;
 }
 
@@ -92,10 +114,7 @@ fn includeLineBreak(c: *ui.Context, draft: *ui.TextBuffer) void {
 }
 
 pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextBuffer, width: f32) void {
-    const shell = ui.div(c).column().w(width).p(13).rounded(18).bg(p.elevated).gap(12).shadows(&.{
-        .{ .color = .{ .a = 0.055 }, .blur = 22, .y = 6 },
-        .{ .color = .{ .a = 0.04 }, .blur = 4, .y = 1 },
-    });
+    const shell = ui.div(c).column().w(width).pt(13).pb(10).px(14).rounded(18).bg(p.elevated).gap(10);
     defer shell.end();
     // Committing a candidate clears the marked range before textArea returns.
     // A Return delivered in that same input batch belongs to the IME.
@@ -106,7 +125,13 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
     }
     includeLineBreak(c, draft);
     const input = ui.textArea(c, draft, .{ .placeholder = "输入消息", .size = 15, .min_lines = 2, .max_lines = if (c.size.h < 540) 3 else 7, .caret_color = p.ring });
-    _ = shell.border(if (!input.focused) p.outline else if (c.focus_indicated) p.ring else p.focused);
+    _ = shell.border(if (!input.focused) p.outline else if (c.focus_indicated) p.ring else p.focused).shadows(if (input.focused) &.{
+        .{ .color = .{ .a = if (c.theme.dark) 0.42 else 0.08 }, .blur = 28, .y = 8 },
+        .{ .color = .{ .a = if (c.theme.dark) 0.28 else 0.045 }, .blur = 4, .y = 1 },
+    } else &.{
+        .{ .color = .{ .a = if (c.theme.dark) 0.32 else 0.055 }, .blur = 22, .y = 6 },
+        .{ .color = .{ .a = if (c.theme.dark) 0.22 else 0.035 }, .blur = 3, .y = 1 },
+    });
     if (chat.job == null and draft.text().len > 0) {
         const preview = c.state(struct {
             hash: u64 = 0,
@@ -123,24 +148,36 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
             preview.omitted = @import("../core/context.zig").preview(chat.history.items, draft.text(), budget) catch null;
         }
         if (preview.omitted) |count| {
-            if (count > 0) ui.text(c, c.print("将省略最早 {d} 条消息，本地历史不变。", .{count}), .{ .size = 12, .color = c.theme.muted, .wrap = true });
-        } else ui.text(c, c.print("草稿超过 {d} KiB 发送上限。", .{chat.config.context_kib}), .{ .size = 12, .color = c.theme.danger, .wrap = true });
+            if (count > 0) {
+                const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.inset);
+                defer warn.end();
+                ui.icon(c, "info.circle", .{ .size = 12, .color = c.theme.muted });
+                ui.text(c, c.print("将省略最早 {d} 条消息，本地历史不变。", .{count}), .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            }
+        } else {
+            const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.danger_bg);
+            defer warn.end();
+            ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
+            ui.text(c, c.print("草稿超过 {d} KiB 发送上限。", .{chat.config.context_kib}), .{ .size = 12, .color = c.theme.danger, .wrap = true });
+        }
     }
-    const bar = ui.div(c).row().wFull().itemsCenter().gap(6);
+    const bar = ui.div(c).row().wFull().itemsCenter().gap(6).h(32);
     defer bar.end();
     s.picker(c, p, chat.history.items.len == 0, width);
     ui.div(c).grow().end();
     if (chat.job != null) {
-        const stop = ui.div(c).control().h(32).px(14).center().roundedFull().bg(c.theme.danger);
-        defer stop.end();
         const enabled = !chat.stopping();
+        const stop = ui.div(c).row().control().h(32).px(13).gap(6).center().roundedFull().opacity(if (enabled) 1 else 0.55);
+        defer stop.end();
         c.addA11y(stop.index, .button, "停止", "", false, enabled);
         const it = c.interact(stop.index, .{ .focusable = enabled });
+        _ = stop.bg(if (enabled and it.hovered) c.theme.danger.mix(.black, 0.1) else c.theme.danger);
         if (enabled and it.clicked) {
             chat.cancel();
             c.changed = true;
         }
-        ui.text(c, "停止", .{ .size = 13, .weight = .medium, .color = .white });
+        ui.div(c).size(9, 9).rounded(2).bg(.white).end();
+        ui.text(c, "停止", .{ .size = 12.5, .weight = .medium, .color = .white });
         return;
     }
     const enabled = std.mem.trim(u8, draft.text(), " \t\r\n").len != 0;

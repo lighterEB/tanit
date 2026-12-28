@@ -253,3 +253,47 @@ test "a growing long reply keeps the reading position until explicitly following
     try std.testing.expect(!window.hasText("回到底部"));
     try std.testing.expectEqualStrings("草稿不变", t.draft.text());
 }
+
+test "new chat reuses an unsent launcher thread instead of multiplying empty threads" {
+    const a = std.testing.allocator;
+    const profile = try @import("config.zig").Profile.init(a, "", "", "");
+    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    defer state.deinit();
+    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
+    var window: nanoui.ui.Tester = undefined;
+    try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
+    defer window.deinit();
+    window.settle(1);
+
+    // Launcher with a draft (and/or project): clicking 新建对话 must stay on the launcher, not spawn duplicates.
+    state.threads.items[0].draft.set("尚未发送的草稿");
+    window.settle(0.1);
+    try window.clickText("新建对话");
+    window.settle(0.1);
+    try std.testing.expectEqual(@as(usize, 1), state.threads.items.len);
+    try std.testing.expectEqualStrings("尚未发送的草稿", state.threads.items[0].draft.text());
+
+    // Once a thread has sent messages, 新建对话 creates one launcher thread and subsequent clicks reuse it.
+    try state.threads.items[0].chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "第一条消息") });
+    window.settle(0.1);
+    try window.clickText("新建对话");
+    window.settle(0.1);
+    try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
+    try std.testing.expectEqual(@as(usize, 1), state.active);
+
+    // Adding a draft on the new launcher thread and clicking 新建对话 from either thread reuses that launcher.
+    state.threads.items[1].draft.set("第二条草稿");
+    window.settle(0.1);
+    try window.clickText("新建对话");
+    window.settle(0.1);
+    try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
+
+    try window.clickText("第一条消息");
+    window.settle(0.1);
+    try std.testing.expectEqual(@as(usize, 0), state.active);
+    try window.clickText("新建对话");
+    window.settle(0.1);
+    try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
+    try std.testing.expectEqual(@as(usize, 1), state.active);
+    try std.testing.expectEqualStrings("第二条草稿", state.threads.items[1].draft.text());
+}

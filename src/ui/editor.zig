@@ -2,6 +2,8 @@ const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const workspace = @import("../core/workspace.zig");
+const Palette = @import("theme.zig").Palette;
+const controls = @import("controls.zig");
 const Editor = @This();
 
 active: bool = false,
@@ -54,14 +56,19 @@ fn write(io: std.Io, a: std.mem.Allocator, root: []const u8, path: []const u8, b
     try workspace.save(io, a, root, path, before, after);
 }
 
-pub fn view(e: *Editor, c: *ui.Context, doc: anytype) void {
+pub fn view(e: *Editor, c: *ui.Context, p: Palette, doc: anytype) void {
     ui.key(c, c.print("editor-{d}", .{e.generation}));
-    const root = ui.div(c).column().sizeFull().p(16).gap(12).bg(c.theme.surface);
-    defer root.end();
+    const shell = ui.div(c).column().sizeFull().p(8).bg(c.theme.background);
+    defer shell.end();
+    const paper = ui.div(c).column().sizeFull().grow().rounded(12).bg(c.theme.surface).border(c.theme.border).clip();
+    defer paper.end();
+
     if (e.saving) |*save| {
         if (!e.done.isSet()) {
             c.frameIn(0.033);
-            ui.text(c, "正在保存文件…", .{ .color = c.theme.muted });
+            const center = ui.div(c).column().sizeFull().center().p(24);
+            defer center.end();
+            ui.text(c, "正在保存文件…", .{ .size = 13.5, .color = c.theme.muted });
             return;
         }
         const result = save.task.await(doc.io);
@@ -82,29 +89,43 @@ pub fn view(e: *Editor, c: *ui.Context, doc: anytype) void {
             };
         }
     }
+
+    const mac = @import("builtin").os.tag == .macos;
     {
-        const title = ui.div(c).row().wFull().h(32).itemsCenter().pl(if (@import("builtin").os.tag == .macos) 70 else 0).windowDrag();
-        defer title.end();
-        ui.text(c, c.print("编辑 · {s}/{s}", .{ std.fs.path.basename(doc.root), doc.path }), .{ .weight = .semibold, .truncate = .middle });
-    }
-    {
-        const actions = ui.div(c).row().wFull().itemsCenter().gap(8);
-        defer actions.end();
+        const header = ui.div(c).row().wFull().h(46).pl(if (mac) 76 else 14).pr(if (mac) 14 else 144).itemsCenter().gap(8).windowDrag();
+        defer header.end();
         if (e.confirm) {
-            if (ui.button(c, "继续编辑", .{}).clicked) e.confirm = false;
-            if (ui.button(c, "放弃修改", .{}).clicked) {
+            if (ui.button(c, "继续编辑", .{ .variant = .secondary, .size = 12 }).clicked) e.confirm = false;
+            if (ui.button(c, "放弃修改", .{ .variant = .danger, .size = 12 }).clicked) {
                 e.active = false;
                 c.changed = true;
                 return;
             }
-        } else if (ui.button(c, "返回文件", .{ .variant = .ghost }).clicked or c.shortcut(.{ .key = ui.Shortcut.escape })) {
-            if (e.dirty()) e.confirm = true else e.active = false;
-            c.changed = true;
-            return;
+        } else {
+            const back = ui.div(c).row().control().itemsCenter().gap(5).h(28).px(8).rounded(7);
+            defer back.end();
+            c.addA11y(back.index, .button, "返回文件", "", false, true);
+            const it = c.interact(back.index, .{ .focusable = true });
+            if (it.hovered or it.focus_visible) _ = back.bg(p.hover);
+            const fg = if (it.hovered) c.theme.text else c.theme.muted;
+            ui.icon(c, "chevron.left", .{ .size = 11.5, .weight = .semibold, .color = fg });
+            ui.text(c, "返回文件", .{ .size = 12.5, .weight = .medium, .color = fg });
+            if (it.clicked or c.shortcut(.{ .key = ui.Shortcut.escape })) {
+                if (e.dirty()) e.confirm = true else e.active = false;
+                c.changed = true;
+                return;
+            }
         }
-        ui.div(c).grow().end();
-        ui.text(c, if (e.dirty()) "未保存" else "未修改", .{ .size = 12, .color = c.theme.muted });
-        if (ui.button(c, "保存文件", .{ .variant = .primary, .disabled = !e.dirty(), .focusable = true }).clicked or
+        controls.vDivider(c, p, 16);
+        const title_wrap = ui.div(c).row().grow().itemsCenter().clip();
+        ui.text(c, c.print("编辑 · {s}/{s}", .{ std.fs.path.basename(doc.root), doc.path }), .{ .size = 13.5, .weight = .semibold, .truncate = .middle });
+        title_wrap.end();
+        if (e.dirty()) {
+            controls.badge(c, "未保存", p.warning_bg, p.warning, null);
+        } else {
+            controls.badge(c, "未修改", p.inset, p.hint, p.divider);
+        }
+        if (ui.button(c, "保存文件", .{ .variant = .primary, .size = 12.5, .disabled = !e.dirty(), .focusable = true }).clicked or
             (e.dirty() and (c.shortcut(.{ .key = 's', .cmd = true }) or c.shortcut(.{ .key = 's', .ctrl = true }))))
         {
             e.done.reset();
@@ -127,8 +148,19 @@ pub fn view(e: *Editor, c: *ui.Context, doc: anytype) void {
             return;
         }
     }
-    if (e.notice.len != 0) ui.text(c, e.notice, .{ .size = 13, .color = c.theme.danger, .wrap = true });
-    const lines: u8 = @intFromFloat(std.math.clamp((c.size.h - 200) / 20, 4, 100));
-    _ = ui.textArea(c, &e.buffer, .{ .bare = false, .placeholder = "输入文件内容", .size = 14, .min_lines = lines, .max_lines = lines, .submit_on_return = false, .accepts_tab = true });
-    ui.text(c, c.print("UTF-8 · {d} 字节 · 仅在本地保存", .{e.buffer.text().len}), .{ .size = 12, .color = c.theme.muted });
+    controls.divider(c, p);
+
+    const body = ui.div(c).column().sizeFull().grow().p(14).gap(10);
+    if (e.notice.len != 0) controls.banner(c, p, e.notice, .danger);
+    const lines: u8 = @intFromFloat(std.math.clamp((c.size.h - 170) / 20, 4, 100));
+    const frame = ui.div(c).column().sizeFull().grow().p(10).rounded(9).bg(p.inset).border(c.theme.border);
+    _ = ui.textArea(c, &e.buffer, .{ .bare = true, .placeholder = "输入文件内容", .size = 13.5, .min_lines = lines, .max_lines = lines, .submit_on_return = false, .accepts_tab = true, .caret_color = p.ring });
+    frame.end();
+    body.end();
+
+    controls.divider(c, p);
+    const foot = ui.div(c).row().wFull().h(30).px(14).itemsCenter().justifyBetween().bg(p.inset);
+    defer foot.end();
+    ui.text(c, c.print("UTF-8 · {d} 字节 · 仅在本地保存", .{e.buffer.text().len}), .{ .size = 11.5, .color = p.hint });
+    ui.text(c, if (mac) "⌘S 保存 · Esc 返回" else "Ctrl+S 保存 · Esc 返回", .{ .size = 11.5, .color = p.hint });
 }

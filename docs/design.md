@@ -1,6 +1,8 @@
 # Desktop UI Design (Moonstone Minimal)
 
-This guide defines Tanit's target desktop visual language and interaction model. Use the self-contained interactive reference prototype at [`docs/design/workbench-prototype.html`](design/workbench-prototype.html) (embeds light and dark 128px icons, no external dependencies, excluded from the Zig build) to inspect light/dark themes, full-workbench vs. M1-minimal modes, and desktop vs. narrow viewports.
+The [v4 interaction prototype](design/workbench-prototype.html) is the review baseline for the launcher, grouped sidebar, settings and provider management. New Chat returns to one draft; only sending adds a history row. Saving a provider does not activate it. Explicit activation selects its default model for the launcher without redirecting existing conversations. All data, credentials, discovery, approvals and replies are simulated in memory and reset on reload.
+
+The [v3 concept](design/workbench-v3.html) retains the full workspace and M1 comparison, including the right rail, slash commands and tabbed panels described below. Neither prototype is part of the Zig build.
 
 > **Implementation status:** This document specifies the **target design**. The M1 workbench implements the light and dark palettes, responsive sidebar, centered launcher, quick prompts, model ID popover, docked conversation composer, and an in-window settings view. Settings support endpoint configuration, a cancellable connection test, theme selection, and auto-follow. Tool and workspace settings explain the current limits. Project threads support recent directories, local editing, explicit project instructions and skills, individually approved file operations and shell commands, expandable results and a responsive files/Git panel. Preset models, reasoning depth, work modes, slash commands, context controls and the full tabbed workspace remain future targets. Features are delivered incrementally per milestone (see [architecture](architecture.md#later-milestones-not-implemented) and [verification log](progress.md)).
 
@@ -70,7 +72,19 @@ Sending the first message smoothly transitions the composer to a bottom-docked c
 - **Lightweight terminal / command output (**终端**):** Warp-style collapsible structured command blocks (exit-status dot, duration, expandable output, and **将报错发到对话** on failure) above a `$ ` input bar and status footer. Avoids embedding a heavy VT emulator prematurely.
 - **Git:** Branch summary, staged/unstaged toggles, and local commit box.
 - **Browser (**浏览器**):** Address bar and preview surface. Intended for a separately embedded native web view; the main workbench remains pure NanoUI.
-- **Standalone settings workbench:** Replaces the main view in-window via **设置** or `⌘,`, returning losslessly with **← 返回对话** or `Esc`. Left `220px` sidebar with search and five focused categories: **偏好与外观**, **模型与端点**, **工具与安全**, **工作区与数据**, and **关于 Tanit**. Right paper renders flat horizontal rows centered at `720px` max width.
+- **Standalone settings (v4 prototype):** Use a full-height navigation column (18% of the window, clamped to 224–240 px) with Back, keyword search, grouped destinations and a fixed brand footer. Use a drawer on small screens. Ordinary pages share a centered 916 px content column with a fixed title and independently scrolling rows.
+- The [settings inventory](design/settings.md) distinguishes the native baseline from the seven proposed destinations. Read-only **规划中** sections show future options and proposed defaults, not active controls.
+- **常规** combines appearance, conversation preferences and the shortcut reference on one scrolling page. Searches for these topics resolve to this single navigation item.
+- **供应商与模型** combines connection settings, model discovery, manual IDs, default selection and advanced options in one editor. At 1080 px and above, the searchable catalog (210 px; 234 px from 1200 px) sits beside the editor. Smaller windows navigate from list to editor. Saved configurations are distinct from brand templates. Only saved entries appear in the composer.
+- The offline prototype embeds OpenAI and Ollama from [Simple Icons](../src/ui/brands/README.md) and additional marks from `@lobehub/icons-static-svg` 1.107.0 (MIT notice embedded). Trademarks belong to their respective owners. Example URLs and model IDs do not indicate protocol support. For future native integration, evaluate [NanoHarness](https://github.com/justrach/nanoharness) separately for provider discovery, authentication and model selection; do not infer capabilities from a logo.
+
+### Model capabilities (v4 prototype only)
+
+- Scope capabilities to provider, exact endpoint, API protocol and model ID. A listing is not proof of support. Unknown capabilities stay disabled; account eligibility for priority service is not inferred. The OpenAI Responses fixture uses GPT-5.4 to illustrate the full panel, not a live capability check.
+- **能力** edits the supplier draft. **应用** stages changes; **保存更改** commits them for this page. The composer’s **本对话模型选项** overrides defaults for this conversation only. Switching models drops the override; **跟随模型默认** restores inheritance.
+- Keep image input, hosted search and local tool calls independent. A tool flag never grants project permissions. Priority processing is not reasoning effort. Keep both hosted search and priority off by default; disclose potential charges.
+- An optional token window and maximum output are independent of the encoded-message KiB limit. Enforce known upper bounds and leave room for input. Actual token accounting, file attachment, search and API calls are outside this prototype.
+- Dismiss model and project menus on an outside click or Escape. A click on the backdrop must not submit a form or discard edits.
 
 ## Phased Delivery and NanoUI `0.16.3` Mapping
 

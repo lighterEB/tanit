@@ -1,5 +1,7 @@
 # Development and Verification Log
 
+Use the [release and feature WBS](superpowers/plans/2026-12-28-release-wbs.md) for proposed version scope, dependencies and acceptance checklists. Keep observed results and remaining platform gaps in this log.
+
 ## M1 — Streaming chat
 
 Implemented configurable Chat Completions, model selection, streaming text, local session recovery, Stop and a native multiline composer. **Acceptance is open** pending real-model and hands-on platform checks. See the [verification procedure](development.md#streaming-checks).

@@ -1,0 +1,137 @@
+const ui = @import("nanoui").ui;
+const Palette = @import("theme.zig").Palette;
+
+pub const Tone = enum { neutral, success, warning, danger };
+
+pub fn logo(c: *ui.Context, size: f32) void {
+    _ = ui.image(c, .{
+        .key = if (c.theme.dark) "tanit-dark" else "tanit",
+        .bytes = if (c.theme.dark) @embedFile("tanit-dark") else @embedFile("tanit-logo"),
+        .box = .{ .w = size, .h = size },
+        .radius = 0,
+    });
+}
+
+pub fn divider(c: *ui.Context, p: Palette) void {
+    ui.div(c).wFull().h(1).bg(p.divider).end();
+}
+
+pub fn vDivider(c: *ui.Context, p: Palette, height: f32) void {
+    ui.div(c).size(1, height).bg(p.divider).end();
+}
+
+pub fn sectionHead(c: *ui.Context, p: Palette, title: []const u8) void {
+    const head = ui.div(c).column().wFull().gap(8);
+    defer head.end();
+    ui.text(c, title, .{ .size = 12, .weight = .semibold, .color = c.theme.muted });
+    divider(c, p);
+}
+
+pub fn badge(c: *ui.Context, label: []const u8, bg: ui.Color, fg: ui.Color, border: ?ui.Color) void {
+    var pill = ui.div(c).row().itemsCenter().justifyCenter().h(22).px(8).roundedFull().bg(bg);
+    if (border) |b| pill = pill.border(b);
+    defer pill.end();
+    ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
+}
+
+pub fn iconButton(c: *ui.Context, p: Palette, icon: []const u8, label: []const u8, active: bool) bool {
+    const button = ui.div(c).control().size(28, 28).center().rounded(7).tooltip(label, .{});
+    defer button.end();
+    c.addA11y(button.index, .button, label, "", active, true);
+    const it = c.interact(button.index, .{ .focusable = true });
+    if (active or it.hovered or it.focus_visible) _ = button.bg(p.hover);
+    if (it.clicked) c.changed = true;
+    ui.icon(c, icon, .{
+        .size = 14,
+        .color = if (active or it.hovered) c.theme.text else c.theme.muted,
+    });
+    return it.clicked;
+}
+
+pub fn segmentTrack(c: *ui.Context, p: Palette) ui.Div {
+    return ui.div(c).row().itemsCenter().gap(2).p(2).rounded(8).bg(p.subtle).border(c.theme.border);
+}
+
+pub fn segmentItemCompact(c: *ui.Context, p: Palette, label: []const u8, active: bool, disabled: bool, pad_x: f32, font_size: f32) bool {
+    const item = ui.div(c).row().control().itemsCenter().justifyCenter().h(25).px(pad_x).rounded(6).opacity(if (disabled) 0.45 else 1);
+    defer item.end();
+    c.addA11y(item.index, .button, label, "", active, !disabled);
+    const it = c.interact(item.index, .{ .focusable = !disabled });
+    if (active) {
+        _ = item.bg(p.active).shadow(.{
+            .color = c.theme.shadow.alpha(if (c.theme.dark) 0.8 else 0.75),
+            .blur = 3,
+            .y = 1,
+        });
+    } else if (!disabled and (it.hovered or it.focus_visible)) {
+        _ = item.bg(p.hover);
+    }
+    ui.text(c, label, .{
+        .size = font_size,
+        .weight = if (active) .semibold else .medium,
+        .color = if (active or (!disabled and it.hovered)) c.theme.text else c.theme.muted,
+    });
+    if (!disabled and it.clicked) {
+        c.changed = true;
+        return true;
+    }
+    return false;
+}
+
+pub fn segmentItem(c: *ui.Context, p: Palette, label: []const u8, active: bool, disabled: bool) bool {
+    return segmentItemCompact(c, p, label, active, disabled, 11, 12);
+}
+
+pub fn toggleRow(c: *ui.Context, p: Palette, title: []const u8, desc: []const u8, value: *bool, disabled: bool) bool {
+    const row = ui.div(c).row().control().wFull().itemsCenter().justifyBetween().gap(16).py(9).opacity(if (disabled) 0.5 else 1);
+    defer row.end();
+    const it = c.interact(row.index, .{ .focusable = !disabled });
+    c.addA11y(row.index, .switch_toggle, title, desc, value.*, !disabled);
+    var toggled = false;
+    if (!disabled and it.clicked) {
+        value.* = !value.*;
+        toggled = true;
+        c.changed = true;
+    }
+    const info = ui.div(c).column().grow().gap(3);
+    ui.text(c, title, .{ .size = 13.5, .weight = .medium, .color = c.theme.text });
+    if (desc.len > 0) ui.text(c, desc, .{ .size = 12, .color = c.theme.muted, .wrap = true, .leading = 1.4 });
+    info.end();
+
+    const t = c.animate(it.id, 0, if (value.*) 1 else 0, 18);
+    const hover = c.animate(it.id, 1, if (!disabled and it.hovered) 1 else 0, 20);
+    const base_track = c.theme.track.mix(c.theme.accent, t);
+    const track_bg = base_track.mix(p.focused, hover * (1 - t) * 0.45);
+    const track = ui.div(c).row().size(34, 20).roundedFull().circular().bg(track_bg).pl(2 + t * 14).pt(2);
+    defer track.end();
+    const knob_color = ui.Color.white.mix(c.theme.accent_text, t);
+    ui.div(c).size(16, 16).roundedFull().circular().bg(knob_color).shadow(.{ .color = .{ .a = 0.22 }, .blur = 2, .y = 1 }).end();
+    return toggled;
+}
+
+pub fn banner(c: *ui.Context, p: Palette, text: []const u8, tone: Tone) void {
+    const bg = switch (tone) {
+        .neutral => p.inset,
+        .success => p.success_bg,
+        .warning => p.warning_bg,
+        .danger => p.danger_bg,
+    };
+    const fg = switch (tone) {
+        .neutral => c.theme.muted,
+        .success => c.theme.success,
+        .warning => p.warning,
+        .danger => c.theme.danger,
+    };
+    const icon_name: []const u8 = switch (tone) {
+        .neutral => "info.circle",
+        .success => "checkmark.circle.fill",
+        .warning => "exclamationmark.triangle",
+        .danger => "xmark.octagon",
+    };
+    const box = ui.div(c).row().wFull().itemsCenter().gap(8).px(12).py(9).rounded(8).bg(bg);
+    defer box.end();
+    ui.icon(c, icon_name, .{ .size = 14, .color = fg });
+    const wrap = ui.div(c).column().grow();
+    defer wrap.end();
+    ui.text(c, text, .{ .size = 12.5, .color = fg, .wrap = true, .leading = 1.4 });
+}
