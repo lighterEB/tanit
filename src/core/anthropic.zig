@@ -46,7 +46,13 @@ pub fn accept(s: *@This(), a: std.mem.Allocator, e: Event, sink: anytype) !bool 
     const b = &sink.builder;
     if (eq(e.type, "error")) return error.ProviderError;
     if (eq(e.type, "message_start")) {
-        if (e.message) |msg| if (msg.usage) |u| u.report(&s.usage, sink);
+        // Initial output counts are provisional. Never spend a turn budget against them.
+        if (e.message) |msg| if (msg.usage) |u| {
+            var input = u;
+            input.output_tokens = null;
+            input.total_tokens = null;
+            input.report(&s.usage, sink);
+        };
     } else if (eq(e.type, "content_block_start")) {
         const index = e.index orelse return error.InvalidStream;
         if (s.finished or index != s.next_index) return error.InvalidStream;

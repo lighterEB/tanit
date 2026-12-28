@@ -56,6 +56,8 @@ pub const Protocol = enum {
     }
 };
 
+pub const Reasoning = enum { low, medium, high };
+
 pub const Config = struct {
     protocol: Protocol = .chat,
     endpoint: []const u8,
@@ -64,6 +66,8 @@ pub const Config = struct {
     tool_model: []const u8 = "",
     context_kib: u16 = @import("context.zig").default_kib,
     include_usage: bool = false,
+    max_output_tokens: ?u32 = null,
+    reasoning: ?Reasoning = null,
     network: @import("network.zig").Settings = .{},
 
     pub fn budget(self: Config) usize {
@@ -92,6 +96,8 @@ pub const Usage = struct {
     prompt_tokens: ?u64 = null,
     completion_tokens: ?u64 = null,
     total_tokens: ?u64 = null,
+    total_derived: ?bool = null,
+    input_includes_cache: ?bool = null,
 
     fn parse(raw: ?std.json.Value) ?Usage {
         const value = raw orelse return null;
@@ -188,15 +194,16 @@ fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, read
     return task.await(io);
 }
 
-pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []const u8, model: []const u8, messages: []const Message, sink: anytype) !?calls.Call {
-    const context = @import("context.zig");
-    const start = try context.first(messages, sink.budget);
+pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []const u8, model: []const u8, messages: []const Message, start: usize, sink: anytype) !?calls.Call {
     const native = @import("native.zig");
-    const catalog: ?@import("tools.zig").Catalog = if (sink.tools) .{ .read_once = sink.read_once } else null;
-    const body = if (sink.protocol != .chat) try native.encode(allocator, sink.protocol, model, messages[start..], catalog) else try std.json.Stringify.valueAlloc(allocator, .{
+    const catalog: ?@import("tools.zig").Catalog = if (sink.tools) .{ .read_once = sink.read_once, .enabled = sink.enabled, .batch_read = sink.batch_read } else null;
+    const body = if (sink.protocol != .chat) try native.encode(allocator, sink.protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning) else try std.json.Stringify.valueAlloc(allocator, .{
         .model = model,
-        .messages = messages[start..],
+        .messages = messages,
         .stream = true,
+        .reasoning_effort = sink.reasoning,
+        .max_tokens = if (sink.reasoning == null) sink.max_output_tokens else null,
+        .max_completion_tokens = if (sink.reasoning != null) sink.max_output_tokens else null,
         .stream_options = if (sink.include_usage) .{ .include_usage = true } else null,
         .tools = catalog,
         .parallel_tool_calls = if (sink.tools) @as(?bool, false) else null,
@@ -204,7 +211,7 @@ pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []con
     defer allocator.free(body);
     const request = try network.Request.send(allocator, io, sink.network, uri, sink.protocol, key, body);
     defer request.destroy();
-    sink.sent(start, messages.len, body.len);
+    sink.sent(start, start + messages.len, body.len);
     const response = try request.receiveHead();
     if (response.status != .ok) {
         sink.http_status = @backingInt(response.status);

@@ -11,7 +11,7 @@ fn writeTool(json: *std.json.Stringify, anthropic: bool, f: anytype) !void {
     }
 }
 
-pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, messages: []const provider.Message, tools: ?@import("tools.zig").Catalog) ![]u8 {
+pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, messages: []const provider.Message, tools: ?@import("tools.zig").Catalog, max_output_tokens: ?u32, reasoning: ?provider.Reasoning) ![]u8 {
     const anthropic = protocol == .anthropic;
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
@@ -23,8 +23,16 @@ pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, mess
     try json.write(true);
     if (anthropic) {
         try json.objectField("max_tokens");
-        try json.write(4096);
+        try json.write(max_output_tokens orelse 4096);
     } else {
+        if (reasoning) |effort| {
+            try json.objectField("reasoning");
+            try json.write(.{ .effort = effort });
+        }
+        if (max_output_tokens) |limit| {
+            try json.objectField("max_output_tokens");
+            try json.write(limit);
+        }
         try json.objectField("store");
         try json.write(false);
     }
@@ -63,7 +71,10 @@ pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, mess
         if (catalog.read_once) |path| {
             try writeTool(&json, anthropic, @import("tools.zig").Catalog.singleRead(path));
         } else {
-            inline for (@import("tools.zig").definitions) |definition| try writeTool(&json, anthropic, definition.function);
+            if (catalog.batch_read) try writeTool(&json, anthropic, @import("tools.zig").read_files.function);
+            inline for (@import("tools.zig").definitions, 0..) |definition, i| {
+                if (catalog.enabled.contains(@fromBackingInt(i))) try writeTool(&json, anthropic, definition.function);
+            }
         }
         try json.endArray();
         if (anthropic) {
@@ -87,10 +98,15 @@ pub const Tokens = struct {
 
     pub fn report(t: Tokens, usage: *provider.Usage, sink: anytype) void {
         if (t.input_tokens) |n| usage.prompt_tokens = n +| (t.cache_creation_input_tokens orelse 0) +| (t.cache_read_input_tokens orelse 0);
+        if (t.input_tokens != null) usage.input_includes_cache = if (t.cache_creation_input_tokens != null or t.cache_read_input_tokens != null) true else null;
         if (t.output_tokens) |n| usage.completion_tokens = n;
-        usage.total_tokens = t.total_tokens;
-        if (usage.total_tokens == null and usage.prompt_tokens != null and usage.completion_tokens != null)
-            usage.total_tokens = usage.prompt_tokens.? +| usage.completion_tokens.?;
+        if (t.total_tokens) |total| {
+            usage.total_tokens = total;
+            usage.total_derived = null;
+        } else if ((usage.total_tokens == null or usage.total_derived == true) and usage.prompt_tokens != null and usage.completion_tokens != null) {
+            usage.total_tokens = std.math.add(u64, usage.prompt_tokens.?, usage.completion_tokens.?) catch null;
+            usage.total_derived = if (usage.total_tokens != null) true else null;
+        }
         if (!std.meta.eql(usage.*, provider.Usage{})) sink.reportUsage(usage.*);
     }
 };

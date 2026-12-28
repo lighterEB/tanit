@@ -149,7 +149,10 @@ def exercise(protocol, server, home):
     assert '本地文件内容' in json.loads(output)['text']
     thread = saved()
     assert thread['messages'][-1]['content'] == '完成'
-    assert [r['usage'] for r in thread['requests']] == [dict(prompt_tokens=7, completion_tokens=3, total_tokens=10)] * 2
+    expected = dict(prompt_tokens=7, completion_tokens=3, total_tokens=10)
+    if anthropic:
+        expected['total_derived'] = True
+    assert [r['usage'] for r in thread['requests']] == [expected] * 2
     replay, = run(send, 'ok')
     field = 'messages' if anthropic else 'input'
     assert replay[field][:-2] == second[field]
