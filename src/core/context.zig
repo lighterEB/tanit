@@ -7,6 +7,20 @@ pub const default_kib = 128;
 pub const choices = [_]u16{ 32, default_kib, 512 };
 
 fn size(message: Message) usize {
+    // Invalid UTF-8 serializes as a byte array, not a JSON string.
+    if (message.role != .tool and message.tool_calls == null and message.tool_call_id == null and
+        std.unicode.utf8ValidateSlice(message.content))
+    {
+        const envelope = "{\"role\":\"\",\"content\":\"\"}".len + @tagName(message.role).len;
+        var bytes = envelope + message.content.len;
+        for (message.content) |byte| switch (byte) {
+            '"', '\\', 0x08, 0x0c, '\n', '\r', '\t' => bytes += 1,
+            else => if (byte < 0x20) {
+                bytes += 5; // Six bytes for \u00XX instead of one.
+            },
+        };
+        return bytes;
+    }
     var buf: [256]u8 = undefined;
     var count = std.Io.Writer.Discarding.init(&buf);
     std.json.Stringify.value(message, .{ .emit_null_optional_fields = false }, &count.writer) catch unreachable;
@@ -79,4 +93,28 @@ test "context omits whole turns and counts escaped JSON including delimiters" {
     try std.testing.expectEqual(2, try first(&messages, bytes.len));
     try std.testing.expectError(error.ContextTooLarge, first(&messages, bytes.len - 1));
     try std.testing.expectEqual(0, try first(&messages, default_kib * 1024));
+
+    const draft = Message{ .role = .user, .content = "继续\n检查" };
+    const combined = try std.json.Stringify.valueAlloc(std.testing.allocator, messages[2..].* ++ .{draft}, .{ .emit_null_optional_fields = false });
+    defer std.testing.allocator.free(combined);
+    try std.testing.expectEqual(2, try preview(&messages, draft.content, combined.len));
+    try std.testing.expectEqual(messages.len, try preview(&messages, draft.content, combined.len - 1));
+}
+
+test "plain message sizes match JSON for controls, escaping, Unicode and invalid bytes" {
+    var ascii: [128]u8 = undefined;
+    for (&ascii, 0..) |*byte, i| byte.* = @intCast(i);
+    const inputs = [_][]const u8{ "", &ascii, "中文🙂\u{2028}\n\"\\/", "\xff", &@as([300]u8, @splat('\n')) };
+    for (inputs) |text| {
+        inline for (.{ .user, .assistant }) |role| {
+            const message = Message{ .role = role, .content = text };
+            const encoded = try std.json.Stringify.valueAlloc(std.testing.allocator, message, .{ .emit_null_optional_fields = false });
+            defer std.testing.allocator.free(encoded);
+            try std.testing.expectEqual(encoded.len, size(message));
+            if (role == .user) {
+                try std.testing.expect(fitsUser(text, encoded.len + 2));
+                try std.testing.expect(!fitsUser(text, encoded.len + 1));
+            }
+        }
+    }
 }
