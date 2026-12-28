@@ -15,6 +15,11 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         calls.append(request)
+        if mode == 'http':
+            self.send_response(429)
+            self.end_headers()
+            self.wfile.write(b'private-error-body')
+            return
         if mode == 'stall':
             self.connection.settimeout(5)
             if self.connection.recv(1) == b'':
@@ -27,8 +32,23 @@ class Fixture(BaseHTTPRequestHandler):
         def send(**event):
             self.wfile.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
 
-        if mode == 'overlap':
-            send(type='message_start', message={})
+        if mode == 'conflict':
+            conflict.write_text('外部写入')
+            send(choices=[{'delta': {'content': '完成'}, 'finish_reason': 'stop'}])
+            return
+        if mode in ('partial', 'length'):
+            send(choices=[{'delta': {'content': '保留片段'}, 'finish_reason': 'length' if mode == 'length' else None}])
+            if mode == 'partial':
+                self.connection.settimeout(5)
+                if self.connection.recv(1) == b'':
+                    closed.set()
+            return
+        if mode == 'responses':
+            send(type='response.output_text.delta', delta='正文')
+            send(type='response.completed', response={'status': 'completed'})
+            return
+        if mode in ('overlap', 'start_only'):
+            send(type='message_start', message={'usage': {'input_tokens': 4, 'cache_read_input_tokens': 3, 'output_tokens': 1}})
             send(type='content_block_start', index=0, content_block={'type': 'thinking'})
             send(type='content_block_delta', index=0, delta={'type': 'thinking_delta', 'thinking': 'hidden'})
             send(type='content_block_start', index=1, content_block={'type': 'text', 'text': ''})
@@ -36,12 +56,12 @@ class Fixture(BaseHTTPRequestHandler):
             send(type='content_block_delta', index=0, delta={'type': 'signature_delta', 'signature': 'hidden'})
             send(type='content_block_stop', index=0)
             send(type='content_block_stop', index=1)
-            send(type='message_delta', delta={'stop_reason': 'end_turn'})
+            send(type='message_delta', delta={'stop_reason': 'end_turn'}, usage=None if mode == 'start_only' else {'output_tokens': 0})
             send(type='message_stop')
         elif mode == 'plain' or (len(calls) == 2 and mode != 'repeat'):
             for text in ['校验', '通过']:
                 send(choices=[{'delta': {'content': text}}])
-            send(choices=[{'finish_reason': 'stop'}])
+            send(choices=[{'finish_reason': 'stop'}], usage={'total_tokens': 11})
         else:
             name = 'create_file' if mode == 'write' else 'read_file'
             args = {'path': 'unapproved.txt' if mode == 'other' else 'allowed.txt'}
@@ -49,7 +69,8 @@ class Fixture(BaseHTTPRequestHandler):
                 args = {'path': 'unexpected.txt', 'content': 'must not be written'}
             call = dict(index=0, id='call-' + str(len(calls)), type='function',
                         function=dict(name=name, arguments=json.dumps(args)))
-            send(choices=[{'delta': {'tool_calls': [call]}, 'finish_reason': 'tool_calls'}])
+            reason = 'length' if mode == 'cut_tool' else 'tool_calls'
+            send(choices=[{'delta': {'tool_calls': [call]}, 'finish_reason': reason}])
 
 
 cli = Path('zig-out/bin/tanit.exe' if os.name == 'nt' else 'zig-out/bin/tanit').resolve()
@@ -72,20 +93,28 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
 
     def run(*args, ok=True):
         calls.clear()
-        anth = mode == 'overlap'
-        env['TANIT_PROTOCOL'] = 'anthropic' if anth else 'chat'
-        path = 'messages' if anth else 'chat/completions'
+        protocol = {'overlap': 'anthropic', 'start_only': 'anthropic', 'responses': 'responses'}.get(mode, 'chat')
+        env['TANIT_PROTOCOL'] = protocol
+        path = {'anthropic': 'messages', 'responses': 'responses', 'chat': 'chat/completions'}[protocol]
         env['TANIT_ENDPOINT'] = f'http://127.0.0.1:{server.server_port}/v1/{path}'
         r = subprocess.run([cli, *args], cwd=root, env=env, input='任务\n继续', encoding='utf-8',
                            capture_output=True, timeout=8)
         assert r.returncode == (0 if ok else 1), (args, r.returncode, r.stderr)
+        assert 'private-error-body' not in r.stdout + r.stderr
         assert 'local-test-key' not in r.stdout + r.stderr and 'private-file' not in str(calls)
+        if '--jsonl' in args:
+            assert 'one-time-token' not in r.stdout and 'hidden' not in r.stdout
+            events = [json.loads(line) for line in r.stdout.splitlines()]
+            assert events[0]['type'] == 'start' and events[-1]['type'] == 'end'
+            assert sum(e['type'] == 'end' for e in events) == 1 and events[-1]['ok'] == ok
+            return events
         return r.stdout if ok else r.stderr
 
     try:
         sources = json.loads(run('skills', '--project', '.', '--json'))['sources']
         assert not calls and {s['path'] for s in sources} == {'AGENTS.md', 'DESIGN.md', '.agents/skills/selected/SKILL.md'}
         assert run('chat', '--project', '.') == '校验通过\n'
+        assert 'max_tokens' not in calls[0] and 'max_output_tokens' not in calls[0]
         assert calls[0]['messages'] == [dict(role='user', content='任务\n继续')] and 'tools' not in calls[0]
         calls.clear()
         missing = subprocess.run([cli, 'chat', '--design', '任务'], cwd=root, env=env,
@@ -99,11 +128,26 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert 'project-rule' in str(calls) and 'design-rule' not in str(calls)
         assert 'InvalidPath' in run('chat', '--project', '.', '--allow-read', '../escape', ok=False) and not calls
         assert 'UnknownSkill' in run('chat', '--project', '.', '--skill', '../escape', ok=False) and not calls
+        mode = 'start_only'
+        missing_usage = run('--turn-output-tokens', '30', '--jsonl', ok=False)[-1]
+        assert missing_usage['code'] == 'OutputUsageMissing' and missing_usage['usage'][0]['completion_tokens'] is None
+        assert 'UnsupportedReasoning' in run('--reasoning-effort', 'high', ok=False) and not calls
         mode = 'overlap'
         assert run('chat') == '正文\n'
+        assert calls[0]['max_tokens'] == 4096
+        assert run('chat', '--max-output-tokens', '333') == '正文\n'
+        assert calls[0]['max_tokens'] == 333 and 'max_output_tokens' not in calls[0]
+        mode = 'responses'
+        assert run('chat') == '正文\n' and 'max_output_tokens' not in calls[0]
+        assert run('--max-output-tokens', '222') == '正文\n'
+        assert calls[0]['max_output_tokens'] == 222 and 'max_tokens' not in calls[0]
+        run('--reasoning-effort', 'medium', '--max-output-tokens', '123')
+        assert calls[0]['reasoning'] == {'effort': 'medium'} and calls[0]['max_output_tokens'] == 123
         command = ['chat', '--project', '.', '--allow-read', 'allowed.txt', '--json']
         mode = 'read'
-        result = json.loads(run(*command, '--skill', 'selected', '--instructions'))
+        result = json.loads(run(*command, '--skill', 'selected', '--instructions', '--max-output-tokens', '111'))
+        assert [r['max_tokens'] for r in calls] == [111, 111]
+        assert all('max_output_tokens' not in r for r in calls)
         assert result['reads'] == 1 and result['requests'] == 2 and result['text'] == '校验通过'
         first, second = calls
         assert all(s in first['messages'][0]['content'] for s in ('project-rule', 'skill-rule', '任务'))
@@ -111,14 +155,79 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert tool['function']['name'] == 'read_file'
         assert tool['function']['parameters']['properties']['path']['enum'] == ['allowed.txt']
         assert 'tools' not in second and 'one-time-token' in second['messages'][-1]['content']
+        trace = run(*command[:-1], '--jsonl', '--include-usage', '--context-kib', '32')
+        assert [e['type'] for e in trace if e['type'] != 'text'] == [
+            'start', 'request', 'tool_request', 'decision', 'tool_result', 'request', 'end']
+        assert trace[0]['context_kib'] == 32 and calls[0]['stream_options']['include_usage']
+        assert trace[2]['id'] == trace[3]['id'] == trace[4]['id'] == 'call-1'
+        assert ''.join(e['text'] for e in trace if e['type'] == 'text') == '校验通过'
+        assert trace[-1]['usage'][0] is None and trace[-1]['usage'][1]['total_tokens'] == 11
+        mode = 'overlap'
+        usage = run('chat', '--jsonl')[-1]['usage'][0]
+        assert usage['total_tokens'] == 7 and usage['total_derived'] and usage['input_includes_cache']
         for mode in ('other', 'write', 'repeat'):
             assert ('ToolsDisabled' if mode == 'repeat' else 'ToolDenied') in run(*command, ok=False)
             assert len(calls) == (2 if mode == 'repeat' else 1)
         assert not (root / 'unexpected.txt').exists() and not list(root.rglob('sessions.json'))
+        session = root / 'turns.json'
+        mode = 'read'
+        run(*command, '--session', str(session))
+        saved = json.loads(session.read_text())
+        assert len(saved['messages']) == 4 and 'local-test-key' not in session.read_text()
+        if os.name != 'nt':
+            import fcntl
+            assert session.stat().st_mode & 0o077 == 0
+            with open(str(session) + '.lock', 'r+') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert 'WouldBlock' in run('chat', '--project', '.', '--session', str(session), ok=False) and not calls
+        mode = 'plain'
+        resume = ['chat', '--session', str(session), '--project', '.']
+        trace = run(*resume, '--jsonl')
+        assert len(calls) == 1 and 'tools' not in calls[0] and calls[0]['messages'][:-1] == saved['messages']
+        assert trace[-1]['requests'] == 1 and trace[1]['end'] == 5
+        full = json.loads(session.read_text())
+        full['messages'][3]['content'] = '大' * 12000
+        session.write_text(json.dumps(full))
+        trace = run(*resume, '--jsonl', '--context-kib', '32')
+        assert trace[1]['first'] == 4 and trace[1]['end'] == 7 and len(calls[0]['messages']) == 3
+        assert len(json.loads(session.read_text())['messages']) == 8
+        assert 'SessionMismatch' in run('chat', '--session', str(session), ok=False) and not calls
+        env['TANIT_MODEL'] = 'other'
+        assert 'SessionMismatch' in run(*resume, ok=False) and not calls
+        env['TANIT_MODEL'] = 'fixture'
+        mode = 'overlap'
+        assert 'SessionMismatch' in run(*resume, ok=False) and not calls
+        mode = 'plain'
+        saved['messages'][2]['tool_call_id'] = 'wrong'
+        broken = json.dumps(saved)
+        session.write_text(broken)
+        assert 'InvalidSnapshot' in run(*resume, ok=False) and not calls and session.read_text() == broken
         (root / 'allowed.txt').unlink()
         mode = 'read'
         assert 'ReadFailed' in run(*command, ok=False) and len(calls) == 1
+        mode = 'http'
+        assert run('chat', '--jsonl', ok=False)[-1]['http_status'] == 429
+        mode = 'cut_tool'
+        cut = run(*command[:-1], '--jsonl', '--max-output-tokens', '16', ok=False)
+        assert cut[-1]['code'] == 'Truncated' and len(calls) == 1 and cut[-1]['reads'] == 0
+        assert not any(e['type'] in ('tool_request', 'decision', 'tool_result') for e in cut)
+        mode = 'length'
+        assert run('chat', '--jsonl', ok=False)[-1]['code'] == 'Truncated'
+        mode = 'partial'
+        partial = root / 'partial.json'
+        assert run('chat', '--jsonl', '--session', str(partial), '--timeout', '1', ok=False)[-1]['code'] == 'Timeout'
+        assert closed.wait(2) and json.loads(partial.read_text())['outcomes'][0]['kind'] == 'stopped'
+        closed.clear()
+        mode = 'plain'
+        run('chat', '--session', str(partial))
+        assert calls[0]['messages'][1]['content'] == '保留片段'
+        mode = 'conflict'
+        for conflict in (root / 'new.json', partial):
+            assert run('chat', '--session', str(conflict), '--jsonl', ok=False)[-1]['code'] == 'SessionConflict'
+            assert conflict.read_text() == '外部写入'
         mode = 'stall'
+        assert run('chat', '--jsonl', '--timeout', '1', ok=False)[-1]['code'] == 'Timeout' and closed.wait(2)
+        closed.clear()
         assert 'Timeout' in run('chat', '--timeout', '1', ok=False) and closed.wait(2)
         print('PASS: CLI streaming, overlapping blocks, skill selection, one-shot grants, denial, cancellation')
     finally:
