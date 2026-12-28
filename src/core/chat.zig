@@ -236,6 +236,10 @@ pub fn deinit(self: *Chat) void {
 }
 
 pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
+    return self.sendWithBrief(model, text, "");
+}
+
+pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []const u8) !void {
     if (self.job != null) return error.Busy;
     if (self.max_tool_calls > agent.hard_max_calls) return error.InvalidMaxToolCalls;
     if (self.changedEndpoint()) return error.EndpointChanged;
@@ -293,6 +297,15 @@ pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
     errdefer j.arena.deinit();
     j.network = try self.config.network.snapshot(j.arena.allocator());
     errdefer j.network.wipeSnapshot();
+    if (brief.len != 0) {
+        // Keep the approved context on the wire for this turn only, including continuations.
+        const arena = j.arena.allocator();
+        const wire = try std.mem.concat(arena, u8, &.{ brief, text });
+        if (!@import("context.zig").fitsUser(wire, self.config.budget())) return error.ContextTooLarge;
+        const messages = try arena.dupe(provider.Message, j.messages);
+        messages[messages.len - 1].content = wire;
+        j.messages = messages;
+    }
     j.supervisor = try self.io.concurrent(Job.supervise, .{j});
     self.job = j;
     if (self.origin == null) self.origin = self.destination();

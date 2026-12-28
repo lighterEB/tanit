@@ -15,6 +15,7 @@ const Snapshot = struct {
     messages: []const Message,
     outcomes: []const Chat.Outcome,
     merged: ?[16]u8 = null,
+    brief: ?[]const @import("cli_brief.zig").Entry = null,
 };
 
 // A checkpoint replaces only the suffix since the last full snapshot. Outcome
@@ -55,6 +56,7 @@ incremental: bool = false,
 id: ?[16]u8 = null,
 project: []const u8,
 model: []const u8,
+brief: @import("cli_brief.zig") = .{},
 
 fn restore(chat: *Chat, messages: []const Message, outcomes: []const Chat.Outcome) !void {
     if (outcomes.len == 0) return error.InvalidSnapshot;
@@ -89,6 +91,13 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
     if (comptime T == Snapshot) {
         if (!std.mem.eql(u8, &data.origin, &chat.destination()) or !std.mem.eql(u8, s.model, data.model) or !std.mem.eql(u8, s.project, data.project)) return error.SessionMismatch;
         chat.origin = data.origin;
+        if (data.brief) |entries| {
+            for (entries) |entry| try s.brief.add(chat.allocator, entry, false);
+            if (data.messages.len == 0 and data.outcomes.len == 0) {
+                if (data.merged != null or s.pending != null) return error.InvalidSnapshot;
+                return;
+            }
+        }
         s.id = data.merged;
     } else {
         // A crash between replacing the main file and removing the suffix is harmless.
@@ -112,6 +121,7 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) 
     const pending_path = try a.print("{s}.pending", .{path});
     errdefer a.free(pending_path);
     var s: Session = .{ .path = path, .pending_path = pending_path, .lock = lock, .project = root, .model = model };
+    errdefer s.brief.deinit(a);
     s.pending = try Stamp.get(io, pending_path);
     s.baseline = try Stamp.get(io, path);
     const stamp = s.baseline orelse {
@@ -119,7 +129,7 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) 
         return s;
     };
     try s.load(chat, Snapshot, path, stamp);
-    s.incremental = stamp.size >= threshold;
+    s.incremental = chat.history.items.len != 0 and stamp.size >= threshold;
     s.base_messages = chat.history.items.len;
     s.base_turns = chat.outcomes.items.len;
     if (s.pending) |p| try s.load(chat, Pending, pending_path, p);
@@ -127,7 +137,8 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) 
     return s;
 }
 
-pub fn close(s: Session, chat: *Chat) void {
+pub fn close(s: *Session, chat: *Chat) void {
+    s.brief.deinit(chat.allocator);
     s.lock.close(chat.io);
     chat.allocator.free(s.pending_path);
 }
@@ -171,7 +182,7 @@ fn write(s: *Session, chat: *Chat, pending: bool) !void {
         s.id = id;
         return;
     }
-    const snapshot: Snapshot = .{ .version = 1, .origin = chat.destination(), .model = s.model, .project = s.project, .messages = chat.history.items, .outcomes = chat.outcomes.items, .merged = s.id };
+    const snapshot: Snapshot = .{ .version = 1, .origin = chat.destination(), .model = s.model, .project = s.project, .messages = chat.history.items, .outcomes = chat.outcomes.items, .merged = s.id, .brief = if (s.brief.entries.items.len > 0 or chat.history.items.len == 0) s.brief.entries.items else null };
     s.baseline = try s.publish(chat.io, s.path, s.baseline != null, snapshot, sessions.max_bytes);
     if (s.pending != null) {
         try s.check(chat.io);
@@ -180,7 +191,7 @@ fn write(s: *Session, chat: *Chat, pending: bool) !void {
         s.id = null;
     }
     if (!pending) {
-        s.incremental = s.baseline.?.size >= threshold;
+        s.incremental = chat.history.items.len != 0 and s.baseline.?.size >= threshold;
         s.base_messages = chat.history.items.len;
         s.base_turns = chat.outcomes.items.len;
     }

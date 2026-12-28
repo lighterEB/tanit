@@ -132,7 +132,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         main = root / 'long.json'
         pending = root / 'long.json.pending'
         base = dict(interrupted, messages=[dict(role='user', content='旧'), dict(role='assistant', content='x' * 1100000)],
-                    outcomes=[dict(end=2, kind='complete')])
+                    outcomes=[dict(end=2, kind='complete')], brief=[dict(kind='todo', text='本地待办')])
         original = json.dumps(base).encode()
         main.write_bytes(original)
         for n in (1, 2):
@@ -150,6 +150,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             if os.name == 'posix':
                 assert pending.stat().st_mode & 0o077 == 0
             delta = json.loads(pending.read_bytes())
+            assert 'brief' not in delta and '本地待办' not in str((delta, calls))
             assert delta['from'] == 2 and len(delta['messages']) == 3*n
             assert [o['end'] for o in delta['outcomes']] == [2 + 3*i for i in range(1, n+1)]
             assert all(o['kind'] == 'stopped' for o in delta['outcomes'])
@@ -159,9 +160,11 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             run('--project', '.', '--session', main, '拒绝损坏内容', code=1)
             assert not calls and pending.read_bytes() == bad and main.read_bytes() == original
         pending.write_bytes(suffix)
-        run('--project', '.', '--session', main, '继续')
+        run('--project', '.', '--session', main, '--with-brief', '继续')
+        assert str(calls).count('本地待办') == 1
         assert len(calls) == 1 and calls[0]['messages'][:-1] == delta['messages'] and 'tools' not in calls[0]
         merged = json.loads(main.read_bytes())
+        assert merged['brief'] == base['brief'] and '本地待办' not in str(merged['messages'])
         assert merged['messages'][:8] == base['messages'] + delta['messages'] and not pending.exists()
         # Crash after main publication but before unlink: do not append the same suffix twice.
         pending.write_bytes(suffix)

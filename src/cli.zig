@@ -8,6 +8,7 @@ const config = @import("config.zig");
 
 const tools = @import("core/tools.zig");
 const Output = @import("cli_output.zig");
+const Brief = @import("cli_brief.zig");
 const Session = @import("cli_session.zig");
 const agent = @import("core/agent.zig");
 
@@ -22,6 +23,7 @@ const help =
     \\  [--batch-read] 配合 --ask-tools read 并发读取 2 至 4 份文件，每份单独批准并计入预算。
     \\  [--reasoning-effort low|medium|high] 仅用于支持推理强度的 Chat 或 Responses 模型。
     \\  [--session 文件] 明文保存对话，再次指定时会把历史发送给同一模型。不会恢复工具授权。
+    \\  [--with-brief] 仅本轮发送已保存的事实、摘要和任务。交互模式使用 /brief 预览、/send 发送。
     \\tanit models [--json] [--timeout 秒]
     \\tanit skills --project 目录 [--json]
     \\在终端直接运行 tanit 开始多轮对话。/status 查看状态，/exit 退出。用 -- 分隔以短横线开头的消息。
@@ -51,6 +53,7 @@ const Options = struct {
     batch_read: bool = false,
     check: ?[]const u8 = null,
     compact: bool = false,
+    with_brief: bool = false,
     timeout: u16 = 90,
     project: ?[]const u8 = null,
     skill: ?[]const u8 = null,
@@ -72,6 +75,8 @@ const Options = struct {
                 break;
             } else if (eq(u8, opt, "--compact-results")) {
                 o.compact = true;
+            } else if (eq(u8, opt, "--with-brief")) {
+                o.with_brief = true;
             } else if (eq(u8, opt, "--batch-read")) {
                 o.batch_read = true;
             } else if (eq(u8, opt, "--json")) {
@@ -145,6 +150,7 @@ const Options = struct {
         if (o.command != .chat and (o.jsonl or o.usage or o.budget != null or o.session != null or o.max_calls != null or o.max_output_tokens != null or o.compact)) return error.InvalidArguments;
         if (o.ask != null and o.read != null) return error.InvalidArguments;
         if (o.command != .chat and (o.turn_output != null or o.check != null or o.reasoning != null)) return error.InvalidArguments;
+        if (o.with_brief and (o.command != .chat or o.session == null)) return error.InvalidArguments;
         if (o.check != null and (o.ask == null or !o.ask.?.contains(.command) or o.max_calls == 0)) return error.InvalidArguments;
         if (o.batch_read and (o.ask == null or !o.ask.?.contains(.read) or (o.max_calls orelse agent.max_calls) < 2)) return error.InvalidArguments;
         const uses_project = o.instructions or o.design or o.skill != null or o.read != null or o.ask != null or o.attachments.count > 0;
@@ -166,6 +172,8 @@ pub fn main(init: std.process.Init) u8 {
 fn report(io: Io, err: anyerror) void {
     const reason: []const u8 = switch (err) {
         error.InvalidArguments => "参数不正确。请运行 tanit --help。",
+        error.InvalidBrief => "请检查条目内容、编号和长度。最多 24 条，合计 8 KiB。",
+        error.EmptyBrief => "还没有可发送的内容。请先使用 /pin、/summary 或 /task。",
         error.TerminalRequired => "此操作需要交互终端，请勿重定向标准输入和标准错误。",
         error.ToolLimit => "本轮已达到工具调用上限。",
         error.RepeatedToolFailure => "同一操作已失败，已阻止重复执行。请调整任务后继续。",
@@ -262,6 +270,7 @@ fn run(init: std.process.Init) !void {
         chat.config.tool_model = profile.model;
     }
     const interactive = opts.prompt == null and try Io.File.stdin().isTty(io);
+    if (interactive and opts.with_brief) return error.InvalidArguments;
     if (interactive and (opts.json or opts.jsonl or opts.read != null)) return error.InvalidArguments;
     var text: std.ArrayList(u8) = .empty;
     if (opts.instructions) try addSource(io, arena, &text, root, "AGENTS.md");
@@ -279,7 +288,7 @@ fn run(init: std.process.Init) !void {
         for (files) |file| try text.appendSlice(arena, try arena.print("【文件：{s}】\n{s}\n【文件结束】\n", .{ file.path, file.text }));
     }
     var session = if (opts.session) |path| try Session.open(&chat, path, root, profile.model) else null;
-    defer if (session) |s| s.close(&chat);
+    defer if (session) |*s| s.close(&chat);
     const store = if (session) |*s| s else null;
     if (interactive) {
         _ = try chat.config.validate();
@@ -294,9 +303,59 @@ fn run(init: std.process.Init) !void {
             const line = std.mem.trimEnd(u8, raw, "\r");
             if (std.mem.trim(u8, line, " \t").len == 0) continue;
             if (std.mem.eql(u8, line, "/exit") or std.mem.eql(u8, line, "/quit")) break;
+            if (line[0] == '/') {
+                var parts = std.mem.splitScalar(u8, line[1..], ' ');
+                const action = parts.first();
+                const arg = std.mem.trim(u8, parts.rest(), " \t");
+                const pin_turn = std.mem.eql(u8, action, "pin-turn");
+                if (pin_turn or std.mem.eql(u8, action, "recap")) {
+                    const s = store orelse {
+                        try terminal.writeStreamingAll(io, "请用 --session 指定会话文件。\n");
+                        continue;
+                    };
+                    Brief.recap(&chat, arg, if (pin_turn) &s.brief else null) catch |err| {
+                        report(io, err);
+                        continue;
+                    };
+                    if (pin_turn) {
+                        try s.save(&chat);
+                        try terminal.writeStreamingAll(io, "已固定摘录，使用 /brief 查看。\n");
+                    }
+                    continue;
+                }
+                if (std.meta.stringToEnum(Brief.Command, action)) |command| {
+                    const s = store orelse {
+                        try terminal.writeStreamingAll(io, "请用 --session 指定会话文件。\n");
+                        continue;
+                    };
+                    if (command == .brief) {
+                        const preview = s.brief.render(init.gpa) catch |err| {
+                            report(io, err);
+                            continue;
+                        };
+                        defer init.gpa.free(preview);
+                        try terminal.writeStreamingAll(io, preview);
+                    } else {
+                        s.brief.change(init.gpa, command, arg) catch |err| {
+                            report(io, err);
+                            continue;
+                        };
+                        try s.save(&chat);
+                        try terminal.writeStreamingAll(io, "已保存到本地，尚未发送。\n");
+                    }
+                    continue;
+                }
+            }
             if (std.mem.eql(u8, line, "/status")) {
                 var status: [256]u8 = undefined;
                 try terminal.writeStreamingAll(io, try std.fmt.bufPrint(&status, "历史 {d} 轮 · 上限 {d} KiB · 每轮最多 {d} 次工具调用 · {s}\n", .{ chat.outcomes.items.len, chat.config.context_kib, if (opts.ask == null) 0 else chat.max_tool_calls, if (store == null) "临时对话" else "本地保存" }));
+                if (store) |s| {
+                    var pending: usize = 0;
+                    for (s.brief.entries.items) |entry| {
+                        if (entry.kind == .todo) pending += 1;
+                    }
+                    try terminal.writeStreamingAll(io, try std.fmt.bufPrint(&status, "本地条目 {d} 条 · 待办 {d} 项 · /brief 预览\n", .{ s.brief.entries.items.len, pending }));
+                }
                 if (chat.outcomes.last()) |last| {
                     const check: []const u8 = if (last.verification) |v| switch (v) {
                         .passed => "已通过",
@@ -322,13 +381,16 @@ fn run(init: std.process.Init) !void {
                 }
                 continue;
             }
-            if (line[0] == '/' and !std.mem.startsWith(u8, line, "//")) {
-                try terminal.writeStreamingAll(io, "/status 查看状态，/exit 退出。以 // 开头发送以 / 起始的消息。\n");
+            const include = std.mem.startsWith(u8, line, "/send ");
+            if (!include and line[0] == '/' and !std.mem.startsWith(u8, line, "//")) {
+                try terminal.writeStreamingAll(io, Brief.help ++ "/status 查看状态，/exit 退出。以 // 开头发送以 / 起始的消息。\n");
                 continue;
             }
-            const prompt = if (line[0] == '/') line[1..] else line;
+            const prompt = if (include) line[6..] else if (line[0] == '/') line[1..] else line;
+            var current = opts;
+            current.with_brief = include;
             const turns = chat.outcomes.items.len;
-            turn(&chat, opts, profile.model, text.items, prompt, store, timeout) catch |err| switch (err) {
+            turn(&chat, current, profile.model, text.items, prompt, store, timeout) catch |err| switch (err) {
                 error.SessionConflict, error.SessionSaveFailed, error.OutOfMemory, error.WriteFailed, error.BrokenPipe => return err,
                 else => report(io, err),
             };
@@ -354,8 +416,9 @@ fn turn(chat: *Chat, opts: Options, model: []const u8, prefix: []const u8, promp
     const previous_turns = chat.outcomes.items.len;
     var out: Output = .{ .io = io, .start = .now(io, .awake), .buffer = .init(chat.allocator), .next = chat.history.items.len + 1, .request_start = chat.sent_requests.items.len, .mode = if (opts.jsonl) .jsonl else if (opts.json) .json else .plain };
     defer out.buffer.deinit();
-    try out.event(.{ .type = "start", .protocol = chat.config.protocol, .model = model, .context_kib = chat.config.context_kib, .max_output_tokens = opts.max_output_tokens, .turn_output_tokens = opts.turn_output, .check_required = opts.check != null, .max_tool_calls = chat.max_tool_calls, .compact_results = chat.compact_results });
-    var failure: ?anyerror = drive(chat, &out, opts, model, message, timeout.toDeadline(io), session) catch |err| blk: {
+    const brief = if (opts.with_brief) try (session orelse return error.EmptyBrief).brief.render(arena) else "";
+    try out.event(.{ .type = "start", .brief_bytes = brief.len, .protocol = chat.config.protocol, .model = model, .context_kib = chat.config.context_kib, .max_output_tokens = opts.max_output_tokens, .turn_output_tokens = opts.turn_output, .check_required = opts.check != null, .max_tool_calls = chat.max_tool_calls, .compact_results = chat.compact_results });
+    var failure: ?anyerror = drive(chat, &out, opts, model, message, timeout.toDeadline(io), session, brief) catch |err| blk: {
         try chat.finish();
         break :blk err;
     };
@@ -378,8 +441,8 @@ fn turn(chat: *Chat, opts: Options, model: []const u8, prefix: []const u8, promp
     }
 }
 
-fn drive(chat: *Chat, out: *Output, opts: Options, model: []const u8, prompt: []const u8, deadline: Io.Timeout, session: ?*Session) !?anyerror {
-    try chat.send(model, prompt);
+fn drive(chat: *Chat, out: *Output, opts: Options, model: []const u8, prompt: []const u8, deadline: Io.Timeout, session: ?*Session, brief: []const u8) !?anyerror {
+    try chat.sendWithBrief(model, prompt, brief);
     while (chat.job != null) {
         if (out.elapsed() >= @as(i64, opts.timeout) * 1000) return error.Timeout;
         const before = chat.history.items.len;
