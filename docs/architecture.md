@@ -12,25 +12,27 @@ The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS,
 | `src/ui/workbench.zig` | Responsive sidebar, threads, centered launcher, quick prompts, Markdown timeline, and status messages |
 | `src/ui/composer.zig` | Shared model ID popover, multiline input, send and stop controls |
 | `src/ui/theme.zig` | Moonstone and Obsidian palettes, NanoUI theme and focus colors |
+| `src/core/network.zig`, `src/ui/network_form.zig` | Worker-owned route snapshots, native system proxy selection, HTTP forwarding and verified TLS over direct or CONNECT connections; separate draft and applied routes |
 | `src/core/chat.zig` | In-memory conversation, one active request per thread, cancellation, and ownership of streamed text |
 | `src/core/calls.zig`, `src/core/agent.zig` | Bounded tool-call assembly, approval sequencing and correlated continuation |
 | `src/core/tools.zig`, `src/core/workspace.zig` | Tool schema, per-turn read baseline, scoped traversal, bounded text I/O and atomic file replacement |
 | `src/core/git.zig`, `src/ui/files.zig` | Background directory/preview loads, local filtering and fixed-argument Git review |
 | `src/ui/project.zig` | Directory selection, one-time approval and expandable result records |
 | `src/core/instructions.zig`, `src/ui/editor.zig` | Project guidance discovery, editable draft inclusion and local file editing |
-| `src/core/provider.zig` | Endpoint validation, Chat Completions POST, response status and JSON chunk interpretation |
+| `src/core/provider.zig` | Protocol selection, endpoint validation, request dispatch and Chat Completions chunks |
+| `src/core/native.zig`, `src/core/responses.zig`, `src/core/anthropic.zig` | Responses and Messages request encoding, SSE state machines, usage and sequential tool translation |
 | `src/core/sse.zig` | SSE event framing independent of network read boundaries |
 | `src/core/discovery.zig` | Cancellable same-service model listing; owns URL, credential copy and results until dismissed. Rejects redirects and limits the JSON body to 1 MiB. |
 
 ### Request and response
 
-Each send snapshots the model name and appends a user message. The worker serializes the model ID, conversation, and `stream: true` as JSON. The endpoint is a full URL; see [configuration](../README.md#connect-a-model). Requests use one connection per inference step, with no redirects or automatic retries. The key is sent only in an optional authorization header. Error messages do not echo response bodies or credentials.
+Each worker snapshots the protocol and model. Chat Completions uses `messages`; Responses uses `input` with `store: false`; Anthropic Messages uses `messages` and a 4096-token output limit. Discovery and inference share the configured proxy path and protocol-specific headers. One connection per inference step, no redirects or automatic retries. Responses and Chat use optional Bearer authorization; Messages uses an optional `x-api-key` and an API version. Existing Chat fingerprints are unchanged. Other protocols bind the protocol as well as the endpoint, preventing cross-protocol history replay. Error messages do not echo response bodies or credentials.
 
-SSE data lines are assembled before decoding JSON, including when a UTF-8 character spans HTTP chunks. The parser accepts LF and CRLF, skips comments, and limits each line and event to 1 MiB. Only the first choice's text is displayed. `finish_reason: stop` or `[DONE]` ends a nonempty reply. A length limit, unsupported finish reason, provider error, invalid event, or premature EOF is not a normal completion.
+SSE data lines are assembled before decoding JSON, including when a UTF-8 character spans HTTP chunks. The parser accepts LF and CRLF, skips comments, and limits each line and event to 1 MiB. For Chat, only the first choice is displayed; `finish_reason: stop` or `[DONE]` ends a nonempty reply. Responses uses `response.completed`; Messages requires a supported stop reason followed by `message_stop`. Native function calls and results use `call_id` or `tool_use_id` while sharing the single-call approval loop. A length limit, unsupported finish reason, provider error, invalid event or premature EOF is not a normal completion.
 
 ### Stream accounting
 
-Only profiles with `include_usage` enabled send `stream_options.include_usage`. The parser accepts nonnegative integer counts during the stream and on the final choice. If requested and absent on that choice, it waits up to one second for one usage-only event. The read is cancellable and joined before releasing the HTTP reader. Missing or malformed optional accounting does not change a finished choice into a failed generation. The worker attaches the counts under the job mutex to the latest sequential POST. Polling refreshes the last copied record before appending new requests, and the session revision includes the latest usage. Older snapshots default to unknown usage. No tokenizer or cost estimate is implied.
+Only Chat profiles with `include_usage` enabled send `stream_options.include_usage`. The Chat parser waits up to one second for a missing usage trailer. Responses reads final response usage; Messages combines start and delta counters, including reported cache input. Totals may be summed from reported input and output counts. The worker attaches counts to each sequential POST; earlier snapshots default to unknown usage. No tokenizer or cost estimate is implied.
 
 ### Tool loop
 
@@ -52,7 +54,9 @@ The editor borrows the loaded baseline, owns its text buffer and passes an immut
 
 The job arena owns the transcript and approval paths. The UI drains complete assistant/tool pairs under the same mutex as streamed text. Chat reserves space for the maximum number of pairs before lending its initial history to the worker. Restoring a session checks call/result correlation and does not replay operations. A project path is not a blanket grant. Only use trusted project directories: component checks and no-follow opens are not an OS sandbox.
 
-Settings edit a separate draft. The connection test owns an isolated profile and chat, so it does not transmit or mutate conversation history. Saving requires idle chats. A background task atomically replaces the settings file before the UI rebinds all chats to the new profile. The catalog owns separate credentials and budgets per profile. Credential values are not serialized. Legacy single-profile files load as anonymous profiles. A restored bearer profile cannot send or discover until its credential is supplied. See [configuration](../README.md#connect-a-model) for startup precedence.
+Settings edit a separate draft. Provider tests use an isolated chat; route tests use an anonymous discovery request with a draft route. Workers snapshot network strings and wipe password copies before release. Direct is the default. Static system proxy selection uses CFNetwork on macOS and WinHTTP configuration on Windows. An HTTP proxy receives absolute-form HTTP requests or a CONNECT handshake before origin TLS. Proxy credentials never enter the tunneled request. No automatic direct fallback. A proxy connection/tunnel timeout is not a model-generation deadline.
+
+Catalog updates require idle chats. A worker publishes a version 2 settings file atomically before the UI replaces borrowed configuration slices. The root record is active or empty, `others` holds independent saved providers, and `models` lists IDs alongside each default `model`. No URL-based merging. A legacy file is copied without overwrite to `settings.json.v1` on first save. A malformed original disables settings writes. Temporary environment profiles are not serialized by network changes. Provider keys and proxy passwords are excluded. Explicit activation changes the default for new work; exact history fingerprints still block mismatched sends. Older session snapshots default to 15-point text and Return to send. See [configuration](../README.md#connect-a-model).
 
 ### Ownership and cancellation
 

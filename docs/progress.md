@@ -2,6 +2,30 @@
 
 Use the [release and feature WBS](superpowers/plans/2026-12-28-release-wbs.md) for proposed version scope, dependencies and acceptance checklists. Keep observed results and remaining platform gaps in this log.
 
+## Provider editor and protocol follow-up
+
+- Reproduced an untouched OpenAI template prompting on Back. After comparing against the selected preset, native Intel macOS AX playback showed Save disabled and direct return for OpenAI, Anthropic and Ollama. The settings script passed before the final narrow-layout adjustment. The 600 px scenarios for creating, activating and reopening Responses and Messages passed separately after it.
+- Native build, Zig tests, Windows x64 cross-build, local packaging and static Windows package checks passed. `tests/protocols.py`, `tests/discovery.py` and `tests/proxy.py` passed locally. The protocol fixtures cover authentication, prefixed discovery, SSE, tool correlation, approval, denial, usage, recovery, cancellation and errors. No live credentials or production compatibility claims.
+- Both earlier locked-desktop failures (`tests/settings.py`, `tests/outcomes.py`) passed on rerun. Native Windows and ARM Mac verification remains open.
+- Provider layout: reproduced the scrollbar overlapping the editor before the fix. The desktop regression checks the right gutter at 1160 and 600 px with advanced settings expanded, dropdown dismissal without click-through, pointer and keyboard selection, and request URL changes. Intel macOS AX playback confirmed aligned control edges and three options in the expanded menu. The settings script, desktop tests, macOS package checks and Windows x64 cross-build passed.
+
+## 0.1.0 acceptance checkpoint — 2026-12-28
+
+Working tree based on `2e09e5f`, package `0.1.0-dev`, Zig 0.17.1 / NanoUI 0.16.3. **Not a release.** This checkpoint supersedes the earlier M1 settings behavior below. [Scope and open checks](superpowers/plans/2026-12-28-release-wbs.md#stage-1--reliable-desktop).
+
+| Gate | Result | Evidence and remaining risk |
+| --- | --- | --- |
+| G1 Scope | Open | Twelve owners reconciled with three active prototype workflows. At 360 px the offline network draft survived Esc and the provider editor fit the viewport. Native automated checks covered search at 600 px, outside dismissal, save vs activation, old profiles with identical model IDs on different URLs, backup collision, URL changes, anonymous access, draft reuse and recovery. The full authorized live demonstration is still open. |
+| G2 Automated | Passed on Intel macOS | Formatting, native build, `zig build test`, standalone core with system frameworks, JS syntax and `git diff --check` passed. Native scripts: settings, discovery, sessions, proxy, stream_chat, outcomes, files, editor, instructions and agent. Two user sends yielded two POSTs; the partial-reply AX capture to disconnect measured 0.666 s including playback delay. No automatic replay on restart. |
+| G3 Live | Unverified | No authorized live provider supplied. Loopback route logs established draft isolation, discovery/probe/chat, Basic credential separation, bypass, 407 rejection, cancellation and stalled CONNECT timeout. Successful CONNECT reached TLS ClientHello; the test peer closed before certificate verification. Native static system policy lookup passed, not a controlled end-to-end system proxy deployment. |
+| G4 Cross-build | Passed | Windows x64 binary and staged package cross-built; static GUI subsystem, icon, manifest and notice checks passed. |
+| G5 Native | Partial | Intel macOS native automated playback only. Real IME, clipboard, scaling, picker, window close/quit, visible interaction and system proxy changes require hands-on review. No macOS ARM64 or Windows x64 native execution for this checkpoint. |
+| G6 Package | Partial | `zig build package` and `tests/package.py` verified Intel Mac ad hoc signature, resources, packaged launch and draft transfer from the development executable. Production upgrade/rollback, uninstall and distribution signing not tested. |
+
+Before the fix, saving a second provider changed the active URL. A separate regression exposed raw Esc not dismissing the confirmation while the shortcut path worked. The new settings fixture covers both migration and raw Esc; the desktop model-picker test checks that an outside press cannot also open settings. Never use a fixture result to close G3 or substitute cross-compilation for G5.
+The offline prototype was also exercised at 320, 790, 900 and 1280 px for search, proxy drafts, guarded navigation and model selection. The integrated proxy fixture measured cancellation and expiry independently of the transport-only tests. No machine-wide proxy or certificate trust settings were changed.
+
+
 ## M1 — Streaming chat
 
 Implemented configurable Chat Completions, model selection, streaming text, local session recovery, Stop and a native multiline composer. **Acceptance is open** pending real-model and hands-on platform checks. See the [verification procedure](development.md#streaming-checks).

@@ -1,33 +1,31 @@
 # Tanit settings inventory
 
-This is a product proposal, not a list of shipped features. The [offline prototype](workbench-prototype.html) shows placement and proposed defaults. It never writes native settings. The [native architecture](../architecture.md) describes current behavior.
+The [offline prototype](workbench-prototype.html) is the 0.1.0 interaction checkpoint, not a shipping checklist. The [native architecture](../architecture.md) describes the running app. No prototype action reads system proxy settings, contacts a provider, runs tools or writes configuration. Reload resets all demo state.
 
-## Navigation and ownership
+## Seven earlier pages → twelve long-term owners
 
-Keep seven destinations in three groups. A setting has one owner. The composer selects a model and overrides a conversation; it does not maintain a second provider directory. File browsing, Git diffs, approvals and individual conversation actions stay in the workbench.
+Only the three **Review** rows appear in navigation or search. The other nine are ownership boundaries, not empty management pages. This mapping uses the [release WBS](../superpowers/plans/2026-12-28-release-wbs.md) names. The old 工具与扩展 umbrella splits into four owners; 智能体 is new. Network policy leaves the provider editor.
 
-| Destination | Native baseline | Prototype only or proposed |
-| --- | --- | --- |
-| 常规 | Light/dark, auto-follow, fixed keyboard shortcuts, reusable unsent draft | System appearance, text size, density, code wrap, send gesture, shortcut editing, notification preferences |
-| 供应商与模型 | Endpoint/model profiles, temporary credentials, discovery, probe, tool flag, usage request, KiB budget | Unified catalog, separate save and activation, per-model capability defaults, conversation overrides, protocol and account constraints |
-| 工作区 | Project selection before first send, recent projects, local browsing, explicit guidance and Git review | Startup policy, recent-list controls, project exclusions, preview and editor preferences, Git defaults |
-| 工具与扩展 | Individually approved tools, explicit instructions and skills | Default work mode, tool availability, guidance sources, prompt templates and optional MCP connections |
-| 权限与安全 | One-time approvals, no automatic execution, history bound to exact endpoint, keys not serialized | Project restrictions, transmission previews, permission review and revocation, optional OS credential storage |
-| 数据管理 | Local plaintext history, drafts, recovery, lock and corruption protection | Storage inspection, retention, scoped export, import preview, backup and cleanup |
-| 关于 Tanit | Product and toolchain information | Version and update checks, runtime diagnostics, redacted support reports, licenses |
+| Owner | Earlier page | Scope | Responsibility |
+| --- | --- | --- | --- |
+| 常规 | 常规 | **Review** | Theme, reading size, follow, send gesture and shortcut reference. Notifications and shortcut editing later. |
+| 工作区 | 工作区 | Later | Project, editor, Git and environment defaults, not access policy. |
+| 供应商与模型 | 供应商与模型 | **Review** | Display name, protocol, URL, provider authentication, models, default, tool declaration, usage and KiB budget. |
+| 智能体 | New | Later | Roles and references to models and capabilities, never grants. |
+| 指令与模板 | 工具与扩展 | Later | Persistent guidance versus explicitly inserted prompts. |
+| 内置工具 | 工具与扩展 | Later | Native tool parameters, not provider-hosted search or MCP. |
+| 技能 | 工具与扩展 | Later | Installable content, provenance, scope and updates. |
+| MCP 服务 | 工具与扩展 | Later | Service lifecycle, authentication, tools and logs. |
+| 网络与代理 | 供应商与模型 | **Review** | Shared route for discovery, connection checks and chat. Not subprocess environments. |
+| 权限与安全 | 权限与安全 | Later | Trust, enforcement, revocation and credential storage. |
+| 数据管理 | 数据管理 | Later | Local history, recovery, transfer and optional sync. |
+| 关于与更新 | 关于 Tanit | Later | Version, licenses, diagnostics and upgrades. |
 
-## Proposed delivery order
+Project selection, browsing, Git review, explicit instructions and skills, one-time approvals and individual conversation actions stay in the workbench. A hidden settings owner does not remove a working action. Opening a project must not run extensions. Imported settings cannot grant trust. Exports omit credentials and grants; history deletion requires confirmation and never removes project files.
 
-**First — daily use and safety.** Implement navigation, keyword search and back behavior; preserve drafts. Separate provider selection, testing, saving and activation. Show missing credentials, unsupported options and actual destinations before sending. Support theme, reading, send gesture and project restrictions. Show local data location and write health without exposing content.
+## Checkpoint walkthrough
 
-**Next — project workflows.** Add per-project filtering and editor preferences, configurable shortcuts, notifications, reusable prompts, model capability overrides, backup/export and permission review. Offer preview and explicit confirmation for any change affecting files or history.
-
-**Later — integrations.** Evaluate additional API protocols, image transport, hosted search, priority processing and reasoning controls per provider. Evaluate MCP, OS credential stores, updates and support exports separately. No account privilege, API compatibility or platform support is implied by a catalog entry.
-
-## Rules for implementation
-
-- Global preferences apply immediately if reversible. Provider forms use an explicit save; leaving with changes offers cancel or discard. Changing the endpoint clears credentials and invalidates stale discovery. Never run a test or send a message automatically.
-- Scope model defaults by provider, endpoint, protocol and model ID. Session overrides apply only to their original scope. Keep the local byte limit separate from token budgets. Incompatible settings must not silently change the destination or increase cost.
-- Tool availability is not permission. Project restrictions may narrow global policy, never grant additional access. Search exclusions are not a sandbox. New extensions start disabled. Imported settings cannot enable tools or restore trust.
-- Keep history until explicit action by default. Explain what deletion affects, require confirmation and never remove project files. Exports omit credentials and permission grants; diagnostic reports exclude prompts, file contents and credentials by default.
-- Planned settings are searchable read-only descriptions, not disabled switches presented as functional controls. Remove the planning label only when the actual behavior and persistence are verified on the target platform.
+- **常规:** change reversible preferences immediately. The shortcut reference reflects the send gesture. Enter while composing text must not submit. Repeated New Chat returns to the same unsent draft.
+- **网络与代理:** compare the applied route with direct, simulated system HTTP or manual HTTP. Manual accepts a host, port, optional demo authentication and exact bypass hosts. Try `proxy.invalid` to simulate failure and `127.0.0.1` to bypass it for the local fixture. Testing the draft can be cancelled and never applies it. Only 应用 changes subsequent operations. No fallback, replay, PAC or SOCKS. Password and provider key are separate presence flags, not credential inputs.
+- **供应商与模型:** choose Chat Completions, Responses or Anthropic Messages independently of the template. Show the actual request URL and authentication before model discovery and manual entry. Keep advanced options collapsed and show Chat-only usage settings only for Chat. Opening a template, expanding controls or reverting to the initial values is not an edit. Invalidate discovery when the address, protocol or authentication changes. Test without history, save, then explicitly activate. Never redirect existing conversations to another protocol or endpoint. Tool support grants no permission. The local byte limit is not a token window.
+- **Navigation:** search by keyword and press Enter. At narrow widths open the drawer and move between provider list and editor. Esc or an outside click dismisses only the top overlay. Leaving a changed form offers 继续编辑 or 放弃更改. Back returns to the conversation draft. Browser behavior does not verify native persistence, routing, input methods or platform integration.

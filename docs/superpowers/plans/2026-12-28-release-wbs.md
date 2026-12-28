@@ -8,7 +8,7 @@
 
 **Tech Stack:** Zig `0.17.1`, NanoUI `0.16.3`, native macOS and Windows.
 
-**Spec:** [Native architecture](../../architecture.md), [product design](../../design.md), [seven-page prototype inventory](../../design/settings.md), [M1–M6 baseline and evidence](../../progress.md), [verification procedures](../../development.md). The twelve destinations below are a subsequent proposal, not the current prototype.
+**Spec:** [Native architecture](../../architecture.md), [product design](../../design.md), [settings ownership and first-release prototype](../../design/settings.md), [M1–M6 baseline and evidence](../../progress.md), [verification procedures](../../development.md). The twelve destinations are long-term owners, not twelve first-release pages.
 
 ## Global Constraints
 
@@ -33,7 +33,7 @@ Current package: `0.1.0-dev` in [build.zig.zon](../../../build.zig.zon). All tar
 
 | Stage | Target | Scope IDs | User outcome / exit demonstration | Baseline link | Decision |
 | --- | --- | --- | --- | --- | --- |
-| 1 · Reliable desktop | 0.1.0 | 1.1–1.4 | Configure a provider over the selected network, chat, stop, restart and resume safely | M1a–c, M4 | Proposed |
+| 1 · Reliable desktop | 0.1.0 | 1.1–1.4 | Configure a provider over the selected network, chat, stop, restart and resume safely | M1a–c, M4 | In acceptance · not released |
 | 1 · Reliable desktop | 0.2.0 | 1.5–1.8 | Open a real project, approve a bounded edit, inspect the diff and recover the record | M2–M4 | Proposed |
 | 2 · Agent workflows | 0.3.0 | 2.1–2.4 | Reuse an agent, instructions and model policy across projects without cross-project leakage | M2, M5 | Proposed |
 | 2 · Agent workflows | 0.4.0 | 2.5–2.8 | Install a skill, connect a service, revoke access and restore a clean backup | M2–M4 extensions | Proposed |
@@ -53,7 +53,7 @@ Current package: `0.1.0-dev` in [build.zig.zon](../../../build.zig.zon). All tar
 
 | ID | Target → actual | Owner | State / reason | Next action | Issue / evidence |
 | --- | --- | --- | --- | --- | --- |
-| 1.1.a | 0.1.0 → — | Unassigned | Planned · navigation not approved | Review the twelve destinations against the seven-page prototype | [Inventory](../../design/settings.md) |
+| 1.1–1.4 | 0.1.0 → 0.1.0-dev | Tanit | Native implementation under acceptance | Complete G3, G5 and G6; qualify system proxy routing | [Checkpoint](../../progress.md#010-acceptance-checkpoint--2026-12-28) |
 | 1.3.b | 0.1.0 → — | Unassigned | Live acceptance open | Arrange an authorized endpoint; never paste keys into the log | [Outstanding verification](../../progress.md#outstanding-verification) |
 
 ### Feature-to-version index
@@ -89,19 +89,19 @@ First candidate means the proposed dedicated workflow, not first existence of un
 
 ### 0.1.0 — Conversation and connection baseline
 
-#### 1.1 · Navigation contract · Planned · Needs: none
-- [ ] 1.1.a Review the twelve destinations, reconcile the seven-page inventory and record one approved owner per feature before changing native navigation.
+#### 1.1 · Navigation contract · Active · Needs: none
+- [x] 1.1.a Review the twelve destinations, reconcile the seven-page inventory and record one approved owner per feature before changing native navigation.
 - [ ] 1.1.b Verify search, narrow navigation, back, Esc and outside clicks; cancel leaving a dirty form without losing input or activating underlying controls.
 
-#### 1.2 · Everyday chat · Baseline · Needs: 1.1
-- [ ] 1.2.a Persist theme, reading size, follow and send preferences; repeated New Chat preserves the only unsent draft across restart.
+#### 1.2 · Everyday chat · Active · Needs: 1.1
+- [x] 1.2.a Persist theme, reading size, follow and send preferences; repeated New Chat preserves the only unsent draft across restart.
 - [ ] 1.2.b Confirm Chinese IME candidates without submission, send multiline text once, stop a silent stream and send again on both platforms.
 
-#### 1.3 · Provider and model migration · Baseline · Needs: 1.1
-- [ ] 1.3.a Migrate endpoint/model pairs to provider-owned models reversibly; test identical model IDs on distinct URLs, anonymous access, stale discovery and a failed migration with the original still readable.
+#### 1.3 · Provider and model migration · Active · Needs: 1.1
+- [x] 1.3.a Migrate endpoint/model pairs to provider-owned models reversibly; test identical model IDs on distinct URLs, anonymous access, stale discovery and a failed migration with the original still readable.
 - [ ] 1.3.b Discover or add a model, probe without history, save without activation, explicitly activate and stream with an authorized provider; old history stays bound and no key persists in plain settings.
 
-#### 1.4 · Network and proxy · Planned · Needs: 1.1
+#### 1.4 · Network and proxy · Active · Needs: 1.1
 - [ ] 1.4.a Test direct, system and manual routes with bypass and optional authentication; testing an unsaved route does not apply it or log credentials.
 - [ ] 1.4.b Verify discovery, probe and live chat follow the applied route; a failed proxy reports the failure without direct fallback, replay or UI blocking.
 
@@ -257,4 +257,4 @@ Copy this block into the verification log for the exact build; do not tick a sha
 | G5 Native | Separate macOS ARM64, macOS Intel and Windows x64 records: launch, IME, clipboard, scaling, picker, changed workflow, stop, quit, process cleanup. Missing host stays open. |
 | G6 Package | `zig build package`; staged install/upgrade, retained data, rollback and notices verified. Review migration and user-facing changes. No release without approval. |
 
-**First handoff:** review 1.1.a before native layout work. Independently reserve authorized provider and native platform access for 1.2.b, 1.3.b and G5. Keep earlier M1–M6 evidence intact; record only new observations in the log.
+**Next handoff:** use the [acceptance checkpoint](../../progress.md#010-acceptance-checkpoint--2026-12-28) and [verification procedure](../../development.md) for outstanding native, system-proxy, TLS and authorized provider checks. Keep earlier M1–M6 evidence intact. No release decision has been made.

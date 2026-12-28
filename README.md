@@ -21,21 +21,28 @@ The first build downloads NanoUI. If the download fails with `TlsInitializationF
 
 ## Connect a model
 
-Open **设置 → 模型与端点** or choose **模型与端点** from the model popover.
+Open **设置 → 供应商与模型** or choose **供应商与模型** from the model popover. Search settings by keyword and press Return to open the first match.
 
-1. Select a saved profile, or add one with **自定义**, **OpenAI** or **Ollama**. Presets only fill the form. Use a full Chat Completions URL without a query and select **无认证** or **API 密钥**.
-2. Type a model ID or choose **发现模型**. Discovery replaces the trailing `/chat/completions` with `/models` and sends a GET to that same service without history. **模型支持工具调用** records a capability, not permission to run tools.
-3. **测试连接** sends a short, potentially billable streaming request without your conversation. **保存配置** activates the selected profile. A conversation with history can only continue at its original URL. Switch back or start a new conversation to use another endpoint.
+1. Select a saved connection or start from **自定义**, **OpenAI**, **Anthropic** or **Ollama**. Templates are not changes. Give the connection an optional display name, select **API 协议** and review the displayed POST target. A host alone uses `/v1`; a base ending in `/v1` or `/` takes the selected suffix. Standard endpoint suffixes are replaced rather than duplicated. Other explicit paths are preserved.
+2. Select **无认证** or **API 密钥**. Chat Completions (`/chat/completions`) and Responses (`/responses`) use Bearer authentication. Anthropic Messages (`/messages`) uses `x-api-key` and `anthropic-version`. Type a model ID or use **发现模型**. Discovery replaces the protocol suffix with `/models`, preserving gateway prefixes; use manual IDs for nonstandard paths.
 
-Profiles (URL, model ID, authentication mode, tool capability and message budget) are saved in `~/Library/Application Support/Tanit/settings.json` on macOS or `%APPDATA%\Tanit\settings.json` on Windows. Keys are scoped to one profile for the current run. After restart, re-enter the key before using a bearer profile. Changing the URL clears the key field. Returning without saving discards edits.
+   The native adapters support streaming text and sequential function calls. Responses reasoning items and Anthropic extended-thinking blocks are not replayed. Do not assume compatibility with models that require those blocks on tool continuation. Anthropic requests currently use `max_tokens: 4096`.
+
+3. Use **添加模型** for additional IDs. Select a saved ID to make it the default; the workbench picker can override it for the current conversation. Tool support applies only to the declared default model.
+4. **测试连接** sends a short, potentially billable streaming request without your history. **保存配置** stores a new provider without activating it. Select **设为当前** to use it for new conversations. Changing the active URL saves a separate entry. To resume an existing history, switch back to its original endpoint; otherwise choose **新建对话**.
+
+Providers are saved in `~/Library/Application Support/Tanit/settings.json` on macOS or `%APPDATA%\Tanit\settings.json` on Windows. The first save of an older file preserves `settings.json.v1` beside it; to roll back, close Tanit and restore that copy before opening the older build. A conflicting backup prevents migration. Provider keys remain in memory for this run. After restart, re-enter the key before using a bearer profile. Changing the URL clears the key and discovery list. Leaving an edited form offers **继续编辑** or **放弃更改**.
+
+**设置 → 网络与代理** controls discovery, connection checks and chat. The default is direct. Choose static system settings or a manual HTTP proxy with optional Basic authentication. Enter bypass hosts separated by commas. **测试草稿** requests the active provider's model directory without a provider key or conversation. **应用网络设置** changes the actual route. Re-enter the proxy password after restart. Unsupported automatic proxy settings and proxy failures do not trigger an automatic direct retry. Only use a trusted proxy: HTTP loopback traffic routed through a proxy, including its bearer header, is visible to it. Bypass `localhost, 127.0.0.1` to keep local model traffic on this device. HTTPS uses CONNECT with certificate verification. These preferences do not configure shell commands.
 
 Alternatively set environment variables before launching. `TANIT_ENDPOINT` activates a temporary profile alongside saved profiles; `TANIT_MODEL` alone overrides the initial model. Only supply `TANIT_API_KEY` together with `TANIT_ENDPOINT`:
 
 | Variable | Value |
 | --- | --- |
-| `TANIT_ENDPOINT` | Full OpenAI-compatible Chat Completions URL, including the path. Use HTTPS for remote services. HTTP is allowed only for `127.0.0.1` and `localhost`. |
+| `TANIT_ENDPOINT` | Full inference URL including the protocol path. Use HTTPS for remote services. HTTP is allowed only for `127.0.0.1` and `localhost`. |
+| `TANIT_PROTOCOL` | With `TANIT_ENDPOINT`, use `chat` (default), `responses` or `anthropic`. Older saved connections default to `chat`. |
 | `TANIT_MODEL` | Optional initial model ID. Click **选择模型** or the current model name below the input, enter a model ID, then choose **应用**. |
-| `TANIT_API_KEY` | Bearer token, if required. Supply it through your local environment, not a tracked file or command-line argument. |
+| `TANIT_API_KEY` | Provider key, if required. Supply it through your local environment, not a tracked file or command-line argument. |
 
 For example, with an existing local server on port 8080:
 
@@ -43,21 +50,21 @@ For example, with an existing local server on port 8080:
 TANIT_ENDPOINT=http://127.0.0.1:8080/v1/chat/completions TANIT_MODEL=local zig build run
 ```
 
-Quick prompts append to your draft without sending it. Press Return to send, or Shift+Return for a new line. Choose **停止** to stop a response without discarding the text already received. Tanit never retries automatically. Use **新建对话** for a separate thread. The sidebar filters by title. To remove an idle thread, choose **删除对话 → 确认删除** in its header.
+Quick prompts append to your draft without sending it. By default Return sends and Shift+Return inserts a line break. In **常规** choose Cmd+Return or Ctrl+Return to send and use Return for a line break. Choose **停止** to stop a response without discarding received text. Tanit never retries automatically. **新建对话** reuses an unsent draft. The sidebar filters by title. To remove an idle thread, choose **删除对话 → 确认删除** in its header.
 
 Select rendered text to copy an excerpt. **复制回复** copies the original Markdown, including code fences.
 
-For compatible endpoints, enable **请求 Token 用量** in the profile to request streamed usage. It is off by default. **发送详情** shows the provider’s input, output and total counts for that request, including individual tool continuations. Missing counts are not estimated. A provider may also include counts without being asked.
+For Chat Completions, **高级选项 → 请求 Token 用量** requests streamed usage (off by default). Responses and Messages read native usage events without the Chat option. **发送详情** shows counts per request, including individual tool continuations. Missing usage is not estimated. Switching endpoint or protocol invalidates discovery and prevents continuing an incompatible history.
 
 Long conversations display 24 turns at a time. **更早消息**, **较新消息** and **回到最新** change the reading position, not the stored history or request context. Use **⌘⇧J** on macOS or **Ctrl+Shift+J** on Windows to jump to the latest message from any page. With auto-follow enabled, scrolling up pauses following until you return to the bottom. An explicit jump works even when auto-follow is off and does not change the preference.
 
 Set **消息发送上限** per profile to 32, 128 (default) or 512 KiB of encoded messages. A temporary model ID change keeps the active profile’s budget. Before a send, the composer warns if older turns will be omitted or the draft exceeds the limit. Each continuation recalculates the window with its tool results included. Expand **发送详情** to inspect the model, destination, actual request size and included messages. Only complete turns are omitted; they remain local. If the current turn alone is too large, sending stops. This byte limit is not a token count or a guarantee that an endpoint accepts the request.
 
-Messages and drafts are saved **in plaintext** in `sessions.json` beside the settings file, together with the active thread, theme and auto-follow preference. The session file is limited to 32 MiB. Protect this directory like the conversations themselves. A damaged file or a lock held by another instance disables saving for this run and displays a warning. No request is resumed automatically.
+Messages and drafts are saved **in plaintext** in `sessions.json` beside the settings file, together with the active thread, theme, reading size, send gesture and auto-follow preference. The session file is limited to 32 MiB. Protect this directory like the conversations themselves. A damaged file or a lock held by another instance disables saving for this run and displays a warning. No request is resumed automatically.
 
 ## Working with a project
 
-In a new conversation, click **选择项目** before the first send and select a trusted directory. **最近项目** offers up to six distinct directories from retained threads; it copies the directory, not chat history. Local browsing and editing do not require a model. To use agent tools, enable **模型支持工具调用** for a Chat Completions model that supports function calls. Ask about a specific relative path, for example `请读取 README.md 并总结构建步骤`. Without a project or when using another model ID, no tools are advertised.
+In a new conversation, click **选择项目** before the first send and select a trusted directory. **最近项目** offers up to six distinct directories from retained threads; it copies the directory, not chat history. Local browsing and editing do not require a model. To use agent tools, enable **高级选项 → 模型支持工具调用** for a model that supports function calls. Ask about a specific relative path, for example `请读取 README.md 并总结构建步骤`. Without a project or when using another model ID, no tools are advertised.
 
 Choose **文件** to browse one directory at a time, filter filenames, preview UTF-8 text with line numbers or find lines in the current file. **引用路径** appends only a relative path to the draft. The panel does not send files to a model. With Git on PATH, **Git 状态**, **未暂存** and **已暂存** show local changes. Use **刷新** after an edit. Untracked files appear in status, not in a tracked diff.
 
