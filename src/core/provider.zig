@@ -192,12 +192,13 @@ pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []con
     const context = @import("context.zig");
     const start = try context.first(messages, sink.budget);
     const native = @import("native.zig");
-    const body = if (sink.protocol != .chat) try native.encode(allocator, sink.protocol, model, messages[start..], sink.tools) else try std.json.Stringify.valueAlloc(allocator, .{
+    const catalog: ?@import("tools.zig").Catalog = if (sink.tools) .{ .read_once = sink.read_once } else null;
+    const body = if (sink.protocol != .chat) try native.encode(allocator, sink.protocol, model, messages[start..], catalog) else try std.json.Stringify.valueAlloc(allocator, .{
         .model = model,
         .messages = messages[start..],
         .stream = true,
         .stream_options = if (sink.include_usage) .{ .include_usage = true } else null,
-        .tools = if (sink.tools) @import("tools.zig").definitions else null,
+        .tools = catalog,
         .parallel_tool_calls = if (sink.tools) @as(?bool, false) else null,
     }, .{ .emit_null_optional_fields = false });
     defer allocator.free(body);

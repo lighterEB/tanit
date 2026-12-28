@@ -28,6 +28,9 @@ pub fn run(j: anytype) !void {
             error.OutOfMemory, error.UnknownTool, error.InvalidPath => return err,
             else => return error.InvalidToolCall,
         };
+        if (j.read_once) |path| {
+            if (req.kind != .read or !std.mem.eql(u8, path, req.path)) return error.ToolDenied;
+        }
         round += 1;
         const approved = try j.ask(.{ .request = req, .round = round });
         if (j.stop.isSet()) return error.Canceled;
@@ -40,10 +43,12 @@ pub fn run(j: anytype) !void {
         transcript.appendAssumeCapacity(assistant);
         transcript.appendAssumeCapacity(result);
         j.publish(assistant, result);
+        if (j.read_once != null) j.tools = false;
         j.builder.deinit(j.allocator);
         j.builder = .{};
         j.round_text.clearRetainingCapacity();
         if (!approved) return error.ToolDenied;
         if (output.status == .canceled) return error.Canceled;
+        if (j.read_once != null and output.status == .failed) return error.ReadFailed;
     }
 }

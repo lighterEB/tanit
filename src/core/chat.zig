@@ -9,6 +9,7 @@ config: provider.Config,
 origin: ?[32]u8 = null,
 project: []const u8 = "",
 command_env: @import("command.zig").Environment = .{},
+read_once: ?[]const u8 = null,
 running_command: bool = false,
 approval: ?agent.Approval = null,
 history: std.ArrayList(provider.Message) = .empty,
@@ -33,6 +34,7 @@ const Job = struct {
     project: []const u8,
     command_env: @import("command.zig").Environment,
     tools: bool,
+    read_once: ?[]const u8,
     budget: usize,
     include_usage: bool,
     arena: std.heap.ArenaAllocator,
@@ -53,6 +55,7 @@ const Job = struct {
     wake: std.Io.Event = .unset,
     stop: std.Io.Event = .unset,
     done: std.Io.Event = .unset,
+    updated: std.Io.Event = .unset,
     supervisor: std.Io.Future(void) = undefined,
     failure: ?anyerror = null,
     http_status: u16 = 0,
@@ -76,12 +79,14 @@ const Job = struct {
         defer j.mutex.unlock(j.io);
         if (j.stop.isSet()) return error.Canceled;
         try j.pending.appendSlice(j.allocator, text);
+        j.updated.set(j.io);
     }
 
     pub fn ask(j: *Job, prompt: agent.Approval) !bool {
         try j.mutex.lock(j.io);
         j.decision.reset();
         j.prompt = prompt;
+        j.updated.set(j.io);
         j.mutex.unlock(j.io);
         try j.decision.wait(j.io);
         return j.approved;
@@ -94,6 +99,7 @@ const Job = struct {
         j.pairs[j.published + 1] = result;
         j.published += 2;
         j.pending.clearRetainingCapacity();
+        j.updated.set(j.io);
     }
 
     fn request(j: *Job) void {
@@ -105,6 +111,7 @@ const Job = struct {
     }
 
     fn supervise(j: *Job) void {
+        defer j.updated.set(j.io);
         defer j.done.set(j.io);
         var task = j.io.concurrent(request, .{j}) catch |err| {
             j.failure = err;
@@ -227,6 +234,7 @@ pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
         .project = self.project,
         .command_env = self.command_env,
         .tools = tools,
+        .read_once = self.read_once,
         .budget = self.config.budget(),
         .include_usage = self.config.include_usage,
         .arena = .init(a),
@@ -267,10 +275,22 @@ pub fn cancel(self: *Chat) void {
     j.wake.set(self.io);
 }
 
+/// Single-consumer alternative to polling for a headless host. Reset before
+/// draining; concurrent updates remain signaled for the next iteration.
+pub fn waitForUpdate(self: *Chat, timeout: std.Io.Timeout) !void {
+    const j = self.job orelse return;
+    try j.updated.waitTimeout(self.io, timeout);
+    j.updated.reset();
+    try self.poll();
+}
+
 pub fn poll(self: *Chat) !void {
     const j = self.job orelse return;
     const done = j.done.isSet();
-    if (!j.mutex.tryLock()) return;
+    if (!j.mutex.tryLock()) {
+        j.updated.set(self.io);
+        return;
+    }
     {
         defer j.mutex.unlock(self.io);
         self.approval = if (done or j.stop.isSet()) null else j.prompt;

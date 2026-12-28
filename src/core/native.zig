@@ -3,7 +3,15 @@ const provider = @import("provider.zig");
 const calls = @import("calls.zig");
 const Allocator = std.mem.Allocator;
 
-pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, messages: []const provider.Message, tools: bool) ![]u8 {
+fn writeTool(json: *std.json.Stringify, anthropic: bool, f: anytype) !void {
+    if (anthropic) {
+        try json.write(.{ .name = f.name, .description = f.description, .input_schema = f.parameters });
+    } else {
+        try json.write(.{ .type = "function", .name = f.name, .description = f.description, .parameters = f.parameters });
+    }
+}
+
+pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, messages: []const provider.Message, tools: ?@import("tools.zig").Catalog) ![]u8 {
     const anthropic = protocol == .anthropic;
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
@@ -49,16 +57,13 @@ pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, mess
         } else try json.write(.{ .role = m.role, .content = m.content });
     }
     try json.endArray();
-    if (tools) {
+    if (tools) |catalog| {
         try json.objectField("tools");
         try json.beginArray();
-        inline for (@import("tools.zig").definitions) |definition| {
-            const f = definition.function;
-            if (anthropic) {
-                try json.write(.{ .name = f.name, .description = f.description, .input_schema = f.parameters });
-            } else {
-                try json.write(.{ .type = "function", .name = f.name, .description = f.description, .parameters = f.parameters });
-            }
+        if (catalog.read_once) |path| {
+            try writeTool(&json, anthropic, @import("tools.zig").Catalog.singleRead(path));
+        } else {
+            inline for (@import("tools.zig").definitions) |definition| try writeTool(&json, anthropic, definition.function);
         }
         try json.endArray();
         if (anthropic) {

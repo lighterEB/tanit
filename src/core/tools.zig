@@ -25,6 +25,37 @@ pub const definitions = .{
     function("run_command", if (@import("builtin").os.tag == .windows) "Run one noninteractive cmd.exe command in the project after explicit approval. No background jobs. 60s limit." else "Run one noninteractive /bin/sh command in the project after explicit approval. No background jobs. 60s limit.", .{ .command = text_field }),
 };
 
+/// Advertise the same subset across protocols. The host still reviews every
+/// request; a schema is not permission to execute a tool.
+pub const Catalog = struct {
+    read_once: ?[]const u8,
+
+    const Read = struct {
+        name: []const u8 = "read_file",
+        description: []const u8 = "Read the specified project file exactly once.",
+        parameters: struct {
+            type: []const u8 = "object",
+            properties: struct { path: struct { type: []const u8 = "string", @"enum": [1][]const u8 } },
+            required: [1][]const u8 = .{"path"},
+            additionalProperties: bool = false,
+        },
+    };
+
+    pub fn singleRead(path: []const u8) Read {
+        return .{ .parameters = .{ .properties = .{ .path = .{ .@"enum" = .{path} } } } };
+    }
+
+    pub fn jsonStringify(self: Catalog, out: *std.json.Stringify) !void {
+        try out.beginArray();
+        if (self.read_once) |path| {
+            try out.write(.{ .type = "function", .function = singleRead(path) });
+        } else {
+            inline for (definitions) |definition| try out.write(definition);
+        }
+        try out.endArray();
+    }
+};
+
 pub const Request = struct {
     kind: enum { read, edit, create, command, search },
     path: []const u8 = "",

@@ -3,49 +3,72 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
-    const root = b.createModule(.{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
-    root.addImport("nanoui", nanoui.module("nanoui"));
-    root.addAnonymousImport("tanit-logo", .{ .root_source_file = b.path("assets/icons/light/Tanit-1024.png") });
-    root.addAnonymousImport("tanit-dark", .{ .root_source_file = b.path("assets/icons/dark/Tanit-1024.png") });
-    root.addAnonymousImport("window-icon", .{ .root_source_file = b.path(if (target.result.os.tag == .windows) "assets/icons/light/Tanit.ico" else "assets/icons/light/Tanit.icns") });
-    const windows = target.result.os.tag == .windows;
-    if (windows) root.addWin32ResourceFile(.{
-        .file = b.path("assets/packaging/tanit.rc"),
-        .include_paths = &.{b.path("assets/icons/light")},
-    });
-    const exe = b.addExecutable(.{
-        .name = "tanit",
-        .root_module = root,
-        .win32_manifest = if (windows) b.path("assets/packaging/tanit.manifest") else null,
-    });
-    if (windows) exe.subsystem = .windows;
-    if (windows or target.result.os.tag == .macos) package(b, exe, nanoui, windows);
-    b.installArtifact(exe);
-    const run = b.addRunArtifact(exe);
-    run.addPassthruArgs();
-    b.step("run", "Run Tanit").dependOn(&run.step);
+    const headless = b.option(bool, "headless", "Configure only the CLI and core tests") orelse false;
+    const desktop: ?*std.Build.Module = if (headless) null else blk: {
+        const nanoui = b.dependency("nanoui", .{ .target = target, .optimize = optimize });
+        const root = b.createModule(.{
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
+        root.addImport("nanoui", nanoui.module("nanoui"));
+        root.addAnonymousImport("tanit-logo", .{ .root_source_file = b.path("assets/icons/light/Tanit-1024.png") });
+        root.addAnonymousImport("tanit-dark", .{ .root_source_file = b.path("assets/icons/dark/Tanit-1024.png") });
+        root.addAnonymousImport("window-icon", .{ .root_source_file = b.path(if (target.result.os.tag == .windows) "assets/icons/light/Tanit.ico" else "assets/icons/light/Tanit.icns") });
+        const windows = target.result.os.tag == .windows;
+        if (windows) root.addWin32ResourceFile(.{
+            .file = b.path("assets/packaging/tanit.rc"),
+            .include_paths = &.{b.path("assets/icons/light")},
+        });
+        const exe = b.addExecutable(.{
+            .name = "tanit",
+            .root_module = root,
+            .win32_manifest = if (windows) b.path("assets/packaging/tanit.manifest") else null,
+        });
+        if (windows) exe.subsystem = .windows;
+        if (windows or target.result.os.tag == .macos) package(b, exe, nanoui, windows);
+        b.installArtifact(exe);
+        const run = b.addRunArtifact(exe);
+        run.addPassthruArgs();
+        b.step("run", "Run Tanit").dependOn(&run.step);
+        break :blk root;
+    };
     const core = b.createModule(.{
         .root_source_file = b.path("src/core/chat.zig"),
         .target = target,
         .optimize = optimize,
     });
+    const cli_module = b.createModule(.{ .root_source_file = b.path("src/cli.zig"), .target = target, .optimize = optimize });
+    const cli = b.addExecutable(.{ .name = "tanit-cli", .root_module = cli_module });
+    const install_cli = b.addInstallArtifact(cli, .{});
+    b.step("cli", "Build the headless Tanit CLI").dependOn(&install_cli.step);
+    b.getInstallStep().dependOn(&install_cli.step);
+    const run_cli = b.addRunArtifact(cli);
+    run_cli.addPassthruArgs();
+    b.step("run-cli", "Run the headless Tanit CLI").dependOn(&run_cli.step);
     const test_step = b.step("test", "Run core and desktop tests");
-    for ([_]*std.Build.Module{ core, root }) |module| {
+    const core_test = b.step("test-core", "Run the agent core without the desktop");
+    for ([_]?*std.Build.Module{ core, desktop, cli_module }) |entry| {
+        const module = entry orelse continue;
         switch (target.result.os.tag) {
             .macos => {
+                if (!target.query.isNativeCpu()) {
+                    if (std.zig.system.darwin.getSdk(b.allocator, b.graph.io, &target.result)) |sdk| {
+                        module.addFrameworkPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "System/Library/Frameworks" }) });
+                        module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
+                    }
+                }
                 module.linkFramework("CFNetwork", .{});
                 module.linkFramework("CoreFoundation", .{});
             },
             .windows => module.linkSystemLibrary("winhttp", .{}),
             else => {},
         }
+        if (module == cli_module) continue;
         const tests = b.addTest(.{ .root_module = module });
-        test_step.dependOn(&b.addRunArtifact(tests).step);
+        const run_tests = b.addRunArtifact(tests);
+        test_step.dependOn(&run_tests.step);
+        if (module == core) core_test.dependOn(&run_tests.step);
     }
 }
 
