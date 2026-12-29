@@ -1,11 +1,12 @@
 const std = @import("std");
 const Io = std.Io;
-const Chat = @import("core/chat.zig");
-const sessions = @import("core/sessions.zig");
+const Chat = @import("../core/chat.zig");
+const sessions = @import("../core/sessions.zig");
+const Brief = @import("brief.zig");
 const Session = @This();
 const permissions: Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
 const threshold = 1024 * 1024;
-const Message = @import("core/provider.zig").Message;
+const Message = @import("../core/provider.zig").Message;
 
 const Snapshot = struct {
     version: u8,
@@ -15,7 +16,7 @@ const Snapshot = struct {
     messages: []const Message,
     outcomes: []const Chat.Outcome,
     merged: ?[16]u8 = null,
-    brief: ?[]const @import("cli_brief.zig").Entry = null,
+    brief: ?[]const Brief.Entry = null,
 };
 
 // A checkpoint replaces only the suffix since the last full snapshot. Outcome
@@ -56,7 +57,7 @@ incremental: bool = false,
 id: ?[16]u8 = null,
 project: []const u8,
 model: []const u8,
-brief: @import("cli_brief.zig") = .{},
+brief: Brief = .{},
 
 fn restore(chat: *Chat, messages: []const Message, outcomes: []const Chat.Outcome) !void {
     if (outcomes.len == 0) return error.InvalidSnapshot;
@@ -64,7 +65,8 @@ fn restore(chat: *Chat, messages: []const Message, outcomes: []const Chat.Outcom
     const offset = chat.history.items.len;
     var start: usize = 0;
     for (outcomes) |turn| {
-        if (turn.end <= offset + start or turn.end > offset + messages.len or messages[start].role != .user) return error.InvalidSnapshot;
+        if (turn.end <= offset + start or turn.end > offset + messages.len) return error.InvalidSnapshot;
+        if (messages[start].role != .user) return error.InvalidSnapshot;
         const end = turn.end - offset;
         for (messages[start + 1 .. end]) |m| if (m.role == .user) return error.InvalidSnapshot;
         start = end;
@@ -89,7 +91,9 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
     };
     if (data.version != 1) return error.InvalidSnapshot;
     if (comptime T == Snapshot) {
-        if (!std.mem.eql(u8, &data.origin, &chat.destination()) or !std.mem.eql(u8, s.model, data.model) or !std.mem.eql(u8, s.project, data.project)) return error.SessionMismatch;
+        if (!std.mem.eql(u8, &data.origin, &chat.destination()) or
+            !std.mem.eql(u8, s.model, data.model) or
+            !std.mem.eql(u8, s.project, data.project)) return error.SessionMismatch;
         chat.origin = data.origin;
         if (data.brief) |entries| {
             for (entries) |entry| try s.brief.add(chat.allocator, entry, false);
@@ -103,7 +107,8 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
         // A crash between replacing the main file and removing the suffix is harmless.
         if (s.id) |merged| if (std.mem.eql(u8, &merged, &data.id)) return;
         if (!std.meta.eql(data.base, s.baseline.?) or data.from != s.base_messages) return error.SessionConflict;
-        if (stamp.size + s.baseline.?.size > sessions.max_bytes or data.messages.len == 0 or data.messages[data.messages.len - 1].role != .tool) return error.InvalidSnapshot;
+        if (stamp.size + s.baseline.?.size > sessions.max_bytes or data.messages.len == 0 or
+            data.messages[data.messages.len - 1].role != .tool) return error.InvalidSnapshot;
         for (data.outcomes) |turn| if (turn.kind != .stopped) return error.InvalidSnapshot;
         s.id = data.id;
     }
@@ -116,7 +121,12 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) 
     const dir = Io.Dir.cwd();
     const lock_name = try a.print("{s}.lock", .{path});
     defer a.free(lock_name);
-    const lock = try dir.createFile(io, lock_name, .{ .truncate = false, .lock = .exclusive, .lock_nonblocking = true, .permissions = permissions });
+    const lock = try dir.createFile(io, lock_name, .{
+        .truncate = false,
+        .lock = .exclusive,
+        .lock_nonblocking = true,
+        .permissions = permissions,
+    });
     errdefer lock.close(io);
     const pending_path = try a.print("{s}.pending", .{path});
     errdefer a.free(pending_path);
@@ -145,7 +155,12 @@ pub fn close(s: *Session, chat: *Chat) void {
 
 pub fn save(s: *Session, chat: *Chat) !void {
     const pending = chat.job != null;
-    if (pending) chat.outcomes.appendAssumeCapacity(.{ .end = chat.history.items.len, .kind = .stopped, .verification = chat.verification, .tool_failures = chat.tool_failures });
+    if (pending) chat.outcomes.appendAssumeCapacity(.{
+        .end = chat.history.items.len,
+        .kind = .stopped,
+        .verification = chat.verification,
+        .tool_failures = chat.tool_failures,
+    });
     defer if (pending) {
         _ = chat.outcomes.pop();
     };
@@ -156,7 +171,8 @@ pub fn save(s: *Session, chat: *Chat) !void {
 }
 
 fn check(s: *const Session, io: Io) !void {
-    if (!std.meta.eql(s.baseline, try Stamp.get(io, s.path)) or !std.meta.eql(s.pending, try Stamp.get(io, s.pending_path))) return error.FileChanged;
+    if (!std.meta.eql(s.baseline, try Stamp.get(io, s.path)) or
+        !std.meta.eql(s.pending, try Stamp.get(io, s.pending_path))) return error.FileChanged;
 }
 
 fn publish(s: *Session, io: Io, path: []const u8, replace: bool, value: anytype, limit: u64) !Stamp {
@@ -177,12 +193,30 @@ fn write(s: *Session, chat: *Chat, pending: bool) !void {
     if (pending and s.incremental) {
         var id: [16]u8 = undefined;
         chat.io.random(&id);
-        const delta: Pending = .{ .version = 1, .id = id, .base = s.baseline.?, .from = s.base_messages, .messages = chat.history.items[s.base_messages..], .outcomes = chat.outcomes.items[s.base_turns..] };
-        s.pending = try s.publish(chat.io, s.pending_path, s.pending != null, delta, sessions.max_bytes - s.baseline.?.size);
+        const delta: Pending = .{
+            .version = 1,
+            .id = id,
+            .base = s.baseline.?,
+            .from = s.base_messages,
+            .messages = chat.history.items[s.base_messages..],
+            .outcomes = chat.outcomes.items[s.base_turns..],
+        };
+        const limit = sessions.max_bytes - s.baseline.?.size;
+        s.pending = try s.publish(chat.io, s.pending_path, s.pending != null, delta, limit);
         s.id = id;
         return;
     }
-    const snapshot: Snapshot = .{ .version = 1, .origin = chat.destination(), .model = s.model, .project = s.project, .messages = chat.history.items, .outcomes = chat.outcomes.items, .merged = s.id, .brief = if (s.brief.entries.items.len > 0 or chat.history.items.len == 0) s.brief.entries.items else null };
+    const entries = s.brief.entries.items;
+    const snapshot: Snapshot = .{
+        .version = 1,
+        .origin = chat.destination(),
+        .model = s.model,
+        .project = s.project,
+        .messages = chat.history.items,
+        .outcomes = chat.outcomes.items,
+        .merged = s.id,
+        .brief = if (entries.len > 0 or chat.history.items.len == 0) entries else null,
+    };
     s.baseline = try s.publish(chat.io, s.path, s.baseline != null, snapshot, sessions.max_bytes);
     if (s.pending != null) {
         try s.check(chat.io);

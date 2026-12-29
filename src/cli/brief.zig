@@ -1,4 +1,5 @@
 const std = @import("std");
+const Chat = @import("../core/chat.zig");
 const Brief = @This();
 const Allocator = std.mem.Allocator;
 
@@ -74,7 +75,10 @@ pub const Command = enum { pin, summary, task, done, reopen, forget, brief };
 
 pub fn change(self: *Brief, a: Allocator, command: Command, arg: []const u8) !void {
     switch (command) {
-        .pin, .summary, .task => try self.add(a, .{ .text = arg, .kind = if (command == .pin) .fact else if (command == .task) .todo else .summary }, true),
+        .pin, .summary, .task => try self.add(a, .{
+            .text = arg,
+            .kind = if (command == .pin) .fact else if (command == .task) .todo else .summary,
+        }, true),
         .done, .reopen, .forget => {
             const n = std.fmt.parseInt(usize, arg, 10) catch return error.InvalidBrief;
             if (n == 0 or n > self.entries.items.len) return error.InvalidBrief;
@@ -90,8 +94,6 @@ pub fn change(self: *Brief, a: Allocator, command: Command, arg: []const u8) !vo
     }
 }
 
-const Chat = @import("core/chat.zig");
-
 fn excerpt(chat: *const Chat, n: usize, buf: *[512]u8) ![]const u8 {
     const turns = chat.outcomes.items;
     if (n == 0 or n > turns.len) return error.InvalidBrief;
@@ -106,9 +108,15 @@ fn excerpt(chat: *const Chat, n: usize, buf: *[512]u8) ![]const u8 {
 
 pub fn recap(chat: *const Chat, arg: []const u8, pin: ?*Brief) !void {
     const turns = chat.outcomes.items;
-    const n = if (arg.len == 0 and pin == null) null else std.fmt.parseInt(usize, arg, 10) catch return error.InvalidBrief;
+    const n = if (arg.len == 0 and pin == null)
+        null
+    else
+        std.fmt.parseInt(usize, arg, 10) catch return error.InvalidBrief;
     var buf: [512]u8 = undefined;
-    if (pin) |target| return target.add(chat.allocator, .{ .kind = .fact, .text = try excerpt(chat, n.?, &buf) }, false);
+    if (pin) |target| {
+        const part = try excerpt(chat, n.?, &buf);
+        return target.add(chat.allocator, .{ .kind = .fact, .text = part }, false);
+    }
     if (n != null and (n.? == 0 or n.? > turns.len)) return error.InvalidBrief;
     const terminal = std.Io.File.stderr();
     if (turns.len == 0) return terminal.writeStreamingAll(chat.io, "还没有历史消息。\n");
@@ -120,7 +128,8 @@ pub fn recap(chat: *const Chat, arg: []const u8, pin: ?*Brief) !void {
             .missing => "未执行检查",
             .stale => "需重新检查",
         } else "无检查记录";
-        const part = excerpt(chat, number, &buf) catch try std.fmt.bufPrint(&buf, "第 {d} 轮：首行为空或包含控制字符", .{number});
+        const part = excerpt(chat, number, &buf) catch
+            try std.fmt.bufPrint(&buf, "第 {d} 轮：首行为空或包含控制字符", .{number});
         var line: [640]u8 = undefined;
         try terminal.writeStreamingAll(chat.io, try std.fmt.bufPrint(&line, "{s} · {s}\n", .{ part, check }));
     }

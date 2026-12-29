@@ -20,7 +20,7 @@ class Fixture(BaseHTTPRequestHandler):
         calls.append(json.loads(raw))
         sizes.append(len(raw))
         i = len(calls) - 1
-        if interrupt and i == 1:
+        if i == interrupt_after:
             continuation.set()
             self.connection.settimeout(6)
             self.connection.recv(1)
@@ -49,12 +49,13 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     calls, sizes = [], []
 
     usage = None
-    interrupt = False
+    interrupt_after = None
     continuation = threading.Event()
 
     def run(enabled, answers, error=None, budget=None, extra=()):
         calls.clear()
         sizes.clear()
+        continuation.clear()
         master, slave = pty.openpty()
         args = [cli, 'chat', '--project', '.', '--ask-tools', enabled, '--jsonl', '--timeout', '2', '验证']
         if budget is not None:
@@ -74,7 +75,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                     if callable(answer):
                         answer = answer()
                     os.write(master, (match[1] if answer else b'no') + b'\n')
-            if interrupt:
+            if interrupt_after is not None:
                 assert continuation.wait(4)
                 proc.kill()
                 proc.communicate(timeout=4)
@@ -204,24 +205,65 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         consumer.write_text('import api\nassert api.old_name() == 42\n')
         command = 'echo once >> checkpoint-marker'
         actions = [('run_command', dict(command=command))]
-        interrupt = True
+        interrupt_after = 1
         run('command', [True], extra=('--require-check', command, '--session', 'interrupted.json'))
-        interrupt = False
+        interrupt_after = None
         snapshot = json.loads((root / 'interrupted.json').read_text())
         assert snapshot['outcomes'][0]['kind'] == 'stopped' and snapshot['outcomes'][0]['verification'] == 'passed'
         assert snapshot['messages'] == calls[1]['messages']
-        master, slave = pty.openpty()
-        try:
-            with subprocess.Popen([cli, '--project', '.', '--session', 'interrupted.json'], cwd=root, env=env,
-                                  stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as resumed:
+
+        def status_report(session):
+            master, slave = pty.openpty()
+            try:
                 os.write(master, b'/status\n/exit\n')
-                stdout, stderr = resumed.communicate(timeout=5)
-                assert resumed.returncode == 0 and not stdout
-                assert '已停止或中断' in stderr.decode() and '指定检查：已通过' in stderr.decode()
-        finally:
-            os.close(master)
-            os.close(slave)
+                status = subprocess.run([cli, '--project', '.', '--session', session], cwd=root,
+                                        env=env, stdin=slave, capture_output=True, timeout=5, check=True)
+                assert not status.stdout
+                return status.stderr.decode()
+            finally:
+                os.close(master)
+                os.close(slave)
+
+        report = status_report('interrupted.json')
+        assert '已停止或中断' in report and '指定检查：已通过' in report
         assert len(calls) == 2 and (root / 'checkpoint-marker').read_text() == 'once\n'
+        # Crash after the first rename is checkpointed but before the second edit.
+        api.write_text('def old_name(): return 42\n')
+        repair = verify + ('--session', 'repair.json')
+        actions = reads + edits + [test]
+        interrupt_after = 3
+        run('read,edit,command', [True] * 3, budget=5, extra=repair)
+        interrupt_after = None
+        assert len(calls) == 4
+        assert 'new_name' in api.read_text() and 'old_name' in consumer.read_text()
+        partial = (root / 'repair.json').read_bytes()
+        recorded = json.loads(partial)['messages']
+        assert recorded == calls[-1]['messages']
+        report = status_report('repair.json')
+        assert len(calls) == 4 and (root / 'repair.json').read_bytes() == partial
+        assert '已修改：api.py' in report and 'consumer.py' not in report, report
+        assert 'old_name' not in report and 'new_name' not in report and '重新验证' in report
+        for outcome in ('denied', 'failed', 'malformed', 'oversize'):
+            variant = json.loads(partial)
+            messages = variant['messages']
+            if outcome in ('denied', 'failed'):
+                messages[-1]['content'] = json.dumps(dict(status=outcome, text='hidden-receipt'))
+            else:
+                args = 'hidden-argument' * (10000 if outcome == 'oversize' else 1)
+                messages[-2]['tool_calls'][0]['function']['arguments'] = args
+            (root / 'variant.json').write_text(json.dumps(variant))
+            summary = status_report('variant.json')
+            assert '已修改' not in summary and 'hidden-' not in summary
+        assert len(calls) == 4
+        actions = [edits[1]]  # Prior reads are not grants or edit baselines for a new turn.
+        stale = run('read,edit,command', [True], 'CheckRequired', extra=repair)
+        assert stale[-1]['tool_failures'] == 1 and 'old_name' in consumer.read_text()
+        actions = [reads[1], edits[1], test]
+        resumed_trace = run('read,edit,command', [True] * 3, extra=repair)
+        assert resumed_trace[-1]['verification'] == 'passed' and len(calls) == 4
+        assert calls[0]['messages'][:len(recorded)] == recorded
+        subprocess.run(['python3', '-B', 'consumer.py'], cwd=root, env=env, check=True)
+        consumer.write_text('import api\nassert api.old_name() == 42\n')
         actions = [test]
         failed = run('command', [True], 'CheckFailed', extra=verify)
         assert failed[-1]['verification'] == 'failed' and failed[-1]['tool_failures'] == 1
