@@ -27,7 +27,7 @@ pub const Variables = struct {
 
 pub fn load(io: std.Io, a: Allocator, home: ?[]const u8, name: []const u8, vars: Variables) ![]const u8 {
     if (!validName(name)) return error.InvalidTemplate;
-    const path = try a.print(".config/tanit/templates/{s}.md", .{name});
+    const path = try a.print("{s}/{s}.md", .{ @import("paths.zig").templates_dir, name });
     const body = workspace.read(io, a, home orelse return error.UnknownTemplate, path) catch |err| switch (err) {
         error.FileNotFound => return error.UnknownTemplate,
         else => return err,

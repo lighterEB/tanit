@@ -15,7 +15,7 @@ tools: bool = false,
 
 pub fn load(io: std.Io, a: std.mem.Allocator, home: ?[]const u8, name: []const u8, profile: @import("../config.zig").Profile) !Policy {
     if (!@import("templates.zig").validName(name)) return error.InvalidModelPolicy;
-    const path = try a.print(".config/tanit/models/{s}.json", .{name});
+    const path = try a.print("{s}/{s}.json", .{ @import("paths.zig").models_dir, name });
     const bytes = workspace.read(io, a, home orelse return error.InvalidModelPolicy, path) catch |err| switch (err) {
         error.FileNotFound => return error.InvalidModelPolicy,
         else => return err,

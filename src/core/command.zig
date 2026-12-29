@@ -224,6 +224,29 @@ test "shell reports stderr and exit status, bounds output and stops a silent pro
     try std.testing.expectError(error.Timeout, run(io, a, .{}, root, "exec >/dev/null 2>&1; sleep 4", short));
 }
 
+test "windows cmd.exe reports stderr, exit status and stops timed-out job groups" {
+    if (!windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const win_env: Environment = .{
+        .path = "C:\\Windows\\System32;C:\\Windows",
+        .system_root = "C:\\Windows",
+    };
+    const timeout: Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(3) } };
+    const output = try run(io, a, win_env, root, "echo out& echo err>&2& exit /b 7", timeout);
+    try std.testing.expect(std.mem.find(u8, output.stdout, "out") != null);
+    try std.testing.expect(std.mem.find(u8, output.stderr, "err") != null);
+    try std.testing.expectEqual(7, output.term.exited);
+    const short: Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(300) } };
+    try std.testing.expectError(error.Timeout, run(io, a, win_env, root, "ping -n 15 127.0.0.1 >nul", short));
+}
+
 test {
     _ = Manager;
 }

@@ -2,7 +2,7 @@ const std = @import("std");
 const registry = @import("tools/registry.zig");
 const workspace = @import("workspace.zig");
 const Limits = @import("task.zig").Limits;
-const directory = ".config/tanit/agents";
+const directory = @import("paths.zig").agents_dir;
 
 pub const Profile = struct {
     instructions: []const u8,

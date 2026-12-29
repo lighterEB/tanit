@@ -46,7 +46,7 @@ pub const Roots = struct {
         const empty: instructions.Catalog = .{ .sources = &.{} };
         const project = if (self.project.len == 0) empty else try instructions.discover(io, arena, self.project, &stop);
         const home = self.home orelse "";
-        const user = if (home.len == 0) empty else try instructions.discoverAt(io, arena, home, &stop, ".config/tanit/skills", false);
+        const user = if (home.len == 0) empty else try instructions.discoverAt(io, arena, home, &stop, @import("paths.zig").skills_dir, false);
         const sources = try arena.alloc(Source, project.sources.len + user.sources.len);
         var names: std.StringHashMapUnmanaged(usize) = .empty;
         for (project.sources, 0..) |s, i| {

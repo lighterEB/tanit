@@ -119,6 +119,41 @@ pub fn access(m: *Manager, task: ?usize, id: usize, action: Action, a: Allocator
     });
 }
 
+pub const Summary = struct {
+    id: usize,
+    running: bool,
+    state: []const u8,
+    script: []const u8,
+};
+
+/// Non-blocking snapshot for UI hosts. Returned strings are duped into `a`.
+pub fn snapshot(m: *Manager, a: Allocator) ![]Summary {
+    try m.mutex.lock(m.io);
+    defer m.mutex.unlock(m.io);
+    const items = try a.alloc(Summary, m.count);
+    for (m.jobs[0..m.count], 0..) |job, i| {
+        const finished = job.done.isSet();
+        var buf: [128]u8 = undefined;
+        const state = if (finished) try job.status(&buf) else "运行中";
+        items[i] = .{
+            .id = i + 1,
+            .running = !finished,
+            .state = try a.dupe(u8, state),
+            .script = try a.dupe(u8, job.script),
+        };
+        if (finished) job.worker.await(m.io);
+    }
+    return items;
+}
+
+/// Request asynchronous cancellation without blocking the caller.
+pub fn requestStop(m: *Manager, id: usize) !void {
+    try m.mutex.lock(m.io);
+    defer m.mutex.unlock(m.io);
+    if (id == 0 or id > m.count) return error.JobNotFound;
+    m.jobs[id - 1].request(.stop);
+}
+
 /// Local UI only. Completion notices never include commands or pipe content.
 pub fn list(m: *Manager, notices_only: bool, a: Allocator) ![]const u8 {
     try m.mutex.lock(m.io);
@@ -277,5 +312,43 @@ test "canceling a waiter leaves the job running until its deadline even with clo
     const result = try jobs.access(null, id, .wait, a);
     defer a.free(result);
     try std.testing.expect(std.mem.find(u8, result, "超时") != null);
+    try std.testing.expect(!jobs.active());
+}
+
+test "windows background command scopes output, snapshots status and stops job group" {
+    if (os != .windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const win_env: command.Environment = .{
+        .path = "C:\\Windows\\System32;C:\\Windows",
+        .system_root = "C:\\Windows",
+    };
+    var jobs = init(a, io, root, win_env);
+    defer jobs.deinit();
+    const id = try jobs.start(4, "echo private& echo warning>&2& exit /b 7", 5);
+    try std.testing.expectError(error.JobNotFound, jobs.access(5, id, .stop, a));
+    const result = try jobs.access(4, id, .wait, a);
+    defer a.free(result);
+    try std.testing.expect(std.mem.find(u8, result, "退出码 7") != null);
+    try std.testing.expect(std.mem.find(u8, result, "private") == null);
+    const output = try jobs.access(4, id, .output, a);
+    defer a.free(output);
+    try std.testing.expect(std.mem.find(u8, output, "private") != null);
+    try std.testing.expect(std.mem.find(u8, output, "warning") != null);
+    const stop_id = try jobs.start(4, "ping -n 20 127.0.0.1 >nul", 10);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const items = try jobs.snapshot(arena.allocator());
+    try std.testing.expectEqual(@as(usize, 2), items.len);
+    try std.testing.expect(!items[0].running);
+    try std.testing.expect(items[1].running);
+    try jobs.requestStop(stop_id);
+    const stopped = try jobs.access(null, stop_id, .wait, a);
+    defer a.free(stopped);
+    try std.testing.expect(std.mem.find(u8, stopped, "已停止") != null);
     try std.testing.expect(!jobs.active());
 }
