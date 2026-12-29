@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 
-cli = Path('zig-out/bin/tanit').resolve()
+cli = Path('zig-out/bin/tanit.exe' if os.name == 'nt' else 'zig-out/bin/tanit').resolve()
 with tempfile.TemporaryDirectory() as home:
     root = Path(home)
     roles = root / '.config/tanit/agents'

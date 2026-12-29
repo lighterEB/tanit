@@ -41,26 +41,43 @@ def check_windows(folder):
     print('PASS: Windows x64 GUI subsystem, icon group, manifest and notices (static only)')
 
 
-bundle = Path('zig-out/Tanit.app')
-contents = bundle / 'Contents'
-subprocess.run(['codesign', '--verify', '--strict', str(bundle)], check=True)
-info = plistlib.loads((contents / 'Info.plist').read_bytes())
-assert info['CFBundleExecutable'] == 'Tanit'
-exe = contents / 'MacOS' / info['CFBundleExecutable']
-assert os.access(exe, os.X_OK)
-assert (contents / 'Resources' / info['CFBundleIconFile']).read_bytes() == Path('assets/icons/light/Tanit.icns').read_bytes()
-licenses(contents / 'Resources')
-assert not any(p.name in ('settings.json', 'sessions.json', '.env') for p in bundle.rglob('*'))
-with tempfile.TemporaryDirectory() as home:
-    env = dict(os.environ, HOME=home)
-    for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
-        env.pop(key, None)
-    session = Path(home) / 'Library/Application Support/Tanit/sessions.json'
-    for binary, script in [('zig-out/bin/tanit-desktop', 'click:输入消息;type:打包验证'),
-                           (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
-        subprocess.run([binary, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
-                       env=env, check=True, timeout=12)
-        assert json.loads(session.read_text())['threads'][0]['draft'] == '打包验证'
-print('PASS: local macOS bundle integrity, icon, licenses, launch and retained draft')
-if len(sys.argv) == 2:
-    check_windows(Path(sys.argv[1]))
+if os.name == 'nt':
+    folder = Path(sys.argv[1] if len(sys.argv) == 2 else 'zig-out/Tanit')
+    check_windows(folder)
+    assert not any(p.name in ('settings.json', 'sessions.json', '.env') for p in folder.rglob('*'))
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, APPDATA=home)
+        for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
+            env.pop(key, None)
+        session = Path(home) / 'Tanit/sessions.json'
+        exe = folder / 'Tanit.exe'
+        for binary, script in [(Path('zig-out/bin/tanit-desktop.exe'), 'click:输入消息;type:打包验证'),
+                               (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
+            subprocess.run([str(binary), f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
+                           env=env, check=True, timeout=12)
+            assert json.loads(session.read_text(encoding='utf-8'))['threads'][0]['draft'] == '打包验证'
+    print('PASS: local Windows package integrity, launch and retained draft')
+else:
+    bundle = Path('zig-out/Tanit.app')
+    contents = bundle / 'Contents'
+    subprocess.run(['codesign', '--verify', '--strict', str(bundle)], check=True)
+    info = plistlib.loads((contents / 'Info.plist').read_bytes())
+    assert info['CFBundleExecutable'] == 'Tanit'
+    exe = contents / 'MacOS' / info['CFBundleExecutable']
+    assert os.access(exe, os.X_OK)
+    assert (contents / 'Resources' / info['CFBundleIconFile']).read_bytes() == Path('assets/icons/light/Tanit.icns').read_bytes()
+    licenses(contents / 'Resources')
+    assert not any(p.name in ('settings.json', 'sessions.json', '.env') for p in bundle.rglob('*'))
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home)
+        for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
+            env.pop(key, None)
+        session = Path(home) / 'Library/Application Support/Tanit/sessions.json'
+        for binary, script in [('zig-out/bin/tanit-desktop', 'click:输入消息;type:打包验证'),
+                               (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
+            subprocess.run([binary, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
+                           env=env, check=True, timeout=12)
+            assert json.loads(session.read_text())['threads'][0]['draft'] == '打包验证'
+    print('PASS: local macOS bundle integrity, icon, licenses, launch and retained draft')
+    if len(sys.argv) == 2:
+        check_windows(Path(sys.argv[1]))

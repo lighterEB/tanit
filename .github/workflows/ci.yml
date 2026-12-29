@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Verify Zig version
+        run: test "$(zig version)" = "$(cat .zigversion)"
+      - name: Check formatting and whitespace
+        run: |
+          zig fmt --check build.zig build.zig.zon src
+          git diff --check
+      - name: Build native desktop and CLI
+        run: zig build
+      - name: Run Zig unit tests
+        run: zig build test --summary all
+      - name: Package and verify macOS app
+        run: |
+          zig build package
+          codesign --verify --strict zig-out/Tanit.app
+      - name: Cross-build Intel macOS and Windows x64 packages
+        run: |
+          zig build package -Dtarget=x86_64-macos --prefix zig-out/intel
+          codesign --verify --strict zig-out/intel/Tanit.app
+          zig build package -Dtarget=x86_64-windows --prefix zig-out/windows
+      - name: Verify macOS bundle and Windows PE package
+        run: python3 tests/package.py zig-out/windows/Tanit
+      - name: Capture offscreen light and dark snapshots
+        run: |
+          mkdir -p ci-artifacts
+          python3 -c "
+          import os, subprocess, tempfile
+          exe = 'zig-out/Tanit.app/Contents/MacOS/Tanit'
+          for name, extra in [('light', []), ('dark', ['--nanoui-dark'])]:
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, HOME=home)
+                  for k in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
+                      env.pop(k, None)
+                  subprocess.run([exe, f'--nanoui-snapshot=ci-artifacts/mac-arm64-{name}.png', *extra], env=env, check=True, timeout=15)
+          "
+      - name: Run headless CLI and transport suites
+        run: |
+          python3 tests/cli.py
+          python3 tests/cli_turns.py
+          python3 tests/cli_tools.py
+          python3 tests/cli_brief.py
+          python3 tests/cli_runtime.py
+          python3 tests/cli_workflows.py
+          python3 tests/cli_agents.py
+          python3 tests/cli_policy.py
+          python3 tests/mcp_http.py
+          python3 tests/benchmark.py --suite standard
+      - name: Upload macOS snapshots and app bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-ci-artifacts
+          retention-days: 7
+          path: |
+            ci-artifacts/
+            zig-out/Tanit.app
+            zig-out/intel/Tanit.app
+
+  windows:
+    runs-on: windows-2025
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Verify Zig version
+        shell: bash
+        run: test "$(zig version)" = "$(tr -d '\r\n' < .zigversion)"
+      - name: Check formatting
+        run: zig fmt --check build.zig build.zig.zon src
+      - name: Build headless CLI
+        run: zig build -Dheadless=true
+      - name: Run core, runtime and CLI tests
+        run: zig build test-core -Dheadless=true --summary all
+      - name: Build desktop, run tests and package
+        run: |
+          zig build
+          zig build test --summary all
+          zig build package
+      - name: Verify Windows package and retained draft
+        run: python tests/package.py zig-out/Tanit
+      - name: Capture offscreen light and dark snapshots
+        run: |
+          python -c "
+          import os, pathlib, subprocess, tempfile
+          pathlib.Path('ci-artifacts').mkdir(exist_ok=True)
+          exe = str(pathlib.Path('zig-out/Tanit/Tanit.exe'))
+          for name, extra in [('light', []), ('dark', ['--nanoui-dark'])]:
+              with tempfile.TemporaryDirectory() as home:
+                  env = dict(os.environ, APPDATA=home)
+                  for k in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
+                      env.pop(k, None)
+                  subprocess.run([exe, f'--nanoui-snapshot=ci-artifacts/win-x64-{name}.png', *extra], env=env, check=True, timeout=15)
+          "
+      - name: Run cross-platform CLI suites
+        run: |
+          python tests/cli.py
+          python tests/cli_turns.py
+          python tests/cli_agents.py
+          python tests/benchmark.py --suite standard
+      - name: Upload Windows snapshots and package
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-ci-artifacts
+          retention-days: 7
+          path: |
+            ci-artifacts/
+            zig-out/Tanit

@@ -37,7 +37,7 @@ class Endpoint(BaseHTTPRequestHandler):
             '错误退出': 'printf 标准信息; printf 失败信息 >&2; exit 7',
             '拒绝执行': 'touch should-not-exist',
             '检查环境': 'test -z "$TANIT_API_KEY$UNRELATED_FIXTURE" && printf 环境隔离',
-            '停止命令': 'sleep 30 & echo $! > child.pid; wait',
+            '停止命令': 'sleep 30 & echo $! > child.pid.tmp && mv child.pid.tmp child.pid; wait',
         }
         verify_edit = mode == '修改' and len(requests) == 3
         if verify_edit or (mode in scripts and len(requests) == 1):
@@ -96,8 +96,9 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         steps = f'click:输入消息;type:{prompt};key:enter;live:0.5'
         if action:
             actions = action if isinstance(action, list) else [action] * (4 if prompt == '上限' else 1)
-            for button in actions:
-                steps += f';click:{button};live:0.6'
+            for idx, button in enumerate(actions):
+                wait = '1.2' if prompt == '停止命令' and idx == 0 else '0.6'
+                steps += f';click:{button};live:{wait}'
         subprocess.run(['zig-out/bin/tanit-desktop', f'--nanoui-snapshot={home}/agent.png',
                         '--nanoui-script=' + steps], env=env, check=True, timeout=12)
         assert requests and requests[0]['tools'][0]['function']['name'] == 'read_file', requests
