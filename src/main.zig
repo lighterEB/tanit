@@ -35,7 +35,7 @@ fn run(init: nanoui.Init) !void {
         invalid = true;
         break :blk config.Catalog{ .active = try config.Profile.init(app.gpa, "", "", "") };
     };
-    var state: Workbench = .{ .allocator = app.gpa, .command_env = .fromMap(&vars), .files = .{ .system_root = vars.get("SystemRoot") }, .settings = .{
+    var state: Workbench = .{ .allocator = app.gpa, .environ = &vars, .command_env = .fromMap(&vars), .files = .{ .system_root = vars.get("SystemRoot") }, .settings = .{
         .catalog = catalog,
         .path = path,
         .from_env = vars.get("TANIT_ENDPOINT") != null or vars.get("TANIT_MODEL") != null,
@@ -465,4 +465,142 @@ test "sidebar searches the full first line even when the title is clipped" {
     state.search.set("case-42");
     window.settle(0.3);
     try std.testing.expect(!window.hasText("没有匹配的对话"));
+}
+
+test "workflow panel switches runtime tabs without losing the draft and yields to files" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "m", "");
+    var state: Workbench = .{
+        .allocator = a,
+        .command_env = .{ .home = root },
+        .settings = .{ .catalog = .{ .active = profile }, .path = "" },
+    };
+    defer state.deinit();
+    try state.start(.{ .allocator = a, .io = io, .config = profile.provider(), .project = try a.dupe(u8, root) });
+    state.threads.items[0].draft.set("保留草稿");
+    var window: nanoui.ui.Tester = undefined;
+    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
+    defer window.deinit();
+    window.settle(0.1);
+    try window.clickText("工作流");
+    window.settle(0.2);
+    try std.testing.expect(state.runtime_panel.owner == state.threads.items[0].id);
+    try window.clickText("溢出时压缩工具结果");
+    window.settle(0.1);
+    try std.testing.expect(state.threads.items[0].runtime.compact_results);
+    for ([_][]const u8{ "技能", "MCP", "后台任务", "工作区变更" }) |tab| {
+        try window.clickText(tab);
+        window.settle(0.2);
+    }
+    try std.testing.expectEqualStrings("保留草稿", state.threads.items[0].draft.text());
+    try window.clickText("文件");
+    window.settle(0.2);
+    try std.testing.expect(state.runtime_panel.owner == null);
+    try std.testing.expect(state.files.owner == state.threads.items[0].id);
+}
+
+test "recovery bar appears only for resumable outcomes on the matching endpoint" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "m", "");
+    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    defer state.deinit();
+    try state.start(.{ .allocator = a, .io = io, .config = profile.provider() });
+    const t = state.threads.items[0];
+    t.chat.origin = t.chat.destination();
+    try t.chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "任务") });
+    try t.chat.history.append(a, .{ .role = .assistant, .content = try a.dupe(u8, "半截回复") });
+    try t.chat.outcomes.append(a, .{ .end = 2, .kind = .stopped });
+    var window: nanoui.ui.Tester = undefined;
+    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
+    defer window.deinit();
+    window.settle(0.1);
+    try std.testing.expect(window.hasText("继续任务"));
+    try std.testing.expect(window.hasText("紧凑续做"));
+    t.chat.outcomes.items[0].kind = .complete;
+    window.settle(0.1);
+    try std.testing.expect(!window.hasText("继续任务"));
+    t.chat.outcomes.items[0].kind = .stopped;
+    t.chat.origin = @splat(0);
+    window.settle(0.1);
+    try std.testing.expect(!window.hasText("继续任务"));
+}
+
+test "approval card renders scoped read, MCP and background process actions" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const runtime = @import("runtime.zig");
+    const tools = @import("core/tools.zig");
+    const profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "m", "");
+    var chat: runtime.Chat = .{
+        .allocator = a,
+        .io = io,
+        .config = profile.provider(),
+        .project = try a.dupe(u8, "/tmp/demo"),
+    };
+    defer {
+        chat.deinit();
+        profile.deinit(a);
+    }
+    var ctrl = runtime.Controller.init(a, io, chat.project, null, .{});
+    defer ctrl.deinit(&chat);
+    const Turn = runtime.Turn;
+    const dummy_model = try a.dupe(u8, "m");
+    var dummy_runner: Turn.Runner = .{
+        .turn = .{
+            .chat = &chat,
+            .policy = .{},
+            .project = chat.project,
+            .model = dummy_model,
+            .session = null,
+            .permissions = &ctrl.permissions,
+            .skills = &ctrl.skills,
+            .guidance = "",
+            .service = null,
+            .template = "",
+            .capacity = null,
+            .tracking = &ctrl.tracking,
+        },
+        .model_copy = dummy_model,
+        .previous_turns = 0,
+        .turn_ms = null,
+        .task_ms = null,
+        .timeout_ms = null,
+        .cursor = .{ .io = io, .start = .now(io, .awake), .next = 0, .request_start = 0 },
+        .last_history_len = 0,
+    };
+    defer {
+        dummy_runner.deinit();
+        ctrl.runner = null;
+    }
+    const cases = [_]struct { req: tools.Request, want: []const u8, task_grant: bool }{
+        .{ .req = .{ .kind = .read, .path = "a.txt" }, .want = "允许一次", .task_grant = true },
+        .{ .req = .{ .kind = .command, .external = .{ .name = "lookup", .arguments = "{}" } }, .want = "确认调用", .task_grant = false },
+        .{ .req = .{ .kind = .command, .script = "sleep 1", .process = .start }, .want = "确认后台操作", .task_grant = false },
+    };
+    for (cases, 1..) |case, round| {
+        dummy_runner.approval = .{ .request = case.req, .round = round, .id = "id" };
+        ctrl.runner = dummy_runner;
+        const View = struct {
+            chat: *runtime.Chat,
+            ctrl: *runtime.Controller,
+            fn draw(self: *@This(), c: *nanoui.ui.Context) void {
+                const p = @import("ui/theme.zig").apply(c, false);
+                @import("ui/project.zig").approval(c, p, self.chat, self.ctrl);
+            }
+        };
+        var state: View = .{ .chat = &chat, .ctrl = &ctrl };
+        var window: nanoui.ui.Tester = undefined;
+        try window.init(a, .init(&state, View.draw), .{ .width = 760, .height = 400 });
+        defer window.deinit();
+        window.settle(0.1);
+        try std.testing.expect(window.hasText(case.want));
+        try std.testing.expectEqual(case.task_grant, window.hasText("本任务允许"));
+        ctrl.runner = null;
+    }
 }

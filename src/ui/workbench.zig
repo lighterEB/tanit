@@ -1,6 +1,7 @@
 const std = @import("std");
 const ui = @import("nanoui").ui;
 const Chat = @import("../core/chat.zig");
+const runtime = @import("../runtime.zig");
 const Palette = @import("theme.zig").Palette;
 const controls = @import("controls.zig");
 const Workbench = @This();
@@ -17,16 +18,19 @@ appearance: ?bool = null,
 reading_size: u8 = 15,
 send_modified: bool = false,
 settings: @import("settings.zig"),
-store: ?@import("../core/sessions.zig") = null,
+store: ?@import("../runtime/store.zig") = null,
 storage_warning: []const u8 = "",
 next_id: usize = 0,
 confirm_delete: ?usize = null,
 delete_pending: bool = false,
 files: @import("files.zig") = .{},
+runtime_panel: @import("runtime_panel.zig") = .{},
+environ: ?*const std.process.Environ.Map = null,
 command_env: @import("../core/command.zig").Environment = .{},
 
 const Thread = struct {
     chat: Chat,
+    runtime: runtime.Controller,
     draft: ui.TextBuffer = .{},
     id: usize,
     visited: i64 = 0,
@@ -53,7 +57,11 @@ const Thread = struct {
 pub fn start(s: *Workbench, chat: Chat) !void {
     const t = try s.allocator.create(Thread);
     errdefer s.allocator.destroy(t);
-    t.* = .{ .chat = chat, .id = s.next_id };
+    t.* = .{
+        .chat = chat,
+        .runtime = runtime.Controller.init(s.allocator, chat.io, chat.project, s.command_env.home, s.command_env),
+        .id = s.next_id,
+    };
     t.chat.command_env = s.command_env;
     s.next_id += 1;
     s.confirm_delete = null;
@@ -63,7 +71,7 @@ pub fn start(s: *Workbench, chat: Chat) !void {
 }
 
 pub fn restore(s: *Workbench, io: std.Io) !void {
-    const Store = @import("../core/sessions.zig");
+    const Store = @import("../runtime/store.zig");
     s.store = try Store.open(s.allocator, io, s.settings.path);
     errdefer {
         s.store.?.close();
@@ -73,8 +81,8 @@ pub fn restore(s: *Workbench, io: std.Io) !void {
 }
 
 pub fn shutdown(s: *Workbench) !void {
-    for (s.threads.items) |t| t.chat.cancel();
-    for (s.threads.items) |t| try t.chat.finish();
+    for (s.threads.items) |t| t.runtime.cancel(&t.chat);
+    for (s.threads.items) |t| try t.runtime.shutdown(&t.chat);
     if (s.delete_pending) try s.removeActive();
     if (s.store) |*store| try store.flush(s);
 }
@@ -83,13 +91,14 @@ fn removeActive(s: *Workbench) !void {
     s.delete_pending = false;
     const index = s.active;
     const t = s.threads.items[index];
-    if (t.id != s.confirm_delete or t.chat.job != null) return;
+    if (t.id != s.confirm_delete or t.runtime.isRunning(&t.chat)) return;
     if (s.threads.items.len == 1) try s.start(.{ .allocator = s.allocator, .io = t.chat.io, .config = t.chat.config });
     _ = s.threads.orderedRemove(index);
     s.active = @min(index, s.threads.items.len - 1);
     s.restoreModel();
     s.confirm_delete = null;
     s.search.clear();
+    t.runtime.deinit(&t.chat);
     t.chat.deinit();
     t.draft.deinit();
     s.allocator.destroy(t);
@@ -106,9 +115,11 @@ fn checkpoint(s: *Workbench, c: *ui.Context) void {
 }
 
 pub fn deinit(s: *Workbench) void {
+    s.runtime_panel.deinit();
     s.files.deinit();
     if (s.store) |*store| store.close();
     for (s.threads.items) |t| {
+        t.runtime.deinit(&t.chat);
         t.chat.deinit();
         t.draft.deinit();
         s.allocator.destroy(t);
@@ -237,7 +248,7 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
             s.compact_menu = false;
             c.changed = true;
         }
-        dot(c, if (t.chat.job != null) c.theme.success else if (selected) c.theme.accent else p.hint.alpha(0.45));
+        dot(c, if (t.runtime.isRunning(&t.chat)) c.theme.success else if (selected) c.theme.accent else p.hint.alpha(0.45));
         const name_wrap = ui.div(c).row().grow().itemsCenter().clip();
         ui.text(c, title, .{
             .size = 13,
@@ -335,14 +346,28 @@ fn message(s: *Workbench, c: *ui.Context, user: bool, content: []const u8, max_w
     }
 }
 
-fn status(chat: *Chat, c: *ui.Context) []const u8 {
+fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const u8 {
     if (chat.stopping()) return "正在停止…";
-    if (chat.approval != null) return "等待工具审批";
+    if (controller.pendingApproval() != null) return "等待工具审批";
     if (chat.running_command) return "正在执行项目命令…";
-    if (chat.project.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and chat.job == null) return "当前模型未启用工具调用，请在供应商与模型中配置。";
-    if (chat.job != null) return "正在生成…";
+    if (chat.project.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and !controller.isRunning(chat)) return "当前模型未启用工具调用，请在供应商与模型中配置。";
+    if (controller.isRunning(chat)) return "正在生成…";
     const err = chat.failure orelse return "";
     if (@import("network_form.zig").failure(err)) |text| return text;
+    if (runtime.Workflow.describeError(err)) |text| {
+        return switch (err) {
+            error.ToolDenied => "已拒绝工具请求，本轮已结束。",
+            error.ToolLimit => "已达到单轮工具调用上限。",
+            error.InvalidPath => "工具路径无效，未访问文件。",
+            error.ParallelCalls => "当前仅支持顺序调用工具。",
+            error.InvalidToolCall, error.IncompleteToolCall, error.UnknownTool, error.DuplicateCall => "模型返回了无效、不完整或重复的工具调用。",
+            error.Truncated => "已达到模型输出长度限制。",
+            error.ContextTooLarge => "本轮消息超过发送上限，请缩短输入、减少工具输出或调整模型配置。",
+            error.StreamTooLong => "无法解析模型返回的数据。",
+            error.TlsInitializationFailed => "无法建立安全连接，请检查服务器证书和系统时间。",
+            else => text,
+        };
+    }
     return switch (err) {
         error.MissingEndpoint => "请在设置中的“供应商与模型”配置服务。",
         error.InvalidConfig => "请检查端点地址和密钥格式。",
@@ -351,20 +376,11 @@ fn status(chat: *Chat, c: *ui.Context) []const u8 {
         error.MissingModel => "请输入模型名称。",
         error.MissingKey => "请在供应商与模型中重新填写此服务的 API 密钥并保存。",
         error.EndpointChanged => "连接已更改。请切回原端点和协议，或新建对话。",
-        error.EmptyMessage => "请输入消息。",
-        error.ContextTooLarge => "本轮消息超过发送上限，请缩短输入、减少工具输出或调整模型配置。",
         error.ProjectSelection => "无法打开项目选择器。",
-        error.ToolsDisabled => "工具未启用。请在新对话中选择项目并使用支持工具的模型。",
-        error.ToolDenied => "已拒绝工具请求，本轮已结束。",
-        error.ToolLimit => "已达到单轮工具调用上限。",
-        error.InvalidPath => "工具路径无效，未访问文件。",
-        error.ParallelCalls => "当前仅支持顺序调用工具。",
-        error.InvalidToolCall, error.IncompleteToolCall, error.UnknownTool, error.DuplicateCall => "模型返回了无效、不完整或重复的工具调用。",
         error.Canceled => "已停止",
-        error.Truncated => "已达到模型输出长度限制。",
         error.HttpStatus => c.print("请求失败（HTTP {d}），请检查端点、密钥和模型。", .{chat.http_status}),
-        error.InvalidStream, error.StreamTooLong => "无法解析模型返回的数据。",
-        error.TlsInitializationFailed, error.CertificateBundleLoadFailure => "无法建立安全连接，请检查服务器证书和系统时间。",
+        error.InvalidStream => "无法解析模型返回的数据。",
+        error.CertificateBundleLoadFailure => "无法建立安全连接，请检查服务器证书和系统时间。",
         error.ProviderError, error.UnsupportedFinish => "模型未能完成回答。",
         error.EmptyResponse => "模型没有返回文本。",
         error.EndOfStream, error.ReadFailed => "连接中断，已保留收到的内容。",
@@ -380,7 +396,7 @@ fn launch(s: *Workbench, c: *ui.Context, t: *Thread, width: f32) void {
     if (!small) controls.logo(c, 52);
     ui.text(c, "今天想做什么？", .{ .size = if (small) 20 else 25, .weight = .semibold });
     ui.key(c, c.print("composer-{d}", .{t.id}));
-    s.composer.draw(c, s.palette, &t.chat, &t.draft, @min(width, 680));
+    s.composer.draw(c, s.palette, &t.chat, &t.runtime, &t.draft, @min(width, 680));
     if (width < 490) {
         promptsRow(t, c, s.palette, 0, 2);
         promptsRow(t, c, s.palette, 2, 4);
@@ -405,12 +421,12 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         if (hit.id == c.hot and hit.text_input) c.cursor = .text;
     };
     for (s.threads.items) |t| {
-        if (t.chat.job == null) continue;
-        t.chat.poll() catch |err| {
-            t.chat.cancel();
+        const active = t.runtime.poll(&t.chat) catch |err| blk: {
+            t.runtime.cancel(&t.chat);
             t.chat.failure = err;
+            break :blk false;
         };
-        c.frameIn(0.033);
+        if (active) c.frameIn(0.033);
     }
     s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
     s.palette.reading_size = @floatFromInt(s.reading_size);
@@ -446,12 +462,24 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     if (rail > 0) s.sidebar(c, rail);
     const current = s.threads.items[s.active];
     s.files.update(c, current.id, current.chat.project);
+    s.runtime_panel.update(c, current.id);
     const available = c.size.w - rail - 16;
-    const file_width: f32 = if (s.files.owner == current.id) @min(470, @max(340, available * 0.41)) else 0;
-    if (file_width > 0 and available - file_width < 420) return s.files.view(c, p, &current.chat, &current.draft, available);
-    defer if (file_width > 0 and s.files.owner == current.id and current.chat.project.len != 0) {
-        ui.div(c).w(8).end();
-        s.files.view(c, p, &current.chat, &current.draft, file_width);
+    const panel_open = s.files.owner == current.id or s.runtime_panel.owner == current.id;
+    const file_width: f32 = if (panel_open) @min(470, @max(340, available * 0.41)) else 0;
+    if (file_width > 0 and available - file_width < 420) {
+        if (s.runtime_panel.owner == current.id) {
+            return s.runtime_panel.view(c, p, &current.chat, &current.runtime, s.composer.model.text(), s.environ, available);
+        }
+        return s.files.view(c, p, &current.chat, &current.draft, available);
+    }
+    defer if (file_width > 0) {
+        if (s.runtime_panel.owner == current.id) {
+            ui.div(c).w(8).end();
+            s.runtime_panel.view(c, p, &current.chat, &current.runtime, s.composer.model.text(), s.environ, file_width);
+        } else if (s.files.owner == current.id and current.chat.project.len != 0) {
+            ui.div(c).w(8).end();
+            s.files.view(c, p, &current.chat, &current.draft, file_width);
+        }
     };
     ui.key(c, "stage");
     const panel = ui.div(c).column().sizeFull().grow().rounded(12).bg(c.theme.surface).border(c.theme.border).clip().itemsCenter().pb(14);
@@ -474,8 +502,29 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         title_wrap.end();
         const had_project = selected.chat.project.len != 0;
         @import("project.zig").select(c, p, &selected.chat, s.threads.items, selected.id);
+        selected.runtime.syncProject(&selected.chat);
         if (!had_project and selected.chat.project.len != 0) selected.visited = std.Io.Timestamp.now(selected.chat.io, .real).toMilliseconds();
         ui.div(c).grow().end();
+        {
+            const active = s.runtime_panel.owner == selected.id;
+            const btn = ui.div(c).row().control().itemsCenter().gap(5).h(26).px(9).rounded(7);
+            defer btn.end();
+            c.addA11y(btn.index, .button, "工作流", "", active, true);
+            const it = c.interact(btn.index, .{ .focusable = true });
+            if (active) {
+                _ = btn.bg(p.inset).border(p.outline);
+            } else if (it.hovered or it.focus_visible) {
+                _ = btn.bg(p.hover);
+            }
+            const fg = if (active or it.hovered) c.theme.text else c.theme.muted;
+            ui.icon(c, "slider.horizontal.3", .{ .size = 12, .color = fg });
+            ui.text(c, "工作流", .{ .size = 12, .weight = if (active) .semibold else .medium, .color = fg });
+            if (it.clicked) {
+                s.files.owner = null;
+                s.runtime_panel.toggle(c, selected.id, &selected.chat, &selected.runtime);
+                c.changed = true;
+            }
+        }
         if (selected.chat.project.len != 0) {
             const active = s.files.owner == selected.id;
             const btn = ui.div(c).row().control().itemsCenter().gap(5).h(26).px(9).rounded(7);
@@ -491,11 +540,12 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             ui.icon(c, "folder", .{ .size = 12, .color = fg });
             ui.text(c, "文件", .{ .size = 12, .weight = if (active) .semibold else .medium, .color = fg });
             if (it.clicked) {
+                s.runtime_panel.owner = null;
                 s.files.toggle(c, selected.id, &selected.chat);
                 c.changed = true;
             }
         }
-        if (selected.chat.job == null and (selected.chat.history.items.len > 0 or selected.draft.text().len > 0 or s.threads.items.len > 1)) {
+        if (!selected.runtime.isRunning(&selected.chat) and (selected.chat.history.items.len > 0 or selected.draft.text().len > 0 or s.threads.items.len > 1)) {
             if (s.confirm_delete == selected.id) {
                 if (ui.button(c, "取消", .{ .variant = .ghost, .size = 12 }).clicked) s.confirm_delete = null;
                 if (ui.button(c, "确认删除", .{ .variant = .danger, .size = 12 }).clicked) {
@@ -515,7 +565,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         defer box.end();
         controls.banner(c, p, warning, .danger);
     }
-    const notice = if (t.chat.changedEndpoint()) "连接已更改。请切回原端点和协议，或新建对话。" else status(&t.chat, c);
+    const notice = if (t.chat.changedEndpoint()) "连接已更改。请切回原端点和协议，或新建对话。" else status(&t.chat, &t.runtime, c);
     if (notice.len != 0) {
         const failed = t.chat.changedEndpoint() or (if (t.chat.failure) |err| err != error.Canceled else false);
         const strip = ui.div(c).row().w(width).pt(8).justifyCenter();
@@ -524,7 +574,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         defer pill.end();
         if (failed) {
             ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
-        } else if (t.chat.job != null) {
+        } else if (t.runtime.isRunning(&t.chat)) {
             dot(c, c.theme.success);
         }
         ui.text(c, notice, .{ .size = 12, .color = if (failed) c.theme.danger else c.theme.muted, .wrap = true });
@@ -611,12 +661,46 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             c.changed = true;
         }
     }
-    @import("project.zig").approval(c, p, &t.chat);
+    if (t.runtime.canResume(&t.chat)) {
+        recoveryBar(s, c, p, t);
+    }
+    @import("project.zig").approval(c, p, &t.chat, &t.runtime);
     ui.key(c, "input");
-    s.composer.draw(c, p, &t.chat, &t.draft, width);
+    s.composer.draw(c, p, &t.chat, &t.runtime, &t.draft, width);
     if (t.chat.history.items.len != history.len) {
         t.page_end = null;
         t.jump_to_latest = true;
+    }
+}
+
+fn recoveryBar(s: *Workbench, c: *ui.Context, p: Palette, t: *Thread) void {
+    const bar = ui.div(c).row().wFull().wrapRows(2).itemsCenter().justifyBetween().gap(8).px(11).py(8).rounded(10).bg(p.inset).border(p.divider);
+    defer bar.end();
+    const summary = runtime.Recovery.inspect(c.alloc(), &t.chat, null) catch runtime.Recovery.Summary{};
+    const label = if (summary.writes.len > 0)
+        c.print("任务已暂停 · 已记录 {d} 次文件写入，续做前请核对", .{summary.writes.len})
+    else if (summary.incomplete)
+        "任务已暂停 · 部分写入记录无法确认"
+    else
+        "任务已暂停，可继续或紧凑续做";
+    ui.text(c, label, .{ .size = 12, .color = c.theme.muted, .wrap = true });
+    const actions = ui.div(c).row().itemsCenter().gap(6);
+    defer actions.end();
+    if (t.chat.project.len != 0 and ui.button(c, "核对文件", .{ .variant = .ghost, .size = 12 }).clicked) {
+        s.files.owner = null;
+        s.runtime_panel.requestRecoveryCheck(c, t.id, &t.chat, &t.runtime);
+    }
+    if (ui.button(c, "紧凑续做", .{ .variant = .secondary, .size = 12 }).clicked) {
+        t.runtime.startTurn(&t.chat, s.composer.model.text(), runtime.Handoff.prompt, .handoff) catch |err| {
+            t.chat.failure = err;
+        };
+        c.frameIn(0.033);
+    }
+    if (ui.button(c, "继续任务", .{ .variant = .primary, .size = 12 }).clicked) {
+        t.runtime.startTurn(&t.chat, s.composer.model.text(), runtime.Handoff.prompt, .continuation) catch |err| {
+            t.chat.failure = err;
+        };
+        c.frameIn(0.033);
     }
 }
 

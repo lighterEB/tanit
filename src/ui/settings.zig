@@ -351,7 +351,7 @@ fn submit(s: *Settings, app: anytype, test_only: bool) !void {
 fn persist(s: *Settings, app: anytype, edit: ?usize, replacement: ?Profile, activate: bool, network: Network) !void {
     if (s.load_failed) return error.InvalidSettings;
     if (s.saving != null or s.probe != null) return error.Busy;
-    for (app.threads.items) |t| if (t.chat.job != null) return error.Busy;
+    for (app.threads.items) |t| if (t.runtime.isRunning(&t.chat)) return error.Busy;
     if (s.discovery) |d| d.cancel();
     const a = app.allocator;
     const io = app.threads.items[0].chat.io;
@@ -898,7 +898,14 @@ pub fn view(s: *Settings, c: *ui.Context, app: anytype) void {
                 const sec = ui.div(c).column().wFull().gap(0);
                 defer sec.end();
                 controls.sectionHead(c, p, "阅读体验");
-                _ = controls.toggleRow(c, p, "流式输出自动跟随底部", "向上滚动浏览历史时自动暂停，回到底部或按 ⌘⇧J 恢复跟随。", &s.follow, false);
+                _ = controls.toggleRow(
+                    c,
+                    p,
+                    "流式输出自动跟随底部",
+                    if (mac) "向上滚动浏览历史时自动暂停，回到底部或按 ⌘⇧J 恢复跟随。" else "向上滚动浏览历史时自动暂停，回到底部或按 Ctrl+Shift+J 恢复跟随。",
+                    &s.follow,
+                    false,
+                );
             }
             if (app.store == null) {
                 controls.banner(c, p, app.storage_warning, .warning);
@@ -913,7 +920,7 @@ pub fn view(s: *Settings, c: *ui.Context, app: anytype) void {
                 controls.sectionHead(c, p, "工具审批边界");
                 infoRow(c, "文件读写与搜索", "在项目对话中，每次读取、精确修改、创建文件或项目搜索均需单独确认。仅支持不超过 64 KiB 的 UTF-8 文本，修改前须先读取，新建不会覆盖已有文件。", .{ .text = "逐次确认", .bg = p.inset, .fg = c.theme.muted, .border = c.theme.border });
                 controls.divider(c, p);
-                infoRow(c, "项目命令执行", "命令以当前用户权限直接运行，不是沙箱。执行前请核对命令、工作目录与接收端点。限时 60 秒，标准输出和错误输出各限 64 KiB；停止不会撤销已发生的修改。", .{ .text = "非沙箱", .bg = p.warning_bg, .fg = c.theme.text });
+                infoRow(c, "项目命令执行", "命令以当前用户权限直接运行，不是沙箱。执行前请核对命令、工作目录与接收端点。限时 60 秒，标准输出和错误输出各限 6 KiB；停止不会撤销已发生的修改。", .{ .text = "非沙箱", .bg = p.warning_bg, .fg = c.theme.text });
             }
             {
                 const sec = ui.div(c).column().wFull().gap(0);

@@ -111,11 +111,18 @@ pub fn select(c: *ui.Context, p: Palette, chat: *Chat, threads: anytype, id: usi
     }
 }
 
-pub fn approval(c: *ui.Context, p: Palette, chat: *Chat) void {
-    const request = chat.approval orelse return;
+pub fn approval(
+    c: *ui.Context,
+    p: Palette,
+    chat: *Chat,
+    controller: *@import("../runtime.zig").Controller,
+) void {
+    const request = controller.pendingApproval() orelse return;
     if (chat.stopping()) return;
     ui.keyInt(c, request.round);
     const op = request.request;
+    const is_mcp = op.external != null;
+    const is_process = op.process != null;
     const risky = op.kind == .command;
     const card = ui.div(c).column().wFull().p(12).gap(10).rounded(12).border(if (risky) p.warning.alpha(0.55) else p.outline).bg(p.elevated).shadowMd();
     defer card.end();
@@ -124,7 +131,7 @@ pub fn approval(c: *ui.Context, p: Palette, chat: *Chat) void {
         const header = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
         defer header.end();
         const left = ui.div(c).row().grow().itemsCenter().gap(7);
-        const icon_name: []const u8 = switch (op.kind) {
+        const icon_name: []const u8 = if (is_mcp) "puzzlepiece.extension" else switch (op.kind) {
             .read => "doc.text",
             .edit => "pencil",
             .create => "plus.square",
@@ -132,16 +139,32 @@ pub fn approval(c: *ui.Context, p: Palette, chat: *Chat) void {
             .command => "terminal",
         };
         ui.icon(c, icon_name, .{ .size = 14, .color = if (risky) p.warning else c.theme.text });
-        ui.text(c, switch (op.kind) {
-            .read => "读取文件并将内容发给模型？",
-            .edit => "确认替换文件中的一处文本？",
+        const title: []const u8 = if (is_mcp)
+            "调用外部 MCP 服务并将结果发给模型？"
+        else if (is_process)
+            switch (op.process.?) {
+                .start => "启动后台命令并记录输出？非沙箱。",
+                .output => "读取后台任务输出并发给模型？",
+                .stop => "停止指定的后台任务？",
+                .wait => "等待指定的后台任务结束？",
+                .status => "查看指定的后台任务状态？",
+            }
+        else switch (op.kind) {
+            .read => if (op.batch != null)
+                "并发读取多份文件并将内容发给模型？"
+            else if (op.range != null)
+                "读取文件指定行并将内容发给模型？"
+            else
+                "读取文件并将内容发给模型？",
+            .edit => if (op.edits != null) "确认一次替换文件中的多处文本？" else "确认替换文件中的一处文本？",
             .create => "确认创建新文件？",
             .search => if (op.lookup.?.mode == .filename) "搜索项目并发送匹配的文件路径？" else "搜索项目并发送匹配的路径和文本片段？",
-            .command => if (@import("builtin").os.tag == .windows) "使用 cmd.exe 运行并发送输出？非沙箱。" else "使用 /bin/sh 运行并发送输出？非沙箱。",
-        }, .{ .weight = .semibold, .size = 13.5, .wrap = true });
+            .command => if (@import("builtin").target.os.tag == .windows) "使用 cmd.exe 运行并发送输出？非沙箱。" else "使用 /bin/sh 运行并发送输出？非沙箱。",
+        };
+        ui.text(c, title, .{ .weight = .semibold, .size = 13.5, .wrap = true });
         left.end();
         if (risky) {
-            controls.badge(c, "非沙箱", p.warning_bg, c.theme.text, null);
+            controls.badge(c, if (is_mcp) "外部服务" else "非沙箱", p.warning_bg, c.theme.text, null);
         } else {
             controls.badge(c, "需确认", p.inset, c.theme.muted, p.divider);
         }
@@ -150,31 +173,76 @@ pub fn approval(c: *ui.Context, p: Palette, chat: *Chat) void {
     {
         const body = ui.div(c).column().wFull().p(9).rounded(8).bg(p.inset).border(p.divider);
         defer body.end();
-        _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = if (op.kind == .read or c.size.h < 560) 74 else 148 }, .gap = 5 }, c.print("approval-{d}", .{request.round}));
+        _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = if (op.kind == .read and op.batch == null or c.size.h < 560) 74 else 148 }, .gap = 5 }, c.print("approval-{d}", .{request.round}));
         defer ui.end(c);
-        if (op.lookup) |q| {
-            ui.text(c, c.print("搜索：{s}\n项目：{s}\n发送至：{s}\n跳过隐藏项、链接和常见依赖目录。不应用 .gitignore，结果可能包含敏感信息。", .{ q.query, chat.project, chat.config.endpoint }), .{ .wrap = true, .size = 12.5, .leading = 1.4, .color = c.theme.muted });
+        if (op.external) |ext| {
+            ui.text(c, c.print("工具：{s}\n参数：{s}\n结果发送至：{s}\n外部服务将以你的权限运行，请确认参数不含敏感信息。", .{ ext.name, ext.arguments, chat.config.endpoint }), .{ .mono = true, .wrap = true, .size = 12, .leading = 1.4, .color = c.theme.muted });
+        } else if (op.process) |action| {
+            if (action == .start) {
+                ui.text(c, op.script, .{ .mono = true, .wrap = true, .size = 13.5, .color = c.theme.text });
+                ui.text(c, c.print("工作目录：{s}\n命令可访问其他文件和网络。仅批准你理解并信任的命令。", .{chat.project}), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.danger });
+            } else {
+                const verb: []const u8 = switch (action) {
+                    .output => "查看输出",
+                    .stop => "停止",
+                    .wait => "等待结束",
+                    .status => "查看状态",
+                    .start => unreachable,
+                };
+                ui.text(c, c.print("后台任务 #{d} · {s}\n发送至：{s}", .{ op.process_id orelse 0, verb, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
+            }
+        } else if (op.lookup) |q| {
+            const filter_dir = q.directory orelse "（整个项目）";
+            const filter_ext = q.extension orelse "（全部）";
+            ui.text(c, c.print("搜索：{s}\n目录：{s} · 扩展名：{s}\n项目：{s}\n发送至：{s}\n跳过隐藏项、链接和常见依赖目录。不应用 .gitignore，结果可能包含敏感信息。", .{ q.query, filter_dir, filter_ext, chat.project, chat.config.endpoint }), .{ .wrap = true, .size = 12.5, .leading = 1.4, .color = c.theme.muted });
         } else if (op.kind == .command) {
             ui.text(c, op.script, .{ .mono = true, .wrap = true, .size = 13.5, .color = c.theme.text });
             ui.text(c, c.print("工作目录：{s}\n输出发送至：{s}\n命令可访问其他文件和网络。仅批准你理解并信任的命令。", .{ chat.project, chat.config.endpoint }), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.danger });
+        } else if (op.batch) |batch| {
+            ui.text(c, c.print("项目：{s}\n发送至：{s}\n文件列表（{d} 份）：", .{ chat.project, chat.config.endpoint, batch.count }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
+            for (batch.paths[0..batch.count]) |path| {
+                ui.text(c, c.print("• {s}", .{path}), .{ .mono = true, .wrap = true, .size = 12, .color = c.theme.text });
+            }
+        } else if (op.range) |range| {
+            ui.text(c, c.print("项目：{s}\n文件：{s}（第 {d}–{d} 行）\n发送至：{s}", .{ chat.project, op.path, range.start_line, range.end_line, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
         } else {
             ui.text(c, c.print("项目：{s}\n文件：{s}\n发送至：{s}", .{ chat.project, op.path, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
         }
-        if (op.kind == .edit) ui.text(c, c.print("− 原文\n{s}", .{op.before}), .{ .mono = true, .wrap = true, .size = 12.5, .color = c.theme.danger });
-        if (op.kind == .edit or op.kind == .create) ui.text(c, c.print("+ 新文本（{d} 字节）\n{s}", .{ op.after.len, op.after }), .{ .mono = true, .wrap = true, .size = 12.5, .color = c.theme.success });
+        if (op.edits) |edits| {
+            for (edits, 1..) |item, i| {
+                ui.text(c, c.print("第 {d} 处\n− 原文\n{s}", .{ i, item.old_text }), .{ .mono = true, .wrap = true, .size = 12, .color = c.theme.danger });
+                ui.text(c, c.print("+ 新文本（{d} 字节）\n{s}", .{ item.new_text.len, item.new_text }), .{ .mono = true, .wrap = true, .size = 12, .color = c.theme.success });
+            }
+        } else {
+            if (op.kind == .edit) ui.text(c, c.print("− 原文\n{s}", .{op.before}), .{ .mono = true, .wrap = true, .size = 12.5, .color = c.theme.danger });
+            if (op.kind == .edit or op.kind == .create) ui.text(c, c.print("+ 新文本（{d} 字节）\n{s}", .{ op.after.len, op.after }), .{ .mono = true, .wrap = true, .size = 12.5, .color = c.theme.success });
+        }
     }
 
     const actions = ui.div(c).row().wFull().justifyEnd().itemsCenter().gap(8);
     defer actions.end();
-    if (ui.button(c, "拒绝", .{ .variant = .secondary, .size = 12.5, .focusable = true }).clicked) chat.decide(request.round, false);
-    const label = switch (op.kind) {
+    if (ui.button(c, "拒绝", .{ .variant = .secondary, .size = 12.5, .focusable = true }).clicked) {
+        controller.decide(chat, request.round, false) catch {};
+    }
+    if (op.kind == .read and op.batch == null and op.range == null) {
+        if (ui.button(c, "本任务允许", .{ .variant = .secondary, .size = 12.5, .focusable = true }).clicked) {
+            controller.grantReadAndApprove(chat, request.round, .task) catch {};
+        }
+    }
+    const label: []const u8 = if (is_mcp)
+        "确认调用"
+    else if (is_process)
+        "确认后台操作"
+    else switch (op.kind) {
         .read => "允许一次",
         .edit => "确认修改",
         .create => "确认创建",
         .search => "确认搜索",
         .command => "确认运行",
     };
-    if (ui.button(c, label, .{ .variant = .primary, .size = 12.5, .focusable = true }).clicked) chat.decide(request.round, true);
+    if (ui.button(c, label, .{ .variant = .primary, .size = 12.5, .focusable = true }).clicked) {
+        controller.decide(chat, request.round, true) catch {};
+    }
 }
 
 pub fn activity(c: *ui.Context, p: Palette, message: @import("../core/provider.zig").Message) void {

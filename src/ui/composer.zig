@@ -157,7 +157,15 @@ fn shellShadows(comptime dark: bool, focused: bool) []const ui.Shadow {
     return if (focused) active else idle;
 }
 
-pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextBuffer, width: f32) void {
+pub fn draw(
+    s: *Composer,
+    c: *ui.Context,
+    p: Palette,
+    chat: *Chat,
+    controller: *@import("../runtime.zig").Controller,
+    draft: *ui.TextBuffer,
+    width: f32,
+) void {
     const shell = ui.div(c).column().w(width).pt(13).pb(10).px(14).rounded(18).bg(p.elevated).gap(10);
     defer shell.end();
     // Committing a candidate clears the marked range before textArea returns.
@@ -180,7 +188,8 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
     };
     const border = if (!input.focused) p.outline else if (c.focus_indicated) p.ring else p.focused;
     _ = shell.border(border).shadows(if (c.theme.dark) shellShadows(true, input.focused) else shellShadows(false, input.focused));
-    if (chat.job == null and draft.text().len > 0) {
+    const running = controller.isRunning(chat);
+    if (!running and draft.text().len > 0) {
         const preview = c.state(struct {
             hash: u64 = 0,
             count: usize = 0,
@@ -213,7 +222,7 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
     defer bar.end();
     s.picker(c, p, chat.history.items.len == 0, width);
     ui.div(c).grow().end();
-    if (chat.job != null) {
+    if (running) {
         const enabled = !chat.stopping();
         const stop = ui.div(c).row().control().h(32).px(13).gap(6).center().roundedFull().opacity(if (enabled) 1 else 0.55);
         defer stop.end();
@@ -221,7 +230,7 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
         const it = c.interact(stop.index, .{ .focusable = enabled });
         _ = stop.bg(if (enabled and it.hovered) c.theme.danger.mix(.black, 0.1) else c.theme.danger);
         if (enabled and it.clicked) {
-            chat.cancel();
+            controller.cancel(chat);
             c.changed = true;
         }
         const fg = c.theme.danger_text orelse c.theme.accent_text;
@@ -237,7 +246,7 @@ pub fn draw(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.Te
             s.configure = true;
             return;
         }
-        chat.send(s.model.text(), draft.text()) catch |err| {
+        controller.startTurn(chat, s.model.text(), draft.text(), .normal) catch |err| {
             chat.failure = err;
             return;
         };
