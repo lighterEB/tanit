@@ -5,7 +5,17 @@ const workspace = @import("../core/workspace.zig");
 const Reasoning = @import("../core/provider.zig").Reasoning;
 const Options = @This();
 
-command: enum { chat, models, skills },
+command: enum { chat, models, skills, agents },
+role: ?[]const u8 = null,
+scope: ?[]const u8 = null,
+service: ?[]const u8 = null,
+keychain: bool = false,
+user_instructions: bool = false,
+template: ?[]const u8 = null,
+vars: @import("../core/templates.zig").Variables = .{},
+policy: ?[]const u8 = null,
+role_limits: @import("../core/task.zig").Limits = .{},
+role_skills: ?[]const []const u8 = null,
 json: bool = false,
 jsonl: bool = false,
 usage: bool = false,
@@ -13,6 +23,14 @@ budget: ?u16 = null,
 ask: ?tools.Enabled = null,
 session: ?[]const u8 = null,
 max_calls: ?usize = null,
+max_requests: ?usize = null,
+task: @import("../core/task.zig").Limits = .{},
+command_timeout: ?u16 = null,
+multi_edit: bool = false,
+require_repro: bool = false,
+background: bool = false,
+track_changes: bool = false,
+resource: ?[]const u8 = null,
 max_output_tokens: ?u32 = null,
 turn_output: ?u32 = null,
 reasoning: ?Reasoning = null,
@@ -40,10 +58,22 @@ pub fn parse(args: []const [:0]const u8) !Options {
             if (o.prompt != null or i + 2 != args.len) return error.InvalidArguments;
             o.prompt = args[i + 1];
             break;
+        } else if (eq(u8, opt, "--keychain")) {
+            o.keychain = true;
+        } else if (eq(u8, opt, "--user-instructions")) {
+            o.user_instructions = true;
         } else if (eq(u8, opt, "--compact-results")) {
             o.compact = true;
+        } else if (eq(u8, opt, "--background")) {
+            o.background = true;
+        } else if (eq(u8, opt, "--track-changes")) {
+            o.track_changes = true;
         } else if (eq(u8, opt, "--with-brief")) {
             o.with_brief = true;
+        } else if (eq(u8, opt, "--require-repro")) {
+            o.require_repro = true;
+        } else if (eq(u8, opt, "--multi-edit")) {
+            o.multi_edit = true;
         } else if (eq(u8, opt, "--batch-read")) {
             o.batch_read = true;
         } else if (eq(u8, opt, "--json")) {
@@ -71,7 +101,25 @@ pub fn parse(args: []const [:0]const u8) !Options {
 
 fn setValue(o: *Options, opt: []const u8, value: []const u8) !void {
     const eq = std.mem.eql;
-    if (eq(u8, opt, "--project")) {
+    if (eq(u8, opt, "--template")) {
+        if (o.template != null) return error.InvalidArguments;
+        o.template = value;
+    } else if (eq(u8, opt, "--var")) {
+        try o.vars.add(value);
+    } else if (eq(u8, opt, "--model-policy")) {
+        if (o.policy != null) return error.InvalidArguments;
+        o.policy = value;
+    } else if (eq(u8, opt, "--agent")) {
+        if (o.role != null) return error.InvalidArguments;
+        o.role = value;
+    } else if (eq(u8, opt, "--mcp")) {
+        if (o.service != null) return error.InvalidArguments;
+        o.service = value;
+    } else if (eq(u8, opt, "--instructions-for")) {
+        if (o.scope != null) return error.InvalidArguments;
+        if (!eq(u8, value, ".")) try workspace.validate(value);
+        o.scope = value;
+    } else if (eq(u8, opt, "--project")) {
         if (o.project != null) return error.InvalidArguments;
         o.project = value;
     } else if (eq(u8, opt, "--attach")) {
@@ -83,7 +131,12 @@ fn setValue(o: *Options, opt: []const u8, value: []const u8) !void {
         if (o.session != null) return error.InvalidArguments;
         o.session = value;
     } else if (eq(u8, opt, "--skill")) {
+        if (o.skill != null) return error.InvalidArguments;
         o.skill = value;
+    } else if (eq(u8, opt, "--skill-resource")) {
+        if (o.resource != null) return error.InvalidArguments;
+        try workspace.validate(value);
+        o.resource = value;
     } else if (eq(u8, opt, "--allow-read")) {
         try workspace.validate(value);
         if (o.read != null) return error.InvalidArguments;
@@ -116,6 +169,28 @@ fn setValue(o: *Options, opt: []const u8, value: []const u8) !void {
         if (o.max_output_tokens != null) return error.InvalidArguments;
         o.max_output_tokens = std.fmt.parseInt(u32, value, 10) catch return error.InvalidArguments;
         if (o.max_output_tokens == 0) return error.InvalidArguments;
+    } else if (eq(u8, opt, "--command-timeout")) {
+        if (o.command_timeout != null) return error.InvalidArguments;
+        const seconds = std.fmt.parseInt(u16, value, 10) catch return error.InvalidArguments;
+        if (seconds == 0 or seconds > 3600) return error.InvalidArguments;
+        o.command_timeout = seconds;
+    } else if (std.mem.startsWith(u8, opt, "--task-")) {
+        const slot = if (eq(u8, opt, "--task-requests")) &o.task.requests else if (eq(u8, opt, "--task-operations"))
+            &o.task.operations
+        else if (eq(u8, opt, "--task-output-tokens"))
+            &o.task.output
+        else if (eq(u8, opt, "--task-timeout"))
+            &o.task.seconds
+        else
+            return error.InvalidArguments;
+        if (slot.* != null) return error.InvalidArguments;
+        slot.* = std.fmt.parseInt(u32, value, 10) catch return error.InvalidArguments;
+        if (slot.* == 0) return error.InvalidArguments;
+    } else if (eq(u8, opt, "--max-requests")) {
+        if (o.max_requests != null) return error.InvalidArguments;
+        const n = std.fmt.parseInt(usize, value, 10) catch return error.InvalidArguments;
+        if (n == 0 or n > agent.hard_max_calls + 1) return error.InvalidArguments;
+        o.max_requests = n;
     } else if (eq(u8, opt, "--max-tool-calls")) {
         if (o.max_calls != null) return error.InvalidArguments;
         o.max_calls = std.fmt.parseInt(usize, value, 10) catch return error.InvalidArguments;
@@ -130,6 +205,12 @@ fn validate(o: *const Options) !void {
     if (o.json and o.jsonl) return error.InvalidArguments;
     if (o.ask != null and o.read != null) return error.InvalidArguments;
     if (o.with_brief and (o.command != .chat or o.session == null)) return error.InvalidArguments;
+    if (o.require_repro and (o.check == null or (o.max_calls orelse agent.max_calls) < 2)) return error.InvalidArguments;
+    if (o.multi_edit and (o.ask == null or !o.ask.?.contains(.edit))) return error.InvalidArguments;
+    if (o.command_timeout != null and (o.ask == null or !o.ask.?.contains(.command))) return error.InvalidArguments;
+    if (o.background and (o.ask == null or !o.ask.?.contains(.command) or o.max_calls == 0)) return error.InvalidArguments;
+    if (o.resource != null and o.skill == null) return error.InvalidArguments;
+    if (o.skill != null and o.command != .chat) return error.InvalidArguments;
     if (o.check != null) {
         if (o.ask == null or !o.ask.?.contains(.command) or o.max_calls == 0) return error.InvalidArguments;
     }
@@ -137,13 +218,21 @@ fn validate(o: *const Options) !void {
         if (o.ask == null or !o.ask.?.contains(.read) or
             (o.max_calls orelse agent.max_calls) < 2) return error.InvalidArguments;
     }
-    const uses_project = o.instructions or o.design or o.skill != null or o.read != null or
+    if (o.scope != null and o.instructions) return error.InvalidArguments;
+    if (o.service != null and (o.read != null or o.max_calls == 0 or o.prompt != null)) return error.InvalidArguments;
+    if (o.vars.count != 0 and o.template == null) return error.InvalidTemplate;
+    if (o.keychain and o.command != .chat and o.command != .models) return error.InvalidArguments;
+    if ((o.template != null or o.user_instructions or o.policy != null) and o.command != .chat) return error.InvalidArguments;
+    if (o.role != null and o.command != .chat) return error.InvalidArguments;
+    if (o.command == .agents and o.project != null) return error.InvalidArguments;
+    const uses_project = o.scope != null or o.service != null or o.instructions or o.design or o.track_changes or o.read != null or
         o.ask != null or o.attachments.count > 0;
     if (o.command != .chat) {
         if (o.jsonl or o.usage or o.budget != null or o.session != null or o.max_calls != null or
+            o.max_requests != null or !std.meta.eql(o.task, @TypeOf(o.task){}) or
             o.max_output_tokens != null or o.compact or o.turn_output != null or o.check != null or
             o.reasoning != null or o.prompt != null or uses_project) return error.InvalidArguments;
     }
     if (o.command == .models and o.project != null) return error.InvalidArguments;
-    if ((o.command == .skills or uses_project) and o.project == null) return error.MissingProject;
+    if (uses_project and o.project == null) return error.MissingProject;
 }

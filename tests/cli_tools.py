@@ -80,7 +80,16 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                 proc.kill()
                 proc.communicate(timeout=4)
                 return
-            stdout, _ = proc.communicate(timeout=5)
+            try:
+                stdout, _ = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired as exc:
+                # Preserve the deadline and report only event metadata, never command or file text.
+                complete = (exc.output or b'').split(b'\n')[:-1]
+                last = json.loads(complete[-1]) if complete else {}
+                print('CLI did not exit:', len(calls), 'POSTs;',
+                      {k: last[k] for k in ('type', 'round', 'operation', 'approved', 'timeout_phase') if k in last},
+                      flush=True)
+                raise
             events = [json.loads(line) for line in stdout.splitlines()]
             assert proc.returncode == int(error is not None) and events[-1]['code'] == error, events
             assert [e['body_bytes'] for e in events if e['type'] == 'request'] == sizes
@@ -128,7 +137,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         actions = [('create_file', dict(path='blocked', content='unapproved'))]
         run('read', [], 'ToolDenied')
         run('create', [False], 'ToolDenied')
-        run('create', [None], 'Timeout')
+        assert run('create', [None], 'Timeout')[-1]['timeout_phase'] == 'tool_approval'
         assert not (root / 'blocked').exists()
         run('create', [True])
         assert (root / 'blocked').read_text() == 'unapproved'
@@ -137,6 +146,13 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert capped[-1]['reads'] == 4 and len(calls) == 5
         expanded = run('read', [True] * 5, budget=5)
         assert expanded[-1]['reads'] == 5 and len(expanded[-1]['usage']) == len(calls) == 6
+        # The canceled pair must survive shutdown without waiting for a host that is joining it.
+        actions = [('run_command', dict(command='sleep 5'))]
+        timed = run('command', [True], 'Timeout', extra=('--session', 'canceled.json'))
+        assert timed[-1]['timeout_phase'] == 'tool_execution' and len(calls) == 1
+        saved = json.loads((root / 'canceled.json').read_text())['messages']
+        assert saved[-1]['tool_call_id'] == saved[-2]['tool_calls'][0]['id'] == 'c0'
+        assert json.loads(saved[-1]['content'])['status'] == 'canceled'
         actions = [('run_command', dict(command='echo once >> attempts; exit 7'))] * 2
         repeated = run('command', [True], 'RepeatedToolFailure')
         assert (root / 'attempts').read_text() == 'once\n'
@@ -158,6 +174,40 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                 assert excerpt == original
             else:
                 assert excerpt[0] == original[0] and excerpt[-1] == original[-1] and excerpt.count('已省略') == 1
+        # Duplicate evidence should not displace the middle of the newest copy.
+        full = 'begin' + 'A' * 10000 + 'MIDDLE' + 'Z' * 10000 + 'end'
+        (root / 'duplicate.txt').write_text(full)
+        actions = [('read_file', dict(path='duplicate.txt'))] * 2
+        trace = run('read', [True, True], extra=('--compact-results', '--context-kib', '32', '--session', 'dup.json'))
+        wire = calls[-1]['messages']
+        assert [e['compacted_results'] for e in trace if e['type'] == 'request'] == [0, 0, 1]
+        assert '重复' in json.loads(wire[2]['content'])['text'] and json.loads(wire[4]['content'])['text'] == full
+        saved = json.loads((root / 'dup.json').read_text())['messages']
+        assert all(json.loads(saved[i]['content'])['text'] == full for i in (2, 4))
+        # Under pressure, preserve the latest complete file instead of two competing excerpts.
+        actions = [('read_file', dict(path='duplicate.txt')),
+                   ('edit_file', dict(path='duplicate.txt', old_text='MIDDLE', new_text='UPDATED')),
+                   ('read_file', dict(path='duplicate.txt'))]
+        run('read,edit', [True]*3, extra=('--compact-results', '--context-kib', '32', '--session', 'revised.json'))
+        wire = calls[-1]['messages']
+        assert '旧版本' in json.loads(wire[2]['content'])['text']
+        assert json.loads(wire[6]['content'])['text'] == full.replace('MIDDLE', 'UPDATED')
+        original = json.loads((root / 'revised.json').read_text())['messages']
+        assert json.loads(original[2]['content'])['text'] == full
+        # The model should receive only the requested lines, never a partial edit baseline.
+        (root / 'big.txt').write_text('outside\n' * 10000 + '目标\n尾行')
+        actions = [('read_file', dict(path='big.txt', start_line=10001, end_line=10002))]
+        run('read', [True])
+        data = json.loads(calls[-1]['messages'][-1]['content'])
+        assert data['status'] == 'success' and '目标\n尾行' in data['text'] and 'outside' not in data['text']
+        assert '10002' in data['text'] and 'start_line' in calls[0]['tools'][0]['function']['parameters']['properties']
+        actions = [('read_file', dict(path='big.txt', start_line=1))]
+        run('read', [], 'InvalidToolCall')
+        before = target.read_text()
+        actions = [('read_file', dict(path='note.txt')), ('read_file', dict(path='note.txt', start_line=1, end_line=1)),
+                   ('edit_file', dict(path='note.txt', old_text=before, new_text='unexpected'))]
+        partial_edit = run('read,edit', [True] * 3)
+        assert partial_edit[-1]['tool_failures'] == 1 and target.read_text() == before
         batch = ('--batch-read',)
         actions = [('read_files', dict(paths=['c', 'note.txt']))]
         run('read', [], 'ToolDenied')
@@ -212,10 +262,10 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert snapshot['outcomes'][0]['kind'] == 'stopped' and snapshot['outcomes'][0]['verification'] == 'passed'
         assert snapshot['messages'] == calls[1]['messages']
 
-        def status_report(session):
+        def status_report(session, command='/status'):
             master, slave = pty.openpty()
             try:
-                os.write(master, b'/status\n/exit\n')
+                os.write(master, (command + '\n/exit\n').encode())
                 status = subprocess.run([cli, '--project', '.', '--session', session], cwd=root,
                                         env=env, stdin=slave, capture_output=True, timeout=5, check=True)
                 assert not status.stdout
@@ -229,7 +279,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert len(calls) == 2 and (root / 'checkpoint-marker').read_text() == 'once\n'
         # Crash after the first rename is checkpointed but before the second edit.
         api.write_text('def old_name(): return 42\n')
-        repair = verify + ('--session', 'repair.json')
+        repair = verify + ('--session', 'repair.json', '--track-changes')
         actions = reads + edits + [test]
         interrupt_after = 3
         run('read,edit,command', [True] * 3, budget=5, extra=repair)
@@ -243,6 +293,26 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert len(calls) == 4 and (root / 'repair.json').read_bytes() == partial
         assert '已修改：api.py' in report and 'consumer.py' not in report, report
         assert 'old_name' not in report and 'new_name' not in report and '重新验证' in report
+        original = api.read_bytes()
+        inspect = '/status --check-files'
+        assert '内容一致：api.py' in status_report('repair.json', inspect)
+        api.write_bytes(original + b'# private external change\n')
+        assert status_report('repair.json') == report
+        checked = status_report('repair.json', inspect)
+        assert '内容已变化：api.py' in checked and 'private external change' not in checked
+        tracked = status_report('repair.json', '/changes')
+        assert json.loads(partial)['changes']['source'] == 'git'
+        assert '写入后再次变化' in tracked and 'api.py' in tracked and 'private external change' not in tracked
+        assert api.read_bytes() == original + b'# private external change\n'
+        api.unlink()
+        assert '文件不存在：api.py' in status_report('repair.json', inspect)
+        api.symlink_to(consumer)
+        assert '无法核对：api.py' in status_report('repair.json', inspect)
+        api.unlink()
+        api.write_bytes(original)
+        assert len(calls) == 4 and (root / 'repair.json').read_bytes() == partial
+        assert 'MissingResumeCheck' in status_report('repair.json', '/continue')
+        assert len(calls) == 4 and (root / 'repair.json').read_bytes() == partial
         for outcome in ('denied', 'failed', 'malformed', 'oversize'):
             variant = json.loads(partial)
             messages = variant['messages']
@@ -263,13 +333,44 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert resumed_trace[-1]['verification'] == 'passed' and len(calls) == 4
         assert calls[0]['messages'][:len(recorded)] == recorded
         subprocess.run(['python3', '-B', 'consumer.py'], cwd=root, env=env, check=True)
+        # Keep the last write per path and require the entire saved batch to match its request.
+        actions = [('read_files', dict(paths=['api.py', 'consumer.py'])),
+                   ('edit_file', dict(path='api.py', old_text='42', new_text='43')),
+                   ('create_file', dict(path='created.txt', content='first')),
+                   ('read_file', dict(path='created.txt')),
+                   ('edit_file', dict(path='created.txt', old_text='first', new_text='second')),
+                   ('create_file', dict(path='another.txt', content='private'))]
+        interrupt_after = len(actions)
+        run('read,edit,create', [True] * 7, budget=8, extra=batch + ('--session', 'multiple.json'))
+        interrupt_after = None
+        checked = status_report('multiple.json', inspect)
+        assert checked.count('本地核对') == 3 and checked.count('内容一致') == 3, checked
+        assert '已创建：created.txt' in checked and '已修改：created.txt' in checked and 'private' not in checked
+        variant = json.loads((root / 'multiple.json').read_text())
+        result = next(m for m in variant['messages'] if m['role'] == 'tool')
+        receipt = json.loads(result['content'])
+        files = json.loads(receipt['text'])
+        files[1]['path'] = 'unexpected.py'
+        for evidence in (json.dumps(files), '[]'):
+            result['content'] = json.dumps(dict(receipt, text=evidence))
+            (root / 'variant.json').write_text(json.dumps(variant))
+            checked = status_report('variant.json', inspect)
+            assert '无法核对：api.py' in checked and checked.count('内容一致') == 2, checked
+        assert len(calls) == 7
+        api.write_bytes(original)
         consumer.write_text('import api\nassert api.old_name() == 42\n')
         actions = [test]
         failed = run('command', [True], 'CheckFailed', extra=verify)
         assert failed[-1]['verification'] == 'failed' and failed[-1]['tool_failures'] == 1
+        actions = [reads[0]]
+        run('read,command', [], 'ReproductionRequired', extra=verify + ('--require-repro',))
+        assert [f['function']['name'] for f in calls[0]['tools']] == ['run_command']
+        actions = [('run_command', dict(command='true'))]
+        run('command', [True], 'ReproductionRequired', extra=('--require-check', 'true', '--require-repro'))
+        assert len(calls) == 1
         actions = [test, reads[1], edits[1], test]
         persisted = verify + ('--session', 'verified.json')
-        fixed = run('read,edit,command', [True]*4, extra=persisted)
+        fixed = run('read,edit,command', [True]*4, extra=persisted + ('--require-repro',))
         assert fixed[-1]['verification'] == 'passed' and fixed[-1]['tool_failures'] == 1
         previous = json.loads((root / 'verified.json').read_text())['outcomes']
         assert len(previous) == 1 and previous[0]['verification'] == 'passed' and previous[0]['tool_failures'] == 1
@@ -288,6 +389,66 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         actions = [('run_command', dict(command='touch denied-check'))]
         denied = run('command', [False], 'ToolDenied', extra=('--require-check', 'touch denied-check'))
         assert len(calls) == 1 and denied[-1]['verification'] == 'missing' and not (root / 'denied-check').exists()
+        # The last permitted request can complete a tool, but cannot start another POST.
+        actions = [('create_file', dict(path='progress.txt', content='once'))]
+        paused = run('create', [True], 'RequestLimit', extra=('--session', 'pause.json', '--max-requests', '1'))
+        assert len(calls) == paused[-1]['requests'] == 1 and (root / 'progress.txt').read_text() == 'once'
+        assert '内容一致：progress.txt' in status_report('pause.json', inspect)
+        saved = json.loads((root / 'pause.json').read_text())
+        assert saved['outcomes'][-1]['pause'] == 'requests' and len(calls) == 1
+        actions = []
+        master, slave = pty.openpty()
+        try:
+            os.write(master, b'/continue\n/continue\n/exit\n')
+            resumed = subprocess.run([cli, '--project', '.', '--session', 'pause.json'], cwd=root,
+                                     env=env, stdin=slave, capture_output=True, timeout=5, check=True)
+            assert resumed.stdout.decode().strip() == '完成' and len(calls) == 2
+            assert calls[-1]['messages'][:-1] == saved['messages'] and 'tools' not in calls[-1]
+            assert (root / 'progress.txt').read_text() == 'once'
+        finally:
+            os.close(master)
+            os.close(slave)
+        # Restrict exploration, publish one multi-edit, then resume from a compact handoff.
+        src = root / 'pkg'
+        src.mkdir()
+        config = src / 'config.py'
+        config.write_text('low = 10\nhigh = 20\n# private source\n')
+        (src / 'ignored.txt').write_text('low = 10')
+        subprocess.run(['git', 'add', 'pkg/config.py'], cwd=root, env=env, check=True)
+        many = ('edit_file_many', dict(path='pkg/config.py', edits=[dict(old_text='10', new_text='11'),
+                                                                    dict(old_text='20', new_text='21')]))
+        actions = [many]
+        run('edit', [], 'ToolDenied')
+        actions = [('search_project', dict(mode='content', query='low', directory='pkg', extension='py')),
+                   ('read_file', dict(path='pkg/config.py')), many]
+        usage = [5, 6, 7, 8]
+        trace = run('search,read,edit', [True]*3, 'RequestLimit', extra=(
+            '--multi-edit', '--session', 'pkg.json', '--task-requests', '3', '--task-operations', '3',
+            '--task-output-tokens', '40'))
+        found = json.loads(calls[1]['messages'][-1]['content'])['text']
+        assert 'pkg/config.py:1:' in found and 'ignored.txt' not in found
+        assert config.read_text() == 'low = 11\nhigh = 21\n# private source\n'
+        assert trace[-1]['task']['operations'] == 3 and trace[-1]['task']['output'] == 18
+        assert '内容一致：pkg/config.py' in status_report('pkg.json', inspect)
+        assert 'TaskRequestLimit' in status_report('pkg.json', '/continue')
+        assert '+low = 11' in status_report('pkg.json', '/git unstaged') and len(calls) == 3
+        actions = []
+        master, slave = pty.openpty()
+        try:
+            os.write(master, b'/continue --compact\n/exit\n')
+            resumed = subprocess.run([cli, '--project', '.', '--session', 'pkg.json', '--task-requests', '4'],
+                                     cwd=root, env=env, stdin=slave, capture_output=True, timeout=5, check=True)
+            assert resumed.stdout.decode().strip() == '完成', resumed.stderr
+        finally:
+            os.close(master)
+            os.close(slave)
+        assert len(calls) == 4 and calls[-1]['max_tokens'] == 22
+        handoff, = calls[-1]['messages']
+        assert '验证' in handoff['content'] and 'edit_file_many' in handoff['content']
+        assert 'private source' not in handoff['content'] and 'low = 10' not in handoff['content']
+        totals = json.loads((root / 'pkg.json').read_text())['outcomes'][-1]['task']
+        assert totals['turns'] == 2 and totals['requests'] == 4 and totals['output'] == 26
+        usage = None
         actions = [('create_file', dict(path='over-budget', content='never'))]
         for usage, reason in [(None, 'OutputUsageMissing'), ([20], 'OutputBudgetExceeded'), ([21], 'OutputBudgetExceeded')]:
             blocked = run('create', [], reason, extra=('--turn-output-tokens', '20'))

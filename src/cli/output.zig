@@ -13,6 +13,7 @@ request_start: usize,
 round: usize = 0,
 written: usize = 0,
 first_ms: ?i64 = null,
+timeout_phase: ?[]const u8 = null,
 
 pub fn elapsed(out: *Output) i64 {
     return out.start.durationTo(.now(out.io, .awake)).toMilliseconds();
@@ -86,7 +87,13 @@ pub fn finish(out: *Output, chat: *Chat, model: []const u8, failure: ?anyerror) 
             .type = "end",
             .ok = failure == null,
             .code = if (failure) |err| @errorName(err) else null,
+            .timeout_phase = out.timeout_phase,
             .http_status = status,
+            .http_failure = if (status) |code| provider.httpFailure(code) else null,
+            .task = if (chat.history.items.len >= out.next and chat.outcomes.last() != null)
+                chat.outcomes.last().?.task
+            else
+                null,
             .requests = requests.len,
             .reads = chat.files_read,
             .tool_failures = chat.tool_failures,
@@ -100,6 +107,7 @@ pub fn finish(out: *Output, chat: *Chat, model: []const u8, failure: ?anyerror) 
         const last = chat.history.last().?;
         try std.json.Stringify.value(.{
             .text = last.content,
+            .task = chat.outcomes.last().?.task,
             .protocol = chat.config.protocol,
             .model = model,
             .requests = requests.len,

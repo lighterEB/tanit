@@ -16,8 +16,8 @@ class Model(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         calls.append(body)
         last = body['messages'][-1]
-        if last['content'] == '故障':
-            self.send_response(429)
+        if last['content'] in ('故障', '服务异常', '未授权'):
+            self.send_response({'故障': 429, '服务异常': 503, '未授权': 403}[last['content']])
             self.end_headers()
             return
         if last['role'] == 'tool' and body['messages'][-3]['content'] == '中断续推':
@@ -107,6 +107,19 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                     assert len(calls) == 3 and session.read_text() == legacy
                 run('--session', session, '重启')
                 assert calls[0]['messages'][:-1] == saved['messages']
+                for failure in ('故障', '服务异常', '未授权'):
+                    failed = root / (failure + '.json')
+                    run('--session', failed, failure, code=1)
+                    assert len(calls) == 1
+                    original = failed.read_bytes()
+                    os.write(master, b'/status\n/continue\n/exit\n')
+                    retry = subprocess.run([cli, '--session', failed], stdin=slave, cwd=root, env=env,
+                                           capture_output=True, timeout=5, check=True)
+                    if failure == '未授权':
+                        assert not retry.stdout and len(calls) == 1 and failed.read_bytes() == original
+                    else:
+                        assert len(calls) == 2 and retry.stdout.decode().strip() == '完成2'
+                        assert calls[-1]['messages'][0]['content'] == failure and 'tools' not in calls[-1]
             finally:
                 os.close(master)
                 os.close(slave)
@@ -123,6 +136,24 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         interrupted = json.loads((root / 'interrupted.json').read_text())
         assert interrupted['outcomes'][0]['kind'] == 'stopped'
         assert interrupted['messages'] == calls[1]['messages']
+        if os.name == 'posix':
+            master, slave = pty.openpty()
+            try:
+                # The latest continuation alone fits, but its original goal must not be dropped.
+                chained = json.loads(json.dumps(interrupted))
+                chained['messages'][0]['content'] = 'A' * 33000
+                chained['messages'].append(dict(role='user', content='继续'))
+                chained['outcomes'].append(dict(end=len(chained['messages']), kind='stopped', continued=True))
+                chain = root / 'chain.json'
+                chain.write_text(json.dumps(chained))
+                os.write(master, b'/continue\n/exit\n')
+                blocked = subprocess.run([cli, '--project', '.', '--session', chain, '--context-kib', '32'],
+                                         stdin=slave, cwd=root, env=env, capture_output=True, timeout=5, check=True)
+                assert b'ResumeContextMissing' in blocked.stderr and not blocked.stdout and len(calls) == 2
+                assert json.loads(chain.read_text()) == chained
+            finally:
+                os.close(master)
+                os.close(slave)
         (root / 'large.txt').write_text('changed')
         run('--project', '.', '--session', 'interrupted.json', '恢复')
         assert len(calls) == 1 and 'tools' not in calls[0]
@@ -139,7 +170,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             continuation.clear()
             calls.clear()
             (root / 'large.txt').write_text(f'result-{n}')
-            with subprocess.Popen([cli, *grant, main, '中断续推'], cwd=root, env=env,
+            with subprocess.Popen([cli, *grant, main, '--track-changes', '中断续推'], cwd=root, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as active:
                 try:
                     assert continuation.wait(5) and len(calls) == 2
@@ -150,6 +181,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             if os.name == 'posix':
                 assert pending.stat().st_mode & 0o077 == 0
             delta = json.loads(pending.read_bytes())
+            assert delta['changes']['source'] == 'files' and 'result-' not in str(delta['changes'])
             assert 'brief' not in delta and '本地待办' not in str((delta, calls))
             assert delta['from'] == 2 and len(delta['messages']) == 3*n
             assert [o['end'] for o in delta['outcomes']] == [2 + 3*i for i in range(1, n+1)]

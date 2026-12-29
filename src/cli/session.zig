@@ -1,7 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Chat = @import("../core/chat.zig");
-const sessions = @import("../core/sessions.zig");
+const sessions = @import("../core/session.zig");
 const Brief = @import("brief.zig");
 const Session = @This();
 const permissions: Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
@@ -12,9 +12,11 @@ const Snapshot = struct {
     version: u8,
     origin: [32]u8,
     model: []const u8,
+    role: ?[]const u8 = null,
     project: []const u8,
     messages: []const Message,
     outcomes: []const Chat.Outcome,
+    changes: ?@import("../core/changes.zig").Baseline = null,
     merged: ?[16]u8 = null,
     brief: ?[]const Brief.Entry = null,
 };
@@ -28,6 +30,7 @@ const Pending = struct {
     from: usize,
     messages: []const Message,
     outcomes: []const Chat.Outcome,
+    changes: ?@import("../core/changes.zig").Baseline = null,
 };
 
 const Stamp = struct {
@@ -57,21 +60,12 @@ incremental: bool = false,
 id: ?[16]u8 = null,
 project: []const u8,
 model: []const u8,
+role: ?[]const u8,
 brief: Brief = .{},
+changes: ?@import("../core/changes.zig").Baseline = null,
 
 fn restore(chat: *Chat, messages: []const Message, outcomes: []const Chat.Outcome) !void {
-    if (outcomes.len == 0) return error.InvalidSnapshot;
-    try sessions.validateMessages(messages);
-    const offset = chat.history.items.len;
-    var start: usize = 0;
-    for (outcomes) |turn| {
-        if (turn.end <= offset + start or turn.end > offset + messages.len) return error.InvalidSnapshot;
-        if (messages[start].role != .user) return error.InvalidSnapshot;
-        const end = turn.end - offset;
-        for (messages[start + 1 .. end]) |m| if (m.role == .user) return error.InvalidSnapshot;
-        start = end;
-    }
-    if (start != messages.len) return error.InvalidSnapshot;
+    try sessions.validate(messages, outcomes, chat.history.items.len, .complete);
     try chat.history.appendSlice(chat.allocator, messages);
     chat.restored_count = chat.history.items.len;
     try chat.outcomes.appendSlice(chat.allocator, outcomes);
@@ -93,6 +87,7 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
     if (comptime T == Snapshot) {
         if (!std.mem.eql(u8, &data.origin, &chat.destination()) or
             !std.mem.eql(u8, s.model, data.model) or
+            !std.mem.eql(u8, s.role orelse "", data.role orelse "") or
             !std.mem.eql(u8, s.project, data.project)) return error.SessionMismatch;
         chat.origin = data.origin;
         if (data.brief) |entries| {
@@ -112,10 +107,15 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
         for (data.outcomes) |turn| if (turn.kind != .stopped) return error.InvalidSnapshot;
         s.id = data.id;
     }
+    if (data.changes) |base| {
+        if (s.project.len == 0) return error.InvalidSnapshot;
+        try @import("../core/changes.zig").validate(base);
+    }
+    s.changes = data.changes;
     try restore(chat, data.messages, data.outcomes);
 }
 
-pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) !Session {
+pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8, role: ?[]const u8) !Session {
     const a = chat.allocator;
     const io = chat.io;
     const dir = Io.Dir.cwd();
@@ -130,7 +130,7 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8) 
     errdefer lock.close(io);
     const pending_path = try a.print("{s}.pending", .{path});
     errdefer a.free(pending_path);
-    var s: Session = .{ .path = path, .pending_path = pending_path, .lock = lock, .project = root, .model = model };
+    var s: Session = .{ .path = path, .pending_path = pending_path, .lock = lock, .project = root, .model = model, .role = role };
     errdefer s.brief.deinit(a);
     s.pending = try Stamp.get(io, pending_path);
     s.baseline = try Stamp.get(io, path);
@@ -155,12 +155,7 @@ pub fn close(s: *Session, chat: *Chat) void {
 
 pub fn save(s: *Session, chat: *Chat) !void {
     const pending = chat.job != null;
-    if (pending) chat.outcomes.appendAssumeCapacity(.{
-        .end = chat.history.items.len,
-        .kind = .stopped,
-        .verification = chat.verification,
-        .tool_failures = chat.tool_failures,
-    });
+    if (pending) chat.outcomes.appendAssumeCapacity(Chat.Outcome.capture(chat, error.Canceled));
     defer if (pending) {
         _ = chat.outcomes.pop();
     };
@@ -200,6 +195,7 @@ fn write(s: *Session, chat: *Chat, pending: bool) !void {
             .from = s.base_messages,
             .messages = chat.history.items[s.base_messages..],
             .outcomes = chat.outcomes.items[s.base_turns..],
+            .changes = s.changes,
         };
         const limit = sessions.max_bytes - s.baseline.?.size;
         s.pending = try s.publish(chat.io, s.pending_path, s.pending != null, delta, limit);
@@ -211,9 +207,11 @@ fn write(s: *Session, chat: *Chat, pending: bool) !void {
         .version = 1,
         .origin = chat.destination(),
         .model = s.model,
+        .role = s.role,
         .project = s.project,
         .messages = chat.history.items,
         .outcomes = chat.outcomes.items,
+        .changes = s.changes,
         .merged = s.id,
         .brief = if (entries.len > 0 or chat.history.items.len == 0) entries else null,
     };

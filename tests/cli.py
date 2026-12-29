@@ -20,14 +20,15 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'private-error-body')
             return
-        if mode == 'stall':
+        if mode != 'stall':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+        if mode in ('stall', 'before_text'):
             self.connection.settimeout(5)
             if self.connection.recv(1) == b'':
                 closed.set()
             return
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/event-stream')
-        self.end_headers()
 
         def send(**event):
             self.wfile.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
@@ -206,7 +207,9 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         mode = 'read'
         assert 'ReadFailed' in run(*command, ok=False) and len(calls) == 1
         mode = 'http'
-        assert run('chat', '--jsonl', ok=False)[-1]['http_status'] == 429
+        limited = run('chat', '--jsonl', ok=False)[-1]
+        assert limited['http_status'] == 429 and limited['http_failure'] == 'rate_limit' and len(calls) == 1
+        assert limited['timeout_phase'] is None
         mode = 'cut_tool'
         cut = run(*command[:-1], '--jsonl', '--max-output-tokens', '16', ok=False)
         assert cut[-1]['code'] == 'Truncated' and len(calls) == 1 and cut[-1]['reads'] == 0
@@ -215,7 +218,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert run('chat', '--jsonl', ok=False)[-1]['code'] == 'Truncated'
         mode = 'partial'
         partial = root / 'partial.json'
-        assert run('chat', '--jsonl', '--session', str(partial), '--timeout', '1', ok=False)[-1]['code'] == 'Timeout'
+        end = run('chat', '--jsonl', '--session', str(partial), '--timeout', '1', ok=False)[-1]
+        assert end['code'] == 'Timeout' and end['timeout_phase'] == 'streaming_after_text'
         assert closed.wait(2) and json.loads(partial.read_text())['outcomes'][0]['kind'] == 'stopped'
         closed.clear()
         mode = 'plain'
@@ -225,10 +229,44 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         for conflict in (root / 'new.json', partial):
             assert run('chat', '--session', str(conflict), '--jsonl', ok=False)[-1]['code'] == 'SessionConflict'
             assert conflict.read_text() == '外部写入'
+        mode = 'before_text'
+        end = run('chat', '--jsonl', '--timeout', '1', ok=False)[-1]
+        assert end['code'] == 'Timeout' and closed.wait(2)
+        assert end['timeout_phase'] == 'streaming_before_text' and end['first_text_ms'] is None
+        closed.clear()
         mode = 'stall'
-        assert run('chat', '--jsonl', '--timeout', '1', ok=False)[-1]['code'] == 'Timeout' and closed.wait(2)
+        end = run('chat', '--jsonl', '--timeout', '1', ok=False)[-1]
+        assert end['code'] == 'Timeout' and closed.wait(2)
+        assert end['timeout_phase'] == 'awaiting_headers'
         closed.clear()
         assert 'Timeout' in run('chat', '--timeout', '1', ok=False) and closed.wait(2)
+        closed.clear()
+        timed = root / 'timed.json'
+        end = run('chat', '--session', str(timed), '--jsonl', '--task-timeout', '1', ok=False)[-1]
+        assert end['code'] == 'TaskTimeout' and closed.wait(2)
+        assert end['timeout_phase'] == 'awaiting_headers'
+        last = json.loads(timed.read_text())['outcomes'][-1]
+        assert last['pause'] == 'task_timeout' and last['task']['elapsed_ms'] >= 1000
+        assert end['task']['elapsed_ms'] == last['task']['elapsed_ms']
+        if os.name == 'posix':
+            import pty
+            master, slave = pty.openpty()
+            try:
+                original = timed.read_bytes()
+                os.write(master, b'/continue\n/exit\n')
+                blocked = subprocess.run([cli, '--session', timed], stdin=slave, cwd=root, env=env,
+                                         capture_output=True, timeout=4, check=True)
+                assert b'TaskTimeout' in blocked.stderr and len(calls) == 1 and timed.read_bytes() == original
+                mode = 'plain'
+                os.write(master, b'/continue\n/exit\n')
+                subprocess.run([cli, '--session', timed, '--task-timeout', '10'], stdin=slave, cwd=root,
+                               env=env, capture_output=True, timeout=5, check=True)
+                resumed = json.loads(timed.read_text())['outcomes'][-1]
+                assert resumed['kind'] == 'complete' and resumed['task']['turns'] == 2 and len(calls) == 2
+                assert resumed['task']['elapsed_ms'] >= last['task']['elapsed_ms']
+            finally:
+                os.close(master)
+                os.close(slave)
         print('PASS: CLI streaming, overlapping blocks, skill selection, one-shot grants, denial, cancellation')
     finally:
         server.shutdown()
