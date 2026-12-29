@@ -3,7 +3,8 @@ const windows = @import("builtin").os.tag == .windows;
 const Io = std.Io;
 const Child = std.process.Child;
 const Allocator = std.mem.Allocator;
-const limit = 64 * 1024;
+const Capture = @import("command/capture.zig");
+pub const Manager = @import("command/manager.zig");
 
 pub const Environment = struct {
     path: []const u8 = "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -29,14 +30,14 @@ pub const Output = struct {
 
 // Start Windows children suspended: do not let the shell launch descendants
 // until it belongs to the job. POSIX spawn creates a separate process group.
-const Group = if (windows) struct {
+pub const Group = if (windows) struct {
     const w = std.os.windows;
     handle: w.HANDLE,
     extern "kernel32" fn CreateJobObjectW(?*anyopaque, ?[*:0]const u16) callconv(.winapi) ?w.HANDLE;
     extern "kernel32" fn AssignProcessToJobObject(w.HANDLE, w.HANDLE) callconv(.winapi) i32;
     extern "kernel32" fn TerminateJobObject(w.HANDLE, u32) callconv(.winapi) i32;
 
-    fn init(child: *Child) !Group {
+    pub fn init(child: *Child) !Group {
         const job = CreateJobObjectW(null, null) orelse return error.JobUnavailable;
         errdefer w.CloseHandle(job);
         if (AssignProcessToJobObject(job, child.id.?) == 0) return error.JobUnavailable;
@@ -44,59 +45,94 @@ const Group = if (windows) struct {
         return .{ .handle = job };
     }
 
-    fn stop(g: Group) void {
-        if (TerminateJobObject(g.handle, 1) == 0) std.log.err("Could not terminate command job", .{});
+    pub fn stop(g: Group) bool {
+        return TerminateJobObject(g.handle, 1) != 0;
     }
 
-    fn close(g: Group) void {
+    pub fn close(g: Group) bool {
         w.CloseHandle(g.handle);
+        return true;
     }
 } else struct {
     pid: std.posix.pid_t,
     verify_exit: bool = false,
 
-    fn init(child: *Child) !Group {
+    pub fn init(child: *Child) !Group {
         return .{ .pid = child.id.? };
     }
 
-    fn stop(g: *Group) void {
+    pub fn stop(g: *Group) bool {
         std.posix.kill(-g.pid, .KILL) catch |err| switch (err) {
             error.ProcessNotFound => {},
             // Darwin may return EPERM while a group leader is exiting. Verify
             // after reaping it, not while the exit status is still pending.
             error.PermissionDenied => g.verify_exit = true,
-            else => std.log.err("Could not terminate command group: {t}", .{err}),
+            else => return false,
         };
+        return true;
     }
 
-    fn close(g: Group) void {
-        if (!g.verify_exit) return;
-        if (std.posix.errno(std.posix.system.kill(-g.pid, @fromBackingInt(0))) != .SRCH)
-            std.log.err("Could not confirm command group termination", .{});
+    pub fn close(g: Group) bool {
+        return !g.verify_exit or std.posix.errno(std.posix.system.kill(-g.pid, @fromBackingInt(0))) == .SRCH;
     }
 };
 
+pub const Transcript = struct {
+    pipes: [2]Capture = .{ .{}, .{} },
+    mutex: Io.Mutex = .init,
+
+    fn append(self: *Transcript, io: Io, i: usize, bytes: []const u8) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.pipes[i].append(bytes);
+    }
+};
+
+pub fn drain(io: Io, child: *Child, transcript: *Transcript) !void {
+    // MultiReader can grow its buffers before handing back a full read.
+    // Re-arm fixed buffers instead: only the caller's deadline and cancellation
+    // limit execution, not the number of bytes written by the command.
+    var storage: [2]Io.Operation.Storage = undefined;
+    var batch = Io.Batch.init(&storage);
+    defer batch.cancel(io);
+    var buffers: [2][8192]u8 = undefined;
+    var vectors = [2][1][]u8{ .{&buffers[0]}, .{&buffers[1]} };
+    const files = [_]Io.File{ child.stdout.?, child.stderr.? };
+    for (files, 0..) |file, i| {
+        batch.addAt(@intCast(i), .{ .file_read_streaming = .{ .file = file, .data = &vectors[i] } });
+    }
+    var remaining: usize = files.len;
+    while (remaining != 0) {
+        try batch.awaitConcurrent(io, .none);
+        while (batch.next()) |op| {
+            const n = op.result.file_read_streaming catch |err| switch (err) {
+                error.EndOfStream => {
+                    remaining -= 1;
+                    continue;
+                },
+                else => return err,
+            };
+            const i = op.index;
+            transcript.append(io, i, buffers[i][0..n]);
+            batch.addAt(i, .{ .file_read_streaming = .{ .file = files[i], .data = &vectors[i] } });
+        }
+    }
+}
+
 fn collect(io: Io, arena: Allocator, child: *Child, done: *Io.Event) anyerror!Output {
     defer done.set(io);
-    var buffer: Io.File.MultiReader.Buffer(2) = undefined;
-    var streams: Io.File.MultiReader = undefined;
-    streams.init(arena, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
-    defer streams.deinit();
-    while (streams.fill(1024, .none)) |_| {
-        if (streams.reader(0).bufferedLen() > limit or streams.reader(1).bufferedLen() > limit) return error.OutputLimit;
-    } else |err| switch (err) {
-        error.EndOfStream => {},
-        else => return err,
-    }
-    try streams.checkAnyError();
-    const stdout = try streams.toOwnedSlice(0);
-    const stderr = try streams.toOwnedSlice(1);
+    var transcript: Transcript = .{};
+    try drain(io, child, &transcript);
+    const stdout = try transcript.pipes[0].finish(arena);
+    const stderr = try transcript.pipes[1].finish(arena);
     const protection = io.swapCancelProtection(.blocked);
     defer _ = io.swapCancelProtection(protection);
     return .{ .term = try child.wait(io), .stdout = stdout, .stderr = stderr };
 }
 
-pub fn run(io: Io, arena: Allocator, env: Environment, root: []const u8, command: []const u8, timeout: Io.Timeout) !Output {
+pub const Process = struct { child: Child, group: Group };
+
+pub fn spawn(io: Io, arena: Allocator, env: Environment, root: []const u8, command: []const u8) !Process {
     if (!std.fs.path.isAbsolute(root)) return error.InvalidProject;
     var vars = std.process.Environ.Map.init(arena);
     defer vars.deinit();
@@ -121,28 +157,35 @@ pub fn run(io: Io, arena: Allocator, env: Environment, root: []const u8, command
         .start_suspended = windows,
         .create_no_window = true,
     });
-    var group = Group.init(&child) catch |err| {
+    const group = Group.init(&child) catch |err| {
         child.kill(io);
         return err;
     };
-    defer group.close();
+    return .{ .child = child, .group = group };
+}
+
+pub fn run(io: Io, arena: Allocator, env: Environment, root: []const u8, command: []const u8, timeout: Io.Timeout) !Output {
+    const process = try spawn(io, arena, env, root, command);
+    var child = process.child;
+    var group = process.group;
+    defer if (!group.close()) std.log.err("Could not confirm command group termination", .{});
     defer child.kill(io);
     var done: Io.Event = .unset;
     var task = io.concurrent(collect, .{ io, arena, &child, &done }) catch |err| {
-        group.stop();
+        if (!group.stop()) std.log.err("Could not terminate command group", .{});
         return err;
     };
     // The supervisor controls the deadline even after both pipes have closed.
     done.waitTimeout(io, timeout) catch |err| {
-        group.stop();
+        if (!group.stop()) std.log.err("Could not terminate command group", .{});
         _ = task.cancel(io) catch {};
         return err;
     };
     const output = task.await(io) catch |err| {
-        group.stop();
+        if (!group.stop()) std.log.err("Could not terminate command group", .{});
         return err;
     };
-    if (windows) group.stop();
+    if (windows and !group.stop()) std.log.err("Could not terminate command group", .{});
     return output;
 }
 
@@ -161,7 +204,26 @@ test "shell reports stderr and exit status, bounds output and stops a silent pro
     try std.testing.expectEqualStrings("输出", output.stdout);
     try std.testing.expectEqualStrings("错误", output.stderr);
     try std.testing.expectEqual(7, output.term.exited);
-    try std.testing.expectError(error.OutputLimit, run(io, a, .{}, root, "head -c 70000 /dev/zero", timeout));
+    const verbose = try run(io, a, .{}, root,
+        \\printf '开始\n'; printf '警告\n' >&2
+        \\awk 'BEGIN { for(i=0;i<25000;i++) print "compile file", i }'
+        \\awk 'BEGIN { for(i=0;i<25000;i++) print "warning", i }' >&2
+        \\printf '完成'; printf '结束' >&2
+    , timeout);
+    try std.testing.expect(verbose.term.success());
+    try std.testing.expect(std.mem.startsWith(u8, verbose.stdout, "开始\n"));
+    try std.testing.expect(std.mem.endsWith(u8, verbose.stdout, "完成"));
+    try std.testing.expect(std.mem.startsWith(u8, verbose.stderr, "警告\n"));
+    try std.testing.expect(std.mem.endsWith(u8, verbose.stderr, "结束"));
+    for ([_][]const u8{ verbose.stdout, verbose.stderr }) |text| {
+        try std.testing.expect(text.len <= 6144);
+        try std.testing.expect(std.mem.find(u8, text, "已省略") != null);
+    }
     const short: Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(200) } };
+    try std.testing.expectError(error.Timeout, run(io, a, .{}, root, "yes compiling | cat", short));
     try std.testing.expectError(error.Timeout, run(io, a, .{}, root, "exec >/dev/null 2>&1; sleep 4", short));
+}
+
+test {
+    _ = Manager;
 }
