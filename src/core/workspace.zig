@@ -32,22 +32,31 @@ fn open(io: std.Io, root: []const u8, path: []const u8, iterate: bool) !Dir {
 }
 
 pub fn read(io: std.Io, a: Allocator, root: []const u8, path: []const u8) ![]const u8 {
+    return readLimited(io, a, root, path, 65536);
+}
+
+pub fn readForRange(io: std.Io, a: Allocator, root: []const u8, path: []const u8) ![]const u8 {
+    return readLimited(io, a, root, path, 4 * 1024 * 1024);
+}
+
+fn readLimited(io: std.Io, a: Allocator, root: []const u8, path: []const u8, limit: usize) ![]const u8 {
     try validate(path);
     const dir = try open(io, root, parent(path), false);
     defer dir.close(io);
-    return readAt(io, a, dir, std.fs.path.basename(path));
+    return readAt(io, a, dir, std.fs.path.basename(path), limit);
 }
 
-fn readAt(io: std.Io, a: Allocator, dir: Dir, leaf: []const u8) ![]const u8 {
+fn readAt(io: std.Io, a: Allocator, dir: Dir, leaf: []const u8, limit: usize) ![]const u8 {
     if ((try dir.statFile(io, leaf, .{ .follow_symlinks = false })).kind != .file) return error.InvalidPath;
     const file = try dir.openFile(io, leaf, .{ .follow_symlinks = false, .allow_directory = false });
     defer file.close(io);
     const stat = try file.stat(io);
     if (stat.kind != .file) return error.InvalidPath;
-    if (stat.size > 65536) return error.FileTooBig;
+    if (stat.size > limit) return error.FileTooBig;
     var reader = file.reader(io, &.{});
-    const bytes = try reader.interface.allocRemaining(a, .limited(65537));
+    const bytes = try reader.interface.allocRemaining(a, .limited(limit + 1));
     errdefer a.free(bytes);
+    if (bytes.len > limit) return error.FileTooBig;
     if (!std.unicode.utf8ValidateSlice(bytes) or std.mem.findScalar(u8, bytes, 0) != null) return error.BinaryFile;
     return bytes;
 }
@@ -124,7 +133,7 @@ pub fn save(io: std.Io, a: Allocator, root: []const u8, path: []const u8, baseli
         if (stat.kind != .file or stat.nlink != 1 or read_only) return error.UnsafeTarget;
         if (!windows) try atomic.file.setPermissions(io, .fromMode(stat.permissions.toMode() & 0o777));
         try atomic.file.sync(io);
-        const current = try readAt(io, a, dir, leaf);
+        const current = try readAt(io, a, dir, leaf, 65536);
         defer a.free(current);
         if (!std.mem.eql(u8, current, expected)) return error.FileChanged;
         try io.checkCancel();
