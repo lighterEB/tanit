@@ -89,7 +89,10 @@ pub fn run(j: anytype) !void {
         var approved = true;
         for (0..cost) |index| {
             round += 1;
-            const operation = if (req.batch) |batch| tools.Request{ .kind = .read, .path = batch.paths[index] } else req;
+            const operation = if (req.batch) |batch|
+                tools.Request{ .kind = .read, .path = batch.paths[index] }
+            else
+                req;
             if (!try j.ask(.{ .request = operation, .round = round, .id = call.id })) {
                 approved = false;
                 break;
@@ -106,12 +109,22 @@ pub fn run(j: anytype) !void {
         if (j.required_check) |check| {
             if (req.kind == .command and std.mem.eql(u8, req.script, check) and approved) {
                 j.verification = if (output.status == .success) .passed else .failed;
-            } else if (approved and (req.kind == .command or req.kind == .edit or req.kind == .create) and j.verification == .passed) {
+            } else if (approved and j.verification == .passed and
+                (req.kind == .command or req.kind == .edit or req.kind == .create))
+            {
                 j.verification = .stale;
             }
         }
-        const assistant = try (Message{ .role = .assistant, .content = j.round_text.items, .tool_calls = &[_]Call{call} }).clone(arena);
-        const result = Message{ .role = .tool, .tool_call_id = assistant.tool_calls.?[0].id, .content = try std.json.Stringify.valueAlloc(arena, output, .{}) };
+        const assistant = try (Message{
+            .role = .assistant,
+            .content = j.round_text.items,
+            .tool_calls = &[_]Call{call},
+        }).clone(arena);
+        const result = Message{
+            .role = .tool,
+            .tool_call_id = assistant.tool_calls.?[0].id,
+            .content = try std.json.Stringify.valueAlloc(arena, output, .{}),
+        };
         try j.publish(assistant, result);
         if (j.read_once != null) j.tools = false;
         j.builder.deinit(j.allocator);
@@ -126,7 +139,8 @@ pub fn run(j: anytype) !void {
         window.extend(j.messages, &.{ assistant, result }) catch |err| {
             if (!j.compact_results) return err;
             const pairs = transcript.items[j.messages.len - initial ..];
-            j.compacted = try @import("context.zig").rebalance(arena, &window, j.messages, j.pairs[0..j.published], pairs);
+            const originals = j.pairs[0..j.published];
+            j.compacted = try @import("context.zig").rebalance(arena, &window, j.messages, originals, pairs);
         };
     }
 }

@@ -22,7 +22,10 @@ pub const Message = struct {
             errdefer a.free(id);
             const name = try a.dupe(u8, call.function.name);
             errdefer a.free(name);
-            list[0] = .{ .id = id, .function = .{ .name = name, .arguments = try a.dupe(u8, call.function.arguments) } };
+            list[0] = .{
+                .id = id,
+                .function = .{ .name = name, .arguments = try a.dupe(u8, call.function.arguments) },
+            };
             copy.tool_calls = list;
         }
         return copy;
@@ -78,7 +81,8 @@ pub const Config = struct {
         try self.network.validate();
         if (self.requires_key and self.key.len == 0) return error.MissingKey;
         if (self.endpoint.len == 0) return error.MissingEndpoint;
-        if (std.mem.findAny(u8, self.endpoint, " \r\n\t") != null or std.mem.findAny(u8, self.key, "\r\n") != null) return error.InvalidConfig;
+        if (std.mem.findAny(u8, self.endpoint, " \r\n\t") != null) return error.InvalidConfig;
+        if (std.mem.findAny(u8, self.key, "\r\n") != null) return error.InvalidConfig;
         const uri = std.Uri.parse(self.endpoint) catch return error.InvalidConfig;
         if (uri.user != null or uri.password != null or uri.fragment != null) return error.InvalidConfig;
         if (uri.query != null) return error.QueryNotAllowed;
@@ -86,7 +90,8 @@ pub const Config = struct {
         const host = std.Io.net.HostName.fromUri(uri, &buf) catch return error.InvalidConfig;
         if (!std.mem.eql(u8, uri.scheme, "https")) {
             if (!std.mem.eql(u8, uri.scheme, "http")) return error.InvalidConfig;
-            if (!std.mem.eql(u8, host.bytes, "127.0.0.1") and !std.mem.eql(u8, host.bytes, "localhost")) return error.InsecureEndpoint;
+            const loopback = std.mem.eql(u8, host.bytes, "127.0.0.1") or std.mem.eql(u8, host.bytes, "localhost");
+            if (!loopback) return error.InsecureEndpoint;
         }
         return uri;
     }
@@ -121,7 +126,13 @@ const Chunk = struct {
     } = null,
 };
 
-fn consume(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Reader, sink: anytype, builder: *calls.Builder) !?calls.Call {
+fn consume(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    reader: *std.Io.Reader,
+    sink: anytype,
+    builder: *calls.Builder,
+) !?calls.Call {
     var events = Events.init(allocator);
     defer events.deinit();
     var received = false;
@@ -132,7 +143,8 @@ fn consume(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Reader, sin
             if (builder.seen) return error.IncompleteToolCall;
             return if (received) null else error.EmptyResponse;
         }
-        const parsed = std.json.parseFromSlice(Chunk, allocator, data, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+        const parsed = std.json.parseFromSlice(Chunk, allocator, data, options) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.InvalidStream,
         };
@@ -172,11 +184,18 @@ fn consume(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Reader, sin
 
 // Only the optional accounting event may follow a finished choice. Never
 // let a missing trailer hold up a reply or a tool approval indefinitely.
-fn readTrailer(io: std.Io, allocator: std.mem.Allocator, events: *Events, reader: *std.Io.Reader, done: *std.Io.Event) ?Usage {
+fn readTrailer(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    events: *Events,
+    reader: *std.Io.Reader,
+    done: *std.Io.Event,
+) ?Usage {
     defer done.set(io);
     const data = events.next(reader) catch return null;
     if (std.mem.eql(u8, data, "[DONE]")) return null;
-    const parsed = std.json.parseFromSlice(Chunk, allocator, data, .{ .ignore_unknown_fields = true }) catch return null;
+    const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+    const parsed = std.json.parseFromSlice(Chunk, allocator, data, options) catch return null;
     defer parsed.deinit();
     const choices = parsed.value.choices orelse return null;
     if (choices.len != 0 or parsed.value.@"error" != null) return null;
@@ -194,20 +213,36 @@ fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, read
     return task.await(io);
 }
 
-pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []const u8, model: []const u8, messages: []const Message, start: usize, sink: anytype) !?calls.Call {
+pub fn stream(
+    io: std.Io,
+    allocator: std.mem.Allocator,
+    uri: std.Uri,
+    key: []const u8,
+    model: []const u8,
+    messages: []const Message,
+    start: usize,
+    sink: anytype,
+) !?calls.Call {
     const native = @import("native.zig");
-    const catalog: ?@import("tools.zig").Catalog = if (sink.tools) .{ .read_once = sink.read_once, .enabled = sink.enabled, .batch_read = sink.batch_read } else null;
-    const body = if (sink.protocol != .chat) try native.encode(allocator, sink.protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning) else try std.json.Stringify.valueAlloc(allocator, .{
-        .model = model,
-        .messages = messages,
-        .stream = true,
-        .reasoning_effort = sink.reasoning,
-        .max_tokens = if (sink.reasoning == null) sink.max_output_tokens else null,
-        .max_completion_tokens = if (sink.reasoning != null) sink.max_output_tokens else null,
-        .stream_options = if (sink.include_usage) .{ .include_usage = true } else null,
-        .tools = catalog,
-        .parallel_tool_calls = if (sink.tools) @as(?bool, false) else null,
-    }, .{ .emit_null_optional_fields = false });
+    const catalog: ?@import("tools.zig").Catalog = if (sink.tools) .{
+        .read_once = sink.read_once,
+        .enabled = sink.enabled,
+        .batch_read = sink.batch_read,
+    } else null;
+    const body = if (sink.protocol != .chat)
+        try native.encode(allocator, sink.protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning)
+    else
+        try std.json.Stringify.valueAlloc(allocator, .{
+            .model = model,
+            .messages = messages,
+            .stream = true,
+            .reasoning_effort = sink.reasoning,
+            .max_tokens = if (sink.reasoning == null) sink.max_output_tokens else null,
+            .max_completion_tokens = if (sink.reasoning != null) sink.max_output_tokens else null,
+            .stream_options = if (sink.include_usage) .{ .include_usage = true } else null,
+            .tools = catalog,
+            .parallel_tool_calls = if (sink.tools) @as(?bool, false) else null,
+        }, .{ .emit_null_optional_fields = false });
     defer allocator.free(body);
     const request = try network.Request.send(allocator, io, sink.network, uri, sink.protocol, key, body);
     defer request.destroy();
@@ -219,7 +254,8 @@ pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []con
     }
     if (response.content_type) |content_type| {
         var parts = std.mem.splitScalar(u8, content_type, ';');
-        if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, parts.first(), " \t"), "text/event-stream")) return error.InvalidStream;
+        const media_type = std.mem.trim(u8, parts.first(), " \t");
+        if (!std.ascii.eqlIgnoreCase(media_type, "text/event-stream")) return error.InvalidStream;
     }
     var buffer: [8192]u8 = undefined;
     const reader = request.reader(response, &buffer);
@@ -233,15 +269,29 @@ pub fn stream(io: std.Io, allocator: std.mem.Allocator, uri: std.Uri, key: []con
 test "partial text survives truncation, broken streams and provider errors" {
     const prefix = ": ping\r\n\r\ndata: {\"choices\":[\r\ndata: {\"delta\":{\"content\":\"你好\"}}]}\r\n\r\n";
     const cases = [_]struct { tail: []const u8, failure: ?anyerror, usage: ?Usage = null }{
-        .{ .tail = "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":0,\"total_tokens\":-1}}\n\n", .failure = error.Truncated, .usage = .{ .prompt_tokens = 7, .completion_tokens = 0 } },
-        .{ .tail = "data: {\"choices\":[],\"usage\":{\"total_tokens\":19}}\n\ndata: [DONE]\n\n", .failure = null, .usage = .{ .total_tokens = 19 } },
+        .{
+            .tail = "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\n" ++
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":7," ++
+                "\"completion_tokens\":0,\"total_tokens\":-1}}\n\n",
+            .failure = error.Truncated,
+            .usage = .{ .prompt_tokens = 7, .completion_tokens = 0 },
+        },
+        .{
+            .tail = "data: {\"choices\":[],\"usage\":{\"total_tokens\":19}}\n\ndata: [DONE]\n\n",
+            .failure = null,
+            .usage = .{ .total_tokens = 19 },
+        },
         .{ .tail = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: {broken\n\n", .failure = null },
         .{ .tail = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n", .failure = null },
         .{ .tail = "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\n", .failure = error.Truncated },
         .{ .tail = "data: {\"error\":{\"message\":\"failed\"}}\n\n", .failure = error.ProviderError },
         .{ .tail = "data: {broken\n\n", .failure = error.InvalidStream },
         .{ .tail = "data: [DO", .failure = error.EndOfStream },
-        .{ .tail = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\"}]}}]}\n\ndata: [DONE]\n\n", .failure = error.IncompleteToolCall },
+        .{
+            .tail = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\"}]}}]}\n\n" ++
+                "data: [DONE]\n\n",
+            .failure = error.IncompleteToolCall,
+        },
     };
     const Output = struct {
         include_usage: bool = true,
@@ -263,7 +313,9 @@ test "partial text survives truncation, broken streams and provider errors" {
         var builder: calls.Builder = .{};
         defer builder.deinit(std.testing.allocator);
         const result = consume(std.testing.io, std.testing.allocator, &reader, &output, &builder);
-        if (case.failure) |err| try std.testing.expectError(err, result) else try std.testing.expect(try result == null);
+        if (case.failure) |err| {
+            try std.testing.expectError(err, result);
+        } else try std.testing.expect(try result == null);
         try std.testing.expectEqualStrings("你好", output.bytes.items);
         try std.testing.expectEqualDeep(case.usage, output.usage);
     }

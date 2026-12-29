@@ -4,78 +4,10 @@ const workspace = @import("workspace.zig");
 const Allocator = std.mem.Allocator;
 const command = @import("command.zig");
 const search = @import("search.zig");
-const path_field = .{ .type = "string", .description = "Project-relative path with / separators" };
-const text_field = .{ .type = "string" };
-
-fn function(comptime name: []const u8, comptime description: []const u8, comptime fields: anytype) @TypeOf(.{
-    .type = "function",
-    .function = .{ .name = name, .description = description, .parameters = .{ .type = "object", .properties = fields, .required = std.meta.fieldNames(@TypeOf(fields)), .additionalProperties = false } },
-}) {
-    return .{
-        .type = "function",
-        .function = .{ .name = name, .description = description, .parameters = .{ .type = "object", .properties = fields, .required = std.meta.fieldNames(@TypeOf(fields)), .additionalProperties = false } },
-    };
-}
-
-pub const Kind = enum { read, search, edit, create, command };
-pub const Enabled = std.EnumSet(Kind);
-
-pub fn signature(name: []const u8) ?[]const u8 {
-    if (std.mem.eql(u8, name, "read_files")) return "read_files(paths)";
-    inline for (definitions) |def| {
-        if (std.mem.eql(u8, name, def.function.name)) {
-            comptime var args: []const u8 = "";
-            inline for (def.function.parameters.required, 0..) |key, i| args = args ++ (if (i == 0) "" else ", ") ++ key;
-            return def.function.name ++ "(" ++ args ++ ")";
-        }
-    }
-    return null;
-}
-
-pub const definitions = .{
-    function("read_file", "Read approved UTF-8 file, max 64 KiB.", .{ .path = path_field }),
-    function("search_project", "Approved literal search. Skips hidden paths, links and dependencies.", .{ .mode = .{ .type = "string", .@"enum" = .{ "filename", "content" } }, .query = text_field }),
-    function("edit_file", "Replace one unique literal in a file read this turn. Read again after an edit or command. Approval required.", .{ .path = path_field, .old_text = text_field, .new_text = text_field }),
-    function("create_file", "Create approved UTF-8 file. Existing parent, no overwrite.", .{ .path = path_field, .content = text_field }),
-    function("run_command", if (@import("builtin").os.tag == .windows) "Approved cmd.exe, project cwd, no stdin/background jobs, 60s." else "Approved /bin/sh, project cwd, no stdin/background jobs, 60s.", .{ .command = text_field }),
-};
-
-pub const read_files = function("read_files", "Read 2-4 independent UTF-8 project files concurrently. Each path requires approval and consumes one operation.", .{ .paths = .{ .type = "array", .items = path_field, .minItems = 2, .maxItems = 4, .uniqueItems = true } });
-
-/// Advertise the same subset across protocols. A schema is not permission to execute a tool.
-pub const Catalog = struct {
-    read_once: ?[]const u8,
-    enabled: Enabled = .full,
-    batch_read: bool = false,
-
-    const Read = struct {
-        name: []const u8 = "read_file",
-        description: []const u8 = "Read the specified project file exactly once.",
-        parameters: struct {
-            type: []const u8 = "object",
-            properties: struct { path: struct { type: []const u8 = "string", @"enum": [1][]const u8 } },
-            required: [1][]const u8 = .{"path"},
-            additionalProperties: bool = false,
-        },
-    };
-
-    pub fn singleRead(path: []const u8) Read {
-        return .{ .parameters = .{ .properties = .{ .path = .{ .@"enum" = .{path} } } } };
-    }
-
-    pub fn jsonStringify(self: Catalog, out: *std.json.Stringify) !void {
-        try out.beginArray();
-        if (self.read_once) |path| {
-            try out.write(.{ .type = "function", .function = singleRead(path) });
-        } else {
-            if (self.batch_read) try out.write(read_files);
-            inline for (definitions, 0..) |definition, i| {
-                if (self.enabled.contains(@fromBackingInt(i))) try out.write(definition);
-            }
-        }
-        try out.endArray();
-    }
-};
+pub const Catalog = @import("tools/catalog.zig");
+pub const Kind = Catalog.Kind;
+pub const Enabled = Catalog.Enabled;
+pub const signature = Catalog.signature;
 
 pub const Request = struct {
     kind: Kind,
@@ -90,7 +22,8 @@ pub const Request = struct {
         const f = call.function;
         const options: std.json.ParseOptions = .{ .allocate = .alloc_always };
         if (std.mem.eql(u8, f.name, "read_files")) {
-            const args = try std.json.parseFromSliceLeaky(struct { paths: []const []const u8 }, arena, f.arguments, options);
+            const Batch = struct { paths: []const []const u8 };
+            const args = try std.json.parseFromSliceLeaky(Batch, arena, f.arguments, options);
             if (args.paths.len < 2) return error.InvalidToolCall;
             const batch = try arena.create(@import("read_batch.zig"));
             batch.* = .{};
@@ -107,7 +40,14 @@ pub const Request = struct {
             if (args.command.len > 4096 or std.mem.trim(u8, args.command, " ").len == 0) return error.InvalidToolCall;
             var chars = (try std.unicode.Utf8View.init(args.command)).iterator();
             while (chars.nextCodepoint()) |ch| switch (ch) {
-                0...31, 127...159, 0x061c, 0x200b...0x200f, 0x2028...0x202e, 0x2066...0x2069, 0xfeff => return error.InvalidToolCall,
+                0...31,
+                127...159,
+                0x061c,
+                0x200b...0x200f,
+                0x2028...0x202e,
+                0x2066...0x2069,
+                0xfeff,
+                => return error.InvalidToolCall,
                 else => {},
             };
             return .{ .kind = .command, .script = args.command };
@@ -116,14 +56,17 @@ pub const Request = struct {
             const args = try std.json.parseFromSliceLeaky(struct { path: []const u8 }, arena, f.arguments, options);
             break :blk .{ .kind = .read, .path = args.path };
         } else if (std.mem.eql(u8, f.name, "edit_file")) blk: {
-            const args = try std.json.parseFromSliceLeaky(struct { path: []const u8, old_text: []const u8, new_text: []const u8 }, arena, f.arguments, options);
+            const Edit = struct { path: []const u8, old_text: []const u8, new_text: []const u8 };
+            const args = try std.json.parseFromSliceLeaky(Edit, arena, f.arguments, options);
             break :blk .{ .kind = .edit, .path = args.path, .before = args.old_text, .after = args.new_text };
         } else if (std.mem.eql(u8, f.name, "create_file")) blk: {
-            const args = try std.json.parseFromSliceLeaky(struct { path: []const u8, content: []const u8 }, arena, f.arguments, options);
+            const Create = struct { path: []const u8, content: []const u8 };
+            const args = try std.json.parseFromSliceLeaky(Create, arena, f.arguments, options);
             break :blk .{ .kind = .create, .path = args.path, .after = args.content };
         } else return error.UnknownTool;
         try workspace.validate(req.path);
-        if (req.before.len > 65536 or req.after.len > 65536 or std.mem.findScalar(u8, req.after, 0) != null) return error.InvalidToolCall;
+        if (req.before.len > 65536 or req.after.len > 65536) return error.InvalidToolCall;
+        if (std.mem.findScalar(u8, req.after, 0) != null) return error.InvalidToolCall;
         return req;
     }
 };
@@ -162,7 +105,11 @@ pub const Context = struct {
                 const changed = try workspace.replaceOnce(arena, baseline, req.before, req.after);
                 const offset = std.mem.find(u8, baseline, req.before).?;
                 const line = 1 + std.mem.countScalar(u8, baseline[0..offset], '\n');
-                const receipt = try arena.print("第 {d} 行起，已替换一处：\n- {s}\n+ {s}", .{ line, try excerpt(arena, req.before, 768), try excerpt(arena, req.after, 768) });
+                const receipt = try arena.print("第 {d} 行起，已替换一处：\n- {s}\n+ {s}", .{
+                    line,
+                    try excerpt(arena, req.before, 768),
+                    try excerpt(arena, req.after, 768),
+                });
                 _ = ctx.reads.remove(req.path);
                 try workspace.save(io, arena, root, req.path, baseline, changed);
                 return receipt;
@@ -177,17 +124,25 @@ pub const Context = struct {
     pub fn execute(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) !Result {
         if (req.kind == .command) {
             ctx.reads.clearRetainingCapacity();
-            const output = command.run(io, arena, ctx.env, root, req.script, .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(60) } }) catch |err| return .{ .status = .failed, .text = switch (err) {
-                error.OutOfMemory, error.Canceled => return err,
-                error.Timeout => "命令超过 60 秒，已请求终止。",
-                error.OutputLimit => "命令输出超过 64 KiB，已请求终止。",
-                else => "无法启动或读取命令，请检查项目路径与系统权限。",
-            } };
+            const timeout: std.Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(60) } };
+            const output = command.run(io, arena, ctx.env, root, req.script, timeout) catch |err| return .{
+                .status = .failed,
+                .text = switch (err) {
+                    error.OutOfMemory, error.Canceled => return err,
+                    error.Timeout => "命令超过 60 秒，已请求终止。",
+                    error.OutputLimit => "命令输出超过 64 KiB，已请求终止。",
+                    else => "无法启动或读取命令，请检查项目路径与系统权限。",
+                },
+            };
             const status = switch (output.term) {
                 .exited => |code| try arena.print("退出码：{d}", .{code}),
                 else => "命令异常终止",
             };
-            const text = try arena.print("{s}\n标准输出：\n{s}\n标准错误：\n{s}", .{ status, try printable(arena, output.stdout), try printable(arena, output.stderr) });
+            const text = try arena.print("{s}\n标准输出：\n{s}\n标准错误：\n{s}", .{
+                status,
+                try printable(arena, output.stdout),
+                try printable(arena, output.stderr),
+            });
             return .{ .status = if (output.term.success()) .success else .failed, .text = text };
         }
         const text = ctx.apply(req, io, arena, root) catch |err| return .{ .status = .failed, .text = switch (err) {

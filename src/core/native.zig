@@ -3,15 +3,15 @@ const provider = @import("provider.zig");
 const calls = @import("calls.zig");
 const Allocator = std.mem.Allocator;
 
-fn writeTool(json: *std.json.Stringify, anthropic: bool, f: anytype) !void {
-    if (anthropic) {
-        try json.write(.{ .name = f.name, .description = f.description, .input_schema = f.parameters });
-    } else {
-        try json.write(.{ .type = "function", .name = f.name, .description = f.description, .parameters = f.parameters });
-    }
-}
-
-pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, messages: []const provider.Message, tools: ?@import("tools.zig").Catalog, max_output_tokens: ?u32, reasoning: ?provider.Reasoning) ![]u8 {
+pub fn encode(
+    a: Allocator,
+    protocol: provider.Protocol,
+    model: []const u8,
+    messages: []const provider.Message,
+    tools: ?@import("tools.zig").Catalog,
+    max_output_tokens: ?u32,
+    reasoning: ?provider.Reasoning,
+) ![]u8 {
     const anthropic = protocol == .anthropic;
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
@@ -50,15 +50,22 @@ pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, mess
                 if (m.content.len == 0) {
                     try json.write(.{ .role = "assistant", .content = .{block} });
                 } else {
-                    try json.write(.{ .role = "assistant", .content = .{ .{ .type = "text", .text = m.content }, block } });
+                    const text = .{ .type = "text", .text = m.content };
+                    try json.write(.{ .role = "assistant", .content = .{ text, block } });
                 }
             } else {
                 if (m.content.len != 0) try json.write(.{ .role = m.role, .content = m.content });
-                try json.write(.{ .type = "function_call", .call_id = c.id, .name = c.function.name, .arguments = c.function.arguments });
+                try json.write(.{
+                    .type = "function_call",
+                    .call_id = c.id,
+                    .name = c.function.name,
+                    .arguments = c.function.arguments,
+                });
             }
         } else if (m.tool_call_id) |id| {
             if (anthropic) {
-                try json.write(.{ .role = "user", .content = .{.{ .type = "tool_result", .tool_use_id = id, .content = m.content }} });
+                const result = .{ .type = "tool_result", .tool_use_id = id, .content = m.content };
+                try json.write(.{ .role = "user", .content = .{result} });
             } else {
                 try json.write(.{ .type = "function_call_output", .call_id = id, .output = m.content });
             }
@@ -67,16 +74,7 @@ pub fn encode(a: Allocator, protocol: provider.Protocol, model: []const u8, mess
     try json.endArray();
     if (tools) |catalog| {
         try json.objectField("tools");
-        try json.beginArray();
-        if (catalog.read_once) |path| {
-            try writeTool(&json, anthropic, @import("tools.zig").Catalog.singleRead(path));
-        } else {
-            if (catalog.batch_read) try writeTool(&json, anthropic, @import("tools.zig").read_files.function);
-            inline for (@import("tools.zig").definitions, 0..) |definition, i| {
-                if (catalog.enabled.contains(@fromBackingInt(i))) try writeTool(&json, anthropic, definition.function);
-            }
-        }
-        try json.endArray();
+        try catalog.write(&json, if (anthropic) .anthropic else .responses);
         if (anthropic) {
             try json.objectField("tool_choice");
             try json.write(.{ .type = "auto", .disable_parallel_tool_use = true });
@@ -97,13 +95,19 @@ pub const Tokens = struct {
     cache_read_input_tokens: ?u64 = null,
 
     pub fn report(t: Tokens, usage: *provider.Usage, sink: anytype) void {
-        if (t.input_tokens) |n| usage.prompt_tokens = n +| (t.cache_creation_input_tokens orelse 0) +| (t.cache_read_input_tokens orelse 0);
-        if (t.input_tokens != null) usage.input_includes_cache = if (t.cache_creation_input_tokens != null or t.cache_read_input_tokens != null) true else null;
+        if (t.input_tokens) |n| {
+            const created = t.cache_creation_input_tokens;
+            const cached = t.cache_read_input_tokens;
+            usage.prompt_tokens = n +| (created orelse 0) +| (cached orelse 0);
+            usage.input_includes_cache = if (created != null or cached != null) true else null;
+        }
         if (t.output_tokens) |n| usage.completion_tokens = n;
         if (t.total_tokens) |total| {
             usage.total_tokens = total;
             usage.total_derived = null;
-        } else if ((usage.total_tokens == null or usage.total_derived == true) and usage.prompt_tokens != null and usage.completion_tokens != null) {
+        } else if ((usage.total_tokens == null or usage.total_derived == true) and
+            usage.prompt_tokens != null and usage.completion_tokens != null)
+        {
             usage.total_tokens = std.math.add(u64, usage.prompt_tokens.?, usage.completion_tokens.?) catch null;
             usage.total_derived = if (usage.total_tokens != null) true else null;
         }
@@ -118,7 +122,8 @@ pub fn consume(comptime Adapter: type, io: std.Io, a: Allocator, reader: *std.Io
     while (true) {
         try io.checkCancel();
         const data = try events.next(reader);
-        const parsed = std.json.parseFromSlice(Adapter.Event, a, data, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+        const parsed = std.json.parseFromSlice(Adapter.Event, a, data, options) catch |err| switch (err) {
             error.OutOfMemory => return err,
             else => return error.InvalidStream,
         };
@@ -136,16 +141,26 @@ test "native calls reject mixed identities, parallel use and unfinished streams"
         pub fn reportUsage(_: *@This(), _: provider.Usage) void {}
         pub fn append(_: *@This(), _: []const u8) !void {}
     };
-    const response = "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"call1\",\"name\":\"read_file\"}}\n\n";
-    const message = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read_file\",\"input\":{\"path\":\"a\"}}}\n\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+    const response = "data: {\"type\":\"response.output_item.added\",\"output_index\":1," ++
+        "\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"call1\",\"name\":\"read_file\"}}\n\n";
+    const message = "data: {\"type\":\"content_block_start\",\"index\":0," ++
+        "\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read_file\"," ++
+        "\"input\":{\"path\":\"a\"}}}\n\n" ++
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n";
+    const mixed = "data: {\"type\":\"response.function_call_arguments.delta\"," ++
+        "\"output_index\":1,\"item_id\":\"fc2\",\"delta\":\"{}\"}\n\n";
+    const completed = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    const parallel = "data: {\"type\":\"content_block_start\",\"index\":1," ++
+        "\"content_block\":{\"type\":\"tool_use\"}}\n\n";
+    const unfinished = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n";
     const Responses = @import("responses.zig");
     const Messages = @import("anthropic.zig");
     inline for (.{
-        .{ Responses, response ++ "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"item_id\":\"fc2\",\"delta\":\"{}\"}\n\n", error.InvalidToolCall },
+        .{ Responses, response ++ mixed, error.InvalidToolCall },
         .{ Responses, response ++ response, error.ParallelCalls },
-        .{ Responses, response ++ "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n", error.IncompleteToolCall },
-        .{ Messages, message ++ "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\"}}\n\n", error.ParallelCalls },
-        .{ Messages, message ++ "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n", error.EndOfStream },
+        .{ Responses, response ++ completed, error.IncompleteToolCall },
+        .{ Messages, message ++ parallel, error.ParallelCalls },
+        .{ Messages, message ++ unfinished, error.EndOfStream },
     }) |case| {
         var reader = std.Io.Reader.fixed(case[1]);
         var sink: Sink = .{};
