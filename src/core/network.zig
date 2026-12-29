@@ -43,6 +43,23 @@ pub const Request = struct {
         key: []const u8,
         body: ?[]const u8,
     ) !*Request {
+        return sendOnce(a, io, settings, uri, .{ .provider = protocol }, key, body);
+    }
+
+    pub const Kind = union(enum) {
+        provider: Protocol,
+        mcp: struct { version: ?[]const u8, session: ?[]const u8 },
+    };
+
+    pub fn sendOnce(
+        a: Allocator,
+        io: Io,
+        settings: Settings,
+        uri: std.Uri,
+        kind: Kind,
+        key: []const u8,
+        body: ?[]const u8,
+    ) !*Request {
         var arena = std.heap.ArenaAllocator.init(a);
         defer arena.deinit();
         var buf: [Host.max_len]u8 = undefined;
@@ -50,10 +67,10 @@ pub const Request = struct {
         const secure = std.mem.eql(u8, uri.scheme, "https");
         const port = uri.port orelse @as(u16, if (secure) 443 else 80);
         const proxy = try settings.route(arena.allocator(), host, uri.scheme, port);
-        if (proxy == null) return transmit(a, io, settings, uri, protocol, key, body, host, port, secure, null, null);
+        if (proxy == null) return transmit(a, io, settings, uri, kind, key, body, host, port, secure, null, null);
         var done: Io.Event = .unset;
         var task = try io.concurrent(transmit, .{
-            a, io, settings, uri, protocol, key, body, host, port, secure, proxy, &done,
+            a, io, settings, uri, kind, key, body, host, port, secure, proxy, &done,
         });
         done.waitTimeout(io, timeout) catch |err| {
             if (task.cancel(io)) |req| req.destroy() else |_| {}
@@ -67,7 +84,7 @@ pub const Request = struct {
         io: Io,
         settings: Settings,
         uri: std.Uri,
-        protocol: Protocol,
+        kind: Kind,
         key: []const u8,
         body: ?[]const u8,
         host: Host,
@@ -95,25 +112,29 @@ pub const Request = struct {
         self.http = httpReader(&self.input.interface);
         if (secure) {
             if (proxy != null) try self.tunnel(settings, host, port);
-            try self.startTls(host);
+            try self.startTls(host, kind == .mcp);
             writer = &self.tls.writer;
             self.http = httpReader(&self.tls.reader);
         }
         try io.checkCancel();
-        try writer.writeAll(if (body == null) "GET " else "POST ");
+        try writer.writeAll(if (body != null) "POST " else if (kind == .mcp) "DELETE " else "GET ");
         try uri.writeToStream(writer, .{ .scheme = self.forward, .authority = self.forward, .path = true });
         try writer.writeAll(" HTTP/1.1\r\nHost: ");
         try uri.writeToStream(writer, .{ .authority = true });
         try writer.writeAll("\r\nConnection: close\r\nAccept-Encoding: identity\r\n");
         if (self.forward) try self.proxyAuth(settings);
-        if (protocol == .anthropic) {
+        if (kind == .mcp) {
+            if (kind.mcp.version) |v| try writer.print("MCP-Protocol-Version: {s}\r\n", .{v});
+            if (kind.mcp.session) |id| try writer.print("Mcp-Session-Id: {s}\r\n", .{id});
+        }
+        if (kind == .provider and kind.provider == .anthropic) {
             try writer.writeAll("anthropic-version: 2023-06-01\r\n");
             if (key.len != 0) try writer.print("x-api-key: {s}\r\n", .{key});
         } else if (key.len != 0) try writer.print("Authorization: Bearer {s}\r\n", .{key});
         if (body) |payload| {
             try writer.print(
-                "Content-Type: application/json\r\nAccept: text/event-stream\r\nContent-Length: {d}\r\n\r\n",
-                .{payload.len},
+                "Content-Type: application/json\r\nAccept: {s}\r\nContent-Length: {d}\r\n\r\n",
+                .{ if (kind == .mcp) "application/json, text/event-stream" else "text/event-stream", payload.len },
             );
             try writer.writeAll(payload);
         } else try writer.writeAll("\r\n");
@@ -147,7 +168,7 @@ pub const Request = struct {
         if (head.status != .ok) return error.ProxyTunnelRejected;
     }
 
-    fn startTls(self: *Request, host: Host) !void {
+    fn startTls(self: *Request, host: Host, diagnose: bool) !void {
         const now = Io.Clock.real.now(self.io);
         var roots: std.crypto.Certificate.Bundle = .empty;
         defer roots.deinit(self.allocator);
@@ -166,6 +187,7 @@ pub const Request = struct {
             .ssl_key_log = null,
         }) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
+            error.CertificateHostMismatch, error.CertificateExpired, error.TlsCertificateNotVerified => return if (diagnose) err else error.TlsInitializationFailed,
             else => return error.TlsInitializationFailed,
         };
     }
