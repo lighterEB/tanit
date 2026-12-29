@@ -9,7 +9,7 @@ The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS,
 | `src/main.zig` | Window and app lifetime, startup configuration, and initial conversation |
 | `src/config.zig`, `src/config/storage.zig` | Runtime profiles and startup precedence; secret-free disk schema, migration backup and atomic publication |
 | `src/ui/settings.zig` | Settings navigation, profile editing, isolated connection test, and background save |
-| `src/ui/workbench.zig` | Responsive sidebar, threads, centered launcher, quick prompts, Markdown timeline, and status messages |
+| `src/ui/workbench.zig`, `src/ui/runtime_panel.zig` | Responsive sidebar, threads, centered launcher, quick prompts, Markdown timeline, recovery/continuation bar, status messages and right-hand workflow panel (Roles, Skills, MCP, Background Tasks, Workspace Changes). |
 | `src/ui/composer.zig` | Shared model ID popover, multiline input, send and stop controls |
 | `src/ui/theme.zig` | Moonstone and Obsidian palettes, NanoUI theme and focus colors |
 | `src/core/network.zig`, `src/core/network/proxy.zig` | HTTP and TLS transport; independent route snapshots, bypass policy and platform proxy selection |
@@ -26,18 +26,36 @@ The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS,
 | `src/core/sse.zig` | SSE event framing independent of network read boundaries |
 | `src/core/discovery.zig` | Cancellable same-service model listing; owns URL, credential copy and results until dismissed. Rejects redirects and limits the JSON body to 1 MiB. |
 
+### Host-agnostic runtime (`src/runtime.zig`, `src/runtime/`)
+
+`src/runtime/` sits between the primitive modules in `src/core/` and the thin hosts in `src/cli/` and `src/ui/`.
+It contains no `File.stdin`/`File.stdout`/`File.stderr` access, no NanoUI imports, and no CLI argument parsing.
+Shared user-configuration directory names relative to `HOME` live in `src/core/paths.zig`.
+
+| Module | Responsibility |
+| --- | --- |
+| `src/runtime.zig` | Umbrella module re-exporting runtime APIs and core workflow primitives for hosts and tests. |
+| `runtime/turn.zig` | Turn execution loop offering both non-blocking `Runner` (`start`/`poll`/`decide`/`cancel`/`checkpointSaved`) and blocking `run`, emitting structured `Event` values and delegating approvals through `Host`/`EventSink`. |
+| `runtime/controller.zig` | Per-thread runtime facade owning permissions, skills, tracking, brief, optional background `Manager`, MCP connection jobs, async workspace baselines and `Turn.Runner`. |
+| `runtime/store.zig` | Desktop multi-thread session store (`sessions.json`) sharing `core/session.zig` validation, persisting optional `role`/`brief`/`changes` without restoring grants, and flushing urgent tool-pair/turn-end checkpoints immediately. |
+| `runtime/workflow.zig` | Load user instructions, role constraints, directory guidance, model policy and literal templates; map timeout phases and shared runtime errors to canonical Simplified Chinese text. |
+| `runtime/session.zig` | Persistent snapshot locking, create-only/atomic publication and incremental `.pending` checkpoints. |
+| `runtime/brief.zig`, `runtime/handoff.zig` | User-authored task brief entries/excerpts and bounded wire-only continuation handoffs. |
+| `runtime/skills.zig`, `runtime/agents.zig`, `runtime/mcp.zig` | Session skill switches/queues, user role CRUD without symlink traversal, and MCP config/connection lifecycle. |
+| `runtime/recovery.zig`, `runtime/changes.zig` | Structured paused-task write inspection, disk comparison and workspace baseline drift analysis. |
+
 ### Headless host
 
-`src/cli.zig` assembles one chat independent of NanoUI. A command argument or a pipe sends a single turn.
+`src/cli.zig` is a thin console host over `src/runtime/`. A command argument or a pipe sends a single turn.
 An interactive terminal retains the chat and session lock. Explicit project guidance is added once per invocation.
 
 | Under `src/cli/` | Responsibility |
 | --- | --- |
-| `options.zig` | Parse options and reject incompatible permissions and budgets. |
-| `terminal.zig`, `brief.zig` | Handle interactive input, local commands, brief edits and explicit disclosure. |
-| `turn.zig`, `approval.zig` | Give each turn a fresh deadline and budget; review operations and acknowledge durable checkpoints. |
-| `output.zig` | Match each POST to the message boundary; stream only new text and reuse the JSONL buffer. |
-| `session.zig`, `recovery.zig` | Restore and publish snapshots; report recorded writes without executing tools. |
+| `options.zig` | Parse CLI flags and reject incompatible permissions and budgets. |
+| `terminal.zig`, `brief.zig`, `review.zig`, `jobs.zig` | Interactive input loop, slash commands, help text and escaped terminal rendering. |
+| `turn.zig`, `approval.zig`, `grants.zig` | Bind `runtime.Turn` to terminal confirmation codes, grant commands and `Output`. |
+| `output.zig` | Format `runtime.Turn.Event` streams as plain text, JSON or JSONL and print HTTP/timeout diagnostics. |
+| `agents.zig`, `skills.zig`, `mcp.zig`, `workflow.zig`, `recovery.zig`, `changes.zig`, `credentials.zig` | Thin CLI argument/TTY/stderr adapters delegating state and logic to `src/runtime/` and `src/core/`. |
 
 The one-shot read grant is not accepted in a multi-turn terminal. Tool declarations in all adapters and the
 execution check use the same enabled set. The host checks each decision separately. A timeout cancels the
@@ -50,15 +68,15 @@ terminal read and joins the worker before snapshotting. The CLI does not persist
   outside the request arena. The CLI joins inference before manager teardown. Job IDs are session-local; model
   access additionally checks the originating task. Output is a separate operation. Background work does not
   satisfy a foreground check; concurrent work makes its result stale. Completion notices do not include output.
-- `core/changes.zig` takes an opt-in metadata snapshot for each new goal. `cli/tracking.zig` swaps the new arena
+- `core/changes.zig` takes an opt-in metadata snapshot for each new goal. `runtime/changes.zig` (`Tracking`) swaps the new arena
   into the session only after a send starts. Both checkpoint formats carry the latest baseline. `/changes`
   compares recorded reads and writes with disk without granting access or inferring authorship from Git status.
   A baseline holds at most 256 entries and 32 KiB of path names. `/changes` inspects the newest 512 messages in
   the current task. Git tracking requires a real `.git` directory at the selected root and refuses unsafe local
   filters/includes and linked worktrees. Non-Git metadata sampling can miss changes that preserve size and mtime.
   Missing or truncated evidence is never proof of a clean tree.
-- `core/skills.zig` resolves project and user skills, requiring qualified names on collisions. `cli/skills.zig`
-  holds session-only switches and explicit, one-turn resource snapshots. The context overlay is never stored
+- `core/skills.zig` resolves project and user skills, requiring qualified names on collisions. `runtime/skills.zig`
+  holds session-only switches and explicit, one-turn resource snapshots (`cli/skills.zig` adapts terminal output and commands). The context overlay is never stored
   as part of the user prompt. Model replies and tools may independently reproduce or disclose selected content.
 
 Optional CLI snapshots bind a protocol-aware endpoint fingerprint, model and canonical project to messages
@@ -96,9 +114,9 @@ Messages adapters track overlapping thinking, text and tool blocks by index. Thi
 
 ### Local workflow boundaries
 
-`core/profiles.zig` and `core/guidance.zig` load explicitly selected user profiles and directory guidance. `cli/workflow.zig`
+`core/profiles.zig` and `core/guidance.zig` load explicitly selected user profiles and directory guidance. `runtime/workflow.zig`
 checks role capabilities before constructing the transient context overlay. Role names, not instruction text, are
-bound to saved CLI sessions. The CLI applies role limits to explicit task budgets or the prior continuation limits.
+bound to saved CLI sessions. The runtime applies role limits to explicit task budgets or the prior continuation limits.
 Qualified skill names restrict selection, not discovery permissions. User guidance, role, directory guidance,
 first-turn literal template and skill form an ordered overlay, not a saved user message.
 
@@ -110,7 +128,7 @@ for explicit credentials keyed by the length-framed endpoint, model and protocol
 The executable or URL and tool allowlist come only from the user's selected MCP config. HTTP uses the shared
 network policy with a dedicated bearer reference, never provider authentication. JSON and SSE responses are
 bounded and correlated. A session ID stays in memory for subsequent requests and best-effort DELETE.
-`cli/mcp.zig` owns connection lifetime and `core/mcp.zig` owns the process group, pipe framing, request correlation
+`runtime/mcp.zig` owns config loading and connection lifetime, `cli/mcp.zig` handles terminal confirmation, and `core/mcp.zig` owns the process group, pipe framing, request correlation
 and deadline. Calls run serially on the worker. The CLI joins active work before releasing the client. MCP uses the
 existing command-side invalidation and cost boundary, but its eligibility is independent of shell access. Check grants
 never approve MCP. Only the intersection of configured and advertised names reaches the model via `mcp_call`.

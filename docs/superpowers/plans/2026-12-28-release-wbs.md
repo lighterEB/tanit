@@ -4,7 +4,7 @@
 
 **Goal:** Track native deliverables from the `0.1.0-dev` baseline through four product stages, linking each feature to a proposed version, prerequisites and observable acceptance evidence.
 
-**Architecture:** Keep the native workbench separate from the agent core. A stage contains candidate releases; each release contains independently reviewable work packages with acceptance leaves. This is the release-level plan, not permission to implement or a frozen API design.
+**Architecture:** Route A (in-process unified Agent Runtime): primitive modules live in `src/core/`, host-agnostic orchestration lives in `src/runtime/` (`src/runtime.zig`), and both `tanit` CLI (`src/cli/`) and `tanit-desktop` (`src/ui/`) are thin hosts sharing that engine. An optional JSON-RPC adapter can wrap `src/runtime/` later if external clients need it. A stage contains candidate releases; each release contains independently reviewable work packages with acceptance leaves. This is the release-level plan, not permission to implement or a frozen API design.
 
 **Tech Stack:** Zig `0.17.1`, NanoUI `0.16.3`, native macOS and Windows.
 
@@ -33,16 +33,17 @@ Current package: `0.1.0-dev` in [build.zig.zon](../../../build.zig.zon). All tar
 
 | Stage | Target | Scope IDs | User outcome / exit demonstration | Baseline link | Decision |
 | --- | --- | --- | --- | --- | --- |
-| 1 · Reliable desktop | 0.1.0 | 1.1–1.4 | Configure a provider over the selected network, chat, stop, restart and resume safely | M1a–c, M4 | In acceptance · not released |
-| 1 · Reliable desktop | 0.2.0 | 1.5–1.8 | Open a real project, approve a bounded edit, inspect the diff and recover the record | M2–M4 | Proposed |
-| 2 · Agent workflows | 0.3.0 | 2.1–2.4 | Reuse an agent, instructions and model policy across projects without cross-project leakage | M2, M5 | Proposed |
-| 2 · Agent workflows | 0.4.0 | 2.5–2.8 | Install a skill, connect a service, revoke access and restore a clean backup | M2–M4 extensions | Proposed |
+| 0. · M0 baseline | — | — | Extract `src/runtime/` (Route A), centralize `core/paths.zig`, add dual-OS CI and clean small UI/test drift | M0 | Done locally · CI unrun |
+| 1 · Reliable desktop | 0.1.0 | 1.1–1.4 | Configure a provider over the selected network, chat, stop, restart and resume safely (CLI experimental preview) | M1a–c, M4 | In acceptance · not released |
+| 1 · Reliable desktop | 0.2.0 | 1.5–1.8 | Desktop adopts `src/runtime/`; open a real project, approve a bounded edit, inspect the diff and recover the record | M2–M4 | Proposed |
+| 2 · Agent workflows | 0.3.0 | 2.1–2.5, 3.2.a* | Reuse an agent, instructions, model policy and scoped grants with native credential storage (Keychain + Windows Credential Manager) | M2, M5 | Proposed |
+| 2 · Agent workflows | 0.4.0 | 2.6–2.8 | Install a skill, connect a service, revoke access and restore a clean backup (CLI + Desktop parity) | M2–M4 extensions | Proposed |
 | 3 · Professional use | 0.5.0 | 3.1–3.4 | Run a bounded delegated task with authenticated services and attributable usage | M2, M4 | Proposed |
 | 3 · Professional use | 0.6.0 | 3.5–3.8 | Review isolated changes and upgrade a staged installation without losing work | M3, M5, M6 | Proposed |
 | 4 · Ecosystem | 0.7.0 | 4.1–4.4 | Evaluate controlled extensions and unattended triggers with a reliable off switch | New scope | Discovery only |
 | 4 · Ecosystem | 0.8.0 | 4.5–4.8 | Evaluate opt-in knowledge and remote workflows with explicit data boundaries | New scope | Discovery only |
 
-**Sequencing:** Stage exit requires both release demonstrations and the common release gate. Engineering can proceed in parallel when listed dependencies are met. Discovery does not authorize implementation. For stage 4, the first leaf is a go/no-go decision; a no-go removes the second leaf from scope with rationale, never marks it passed. No automatic promotion to 1.0.
+**Sequencing:** Stage exit requires both release demonstrations and the common release gate. Engineering can proceed in parallel when listed dependencies are met. M0 extracts the CLI orchestration into `src/runtime/` so Desktop integrates mature capabilities directly instead of duplicating state machines. `*` Note: `3.2.a` (native credential storage) is surfaced early for `0.3.0` desktop UX while preserving its original stable ID. Discovery does not authorize implementation. For stage 4, the first leaf is a go/no-go decision; a no-go removes the second leaf from scope with rationale, never marks it passed. No automatic promotion to 1.0.
 
 ### How to track a change
 

@@ -4,7 +4,10 @@ See the [README](../README.md#build-and-run) for prerequisites and build command
 
 ## Module boundaries
 
-Keep host-specific code under `src/cli/` or `src/ui/`. Shared execution belongs in `src/core/`.
+Keep primitive execution and protocol logic in `src/core/` (with shared user-config paths in `src/core/paths.zig`).
+Put host-agnostic session, workflow, skill, MCP, recovery, change-tracking, role and turn orchestration in
+`src/runtime/` (`src/runtime.zig`). It must not depend on terminal stdio, CLI flags or NanoUI.
+Keep host-specific code thin under `src/cli/` or `src/ui/`.
 Split files when independent responsibilities change for different reasons. Keep a module's public entry stable
 and put implementation details beside it. Prefer lines up to 120 characters in Zig; use named values, trailing
 commas and multiline calls for long expressions. Review large files for cohesion, not a hard line-count quota.
@@ -45,7 +48,8 @@ Only with permission to send two potentially billable Chat Completions requests,
 
 After the headless build, run `python3 tests/cli_brief.py` on POSIX. It drives a pseudo-terminal and captures loopback requests to check private edits, Unicode excerpts, model binding, pruning, explicit disclosure through a read, and rejection before POST. Pair it with `python3 tests/cli_turns.py` for two forced exits on a large history and a single copy of the brief after recovery. Neither exercises a live provider.
 
-Run `zig build -Dheadless=true`, `zig build test-core -Dheadless=true` and `python3 tests/cli.py`. The CLI fixture checks stdin, plain and JSON output, overlapping Messages blocks, project guidance, one-shot tool declarations, wrong-path and write denial, missing files and cancellation of a silent connection. No desktop or external service is used. Also check JSONL event order, hidden payload exclusion, HTTP failure, interruption, session binding, invalid snapshots and concurrent writes in that fixture. On POSIX, `python3 tests/cli_tools.py` drives a pseudo-terminal with scripted model responses and real disposable project tools. It checks the four decisions, actual Git diff and POST sizes, malformed arguments, terminal timeout, disabled tools, command truncation and denial. This is not a human approval test or a Windows terminal test.
+Run `zig build -Dheadless=true`, `zig build test-core -Dheadless=true` (runs core, runtime and CLI unit tests together;
+use `zig build test-runtime -Dheadless=true` to run only the host-agnostic runtime tests, including non-blocking `Turn.Runner`, `Controller` and `Store` coverage) and `python3 tests/cli.py`. The CLI fixture checks stdin, plain and JSON output, overlapping Messages blocks, project guidance, one-shot tool declarations, wrong-path and write denial, missing files and cancellation of a silent connection. No desktop or external service is used. Also check JSONL event order, hidden payload exclusion, HTTP failure, interruption, session binding, invalid snapshots and concurrent writes in that fixture. On POSIX, `python3 tests/cli_tools.py` drives a pseudo-terminal with scripted model responses and real disposable project tools. It checks the four decisions, actual Git diff and POST sizes, malformed arguments, terminal timeout, disabled tools, command truncation and denial. This is not a human approval test or a Windows terminal test.
 
 Only with authorization to make billable requests, set `TANIT_ENDPOINT`, `TANIT_PROTOCOL`, `TANIT_MODEL` and any required `TANIT_API_KEY` privately. Run `python3 tests/live_cli.py --authorized` once per protocol. The text case lists models and checks a short reply. The tool case sends a synthetic skill and a random marker from a disposable project; it requires one read and two inference requests. Use `--case text` or `--case tool` to isolate failures. Do not include service URLs, credentials or raw responses in reports.
 

@@ -288,3 +288,76 @@ Work down the table within each priority. Keep live acceptance open when hardwar
 - macOS Keychain linkage, destination binding and invalid input checks passed without using personal entries.
   Native credential CRUD remains unverified. Windows x64 headless cross-build passed after moving stderr lookup
   to runtime. Windows and ARM64 macOS native checks remain deferred; no desktop interaction changes.
+
+### M0 — Host-agnostic runtime extraction (Route A) and dual-OS CI — 2026-12-29
+
+- Extracted `src/core/paths.zig` for shared user-config directory names relative to `HOME` and moved
+  terminal-free orchestration out of `src/cli/` into `src/runtime.zig` and `src/runtime/` (`agents`, `brief`,
+  `changes`, `handoff`, `mcp`, `recovery`, `session`, `skills`, `turn`, `workflow`). Removed moved
+  `src/cli/handoff.zig`, `src/cli/session.zig` and `src/cli/tracking.zig`. Kept `src/cli/` as a thin adapter
+  preserving exact Chinese CLI messages, JSON/JSONL event formats and snapshot schemas.
+- Runtime purity check confirmed zero `File.stdin`/`File.stdout`/`File.stderr`, `nanoui` or `cli/` references
+  in `src/runtime.zig` and `src/runtime/`. Added an in-process mock-`Host` `runtime.Turn` test in
+  `src/runtime/turn.zig` exercising one approved `read_file` call and checking the exact event order.
+- Wired `runtime` and `cli` tests into `build.zig` (`test`, `test-core`, new `test-runtime`), linking
+  `Security` for `runtime` and `cli` on macOS.
+- Fixed two UI copy drifts in `src/ui/settings.zig` (Windows follow shortcut `Ctrl+Shift+J`, command output
+  cap `64 KiB` → `6 KiB`), made `child.pid` publication atomic with a slightly longer settle wait before
+  Stop in `tests/agent.py`, fixed `.exe` lookup in `tests/cli_agents.py`, and added `.github/workflows/ci.yml`
+  for `macos-15` and `windows-2025`.
+- **Intel macOS verified (Zig 0.17.1):** `zig fmt --check build.zig build.zig.zon src`, `git diff --check`,
+  `zig build -Dheadless=true`, `zig build test-core -Dheadless=true` (43/43: core 27 cached, runtime 38, CLI 5),
+  `zig build test-runtime -Dheadless=true`, standalone `zig test src/core/chat.zig` (27/27), `zig build`,
+  `zig build test` (desktop target 39/39), `zig build package` with `codesign --verify --strict zig-out/Tanit.app`.
+  All CLI/transport suites passed (`cli`, `cli_turns`, `cli_tools`, `cli_brief`, `cli_runtime`, `cli_workflows`,
+  `cli_agents`, `cli_policy`, `mcp_http`) and `benchmark.py --suite standard` passed (11/11). Note: an initial
+  `tests/cli_tools.py` run timed out during `tool_execution` while competing for CPU with desktop playback;
+  it passed unchanged on rerun with no competing load. Desktop playback `tests/settings.py` and `tests/agent.py`
+  passed on an unlocked screen.
+- **Cross-builds only:** `zig build -Dheadless=true -Dtarget=x86_64-windows`,
+  `zig build -Dheadless=true -Dtarget=aarch64-macos` and
+  `zig build package -Dtarget=x86_64-windows --prefix zig-out/windows` succeeded.
+- **Unverified:** GitHub Actions workflow execution on `macos-15` and `windows-2025` (no push/CI run yet),
+  native Windows x64 and ARM64 macOS runs, live hosted model/MCP/system-proxy checks, and hands-on IME/UI review.
+
+### Unified non-blocking Runtime & Desktop integration — 2026-12-29
+
+- Added non-blocking `Turn.Runner` (`start`/`poll`/`decide`/`cancel`/`checkpointSaved`/`flushEnd`,
+  optional `Policy.timeout` and `sync_baseline`) in `src/runtime/turn.zig`, preserving exact CLI `Event.end`
+  timing after final session saves (`defer_end` + `flushEnd`), plus non-blocking `Manager.snapshot` and
+  `Manager.requestStop` in `src/core/command/manager.zig`.
+- Added `src/runtime/controller.zig` as the per-thread runtime facade owning permissions, skills, tracking,
+  brief, optional background `Manager`, async MCP connection jobs, async workspace baseline capture,
+  `Turn.Runner` and urgent checkpoint signaling. Replaced `src/core/sessions.zig` with `src/runtime/store.zig`,
+  keeping backward compatibility with existing `sessions.json` while persisting optional `role`/`brief`/`changes`
+  without restoring grants or MCP connections and flushing urgent tool-pair/turn-end checkpoints immediately.
+- Converged shared runtime error descriptions in `src/runtime/workflow.zig` (`describeError`), delegating from
+  both `src/cli/terminal.zig` and `src/ui/workbench.zig`.
+- Wired Desktop (`src/main.zig`, `src/ui/workbench.zig`, `src/ui/composer.zig`, `src/ui/project.zig`,
+  `src/ui/settings.zig`) through `runtime.Controller` and `runtime.Store`, keeping default tool declarations and
+  `include_usage` behavior unchanged. Added compact recovery/continuation bar (`核对文件`, `继续任务`, `紧凑续做`),
+  extended approval cards (batch/range reads, multi-edit, scoped search filters, MCP calls, background jobs, and
+  explicit non-preselected `本任务允许` for single non-range reads), and right-hand off-UI-thread workflow panel
+  `src/ui/runtime_panel.zig` (`角色` / `技能` / `MCP` / `后台任务` / `工作区变更`). Linked `Security` on macOS
+  for `desktop` in `build.zig`.
+- **Intel macOS verified (Zig 0.17.1):** runtime purity check (`PURITY_OK`), `zig fmt --check`,
+  `git diff --check`, `zig build -Dheadless=true`, `zig build test-core -Dheadless=true` (46/46: core 27 cached,
+  runtime 41 including new `Turn.Runner`/`Controller`/`Store` tests, CLI 5), `zig build`, `zig build test`
+  (desktop target 56/56 including 3 new `ui.Tester` tests for workflow panel, recovery bar and approval cards),
+  `zig build package` with `codesign --verify --strict zig-out/Tanit.app`.
+  All 9 CLI/transport Python suites passed (`cli`, `cli_turns`, `cli_tools`, `cli_brief`, `cli_runtime`,
+  `cli_workflows`, `cli_agents`, `cli_policy`, `mcp_http`) and `benchmark.py --suite standard` passed (11/11).
+  Desktop playback (9/9 passed on Intel macOS): `sessions.py`, `agent.py`, `protocols.py` (responses &
+  anthropic), `instructions.py`, `files.py`, `editor.py` passed earlier; after unlocking the screen,
+  `settings.py`, `outcomes.py` and `stream_chat.py` (0.669 s partial AX dump to socket close, two sends /
+  two POSTs) all passed unchanged.
+- **Cross-builds only:** `zig build -Dheadless=true -Dtarget=x86_64-windows`,
+  `zig build -Dheadless=true -Dtarget=aarch64-macos` and
+  `zig build package -Dtarget=x86_64-windows --prefix zig-out/windows` succeeded.
+- **Unverified:** GitHub Actions CI run, Windows x64 / ARM64 macOS native runs, live hosted model/MCP/proxy
+  checks and hands-on IME/UI review remain open.
+- Strengthened dual-OS CI coverage: added Windows native `cmd.exe`/Job Object unit tests in
+  `src/core/command.zig` and `src/core/command/manager.zig` (cross-compiled locally only), added native
+  Windows offscreen launch/draft verification in `tests/package.py`, and updated `.github/workflows/ci.yml`
+  to run Windows desktop/package tests, capture offscreen light/dark snapshots, verify packages and upload
+  artifacts (pending the pushed CI run on `macos-15` and `windows-2025`).
