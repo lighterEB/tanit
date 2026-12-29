@@ -60,6 +60,7 @@ pub fn build(b: *std.Build) void {
                 }
                 module.linkFramework("CFNetwork", .{});
                 module.linkFramework("CoreFoundation", .{});
+                if (module == cli_module) module.linkFramework("Security", .{});
             },
             .windows => module.linkSystemLibrary("winhttp", .{}),
             else => {},
