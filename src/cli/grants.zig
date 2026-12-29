@@ -4,16 +4,16 @@ const Policy = @import("../core/permissions.zig");
 const eq = std.mem.eql;
 
 fn describe(turn: Turn, scope: Policy.Scope, target: Policy.Target, value: []const u8) !void {
-    const a = turn.chat.allocator;
+    const a = turn.runtime.chat.allocator;
     const terminal = std.Io.File.stderr();
-    const io = turn.chat.io;
+    const io = turn.runtime.chat.io;
     const lifetime: []const u8 = if (scope == .task) "当前任务及其续做" else "本次会话";
     const action: []const u8 = switch (target) {
         .file => "读取文件",
         .directory => "递归读取目录下的文件",
         .check => "运行指定检查（非沙箱，可访问项目外文件和网络）",
     };
-    const detail = try std.json.Stringify.valueAlloc(a, .{ .project = turn.project, .target = value }, .{ .escape_unicode = true });
+    const detail = try std.json.Stringify.valueAlloc(a, .{ .project = turn.runtime.project, .target = value }, .{ .escape_unicode = true });
     defer a.free(detail);
     try terminal.writeStreamingAll(io, lifetime);
     try terminal.writeStreamingAll(io, " · ");
@@ -24,8 +24,8 @@ fn describe(turn: Turn, scope: Policy.Scope, target: Policy.Target, value: []con
 }
 
 pub fn handle(turn: Turn, line: []const u8, reader: *std.Io.Reader) !bool {
-    const p = turn.permissions;
-    const io = turn.chat.io;
+    const p = turn.runtime.permissions;
+    const io = turn.runtime.chat.io;
     const terminal = std.Io.File.stderr();
     var buf: [256]u8 = undefined;
     if (eq(u8, line, "/permissions")) {
@@ -43,16 +43,16 @@ pub fn handle(turn: Turn, line: []const u8, reader: *std.Io.Reader) !bool {
         return true;
     }
     if (!std.mem.startsWith(u8, line, "/grant ")) return false;
-    const enabled = turn.opts.ask orelse return error.InvalidGrant;
-    if (turn.chat.max_tool_calls == 0) return error.InvalidGrant;
+    const enabled = turn.runtime.policy.ask orelse return error.InvalidGrant;
+    if (turn.runtime.chat.max_tool_calls == 0) return error.InvalidGrant;
     var parts = std.mem.splitScalar(u8, line[7..], ' ');
     const scope = std.meta.stringToEnum(Policy.Scope, parts.first()) orelse return error.InvalidGrant;
     const kind = parts.next() orelse return error.InvalidGrant;
     const check = eq(u8, kind, "check");
     if (check) {
-        if (parts.index != null or turn.opts.check == null or !enabled.contains(.command)) return error.InvalidGrant;
+        if (parts.index != null or turn.runtime.policy.check == null or !enabled.contains(.command)) return error.InvalidGrant;
     } else if (!eq(u8, kind, "read") or !enabled.contains(.read)) return error.InvalidGrant;
-    const value = if (check) turn.opts.check.? else parts.rest();
+    const value = if (check) turn.runtime.policy.check.? else parts.rest();
     const target: Policy.Target = if (check) .check else if (std.mem.endsWith(u8, value, "/")) .directory else .file;
     if (check) {
         try describe(turn, scope, target, value);
@@ -66,7 +66,7 @@ pub fn handle(turn: Turn, line: []const u8, reader: *std.Io.Reader) !bool {
             return true;
         }
     }
-    const last = turn.chat.outcomes.last();
+    const last = turn.runtime.chat.outcomes.last();
     const task = turn.taskId(if (last) |outcome| outcome.resumable() else false);
     const grant = try p.add(scope, task, target, value);
     try terminal.writeStreamingAll(io, try std.fmt.bufPrint(&buf, "已授权 #{d} · ", .{grant.id}));

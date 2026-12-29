@@ -7,8 +7,8 @@ pub fn show(turn: Turn, args: []const u8) !void {
     const view = std.mem.trim(u8, args, " \t");
     const mode = if (view.len == 0) git.View.status else std.meta.stringToEnum(git.View, view) orelse
         return error.InvalidGitView;
-    const chat = turn.chat;
-    const root = turn.project;
+    const chat = turn.runtime.chat;
+    const root = turn.runtime.project;
     if (root.len == 0) return error.MissingProject;
     var arena = std.heap.ArenaAllocator.init(chat.allocator);
     defer arena.deinit();

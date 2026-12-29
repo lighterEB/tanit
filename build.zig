@@ -38,6 +38,11 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const runtime = b.createModule(.{
+        .root_source_file = b.path("src/runtime.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const cli_module = b.createModule(.{ .root_source_file = b.path("src/cli.zig"), .target = target, .optimize = optimize });
     const cli = b.addExecutable(.{ .name = "tanit", .root_module = cli_module });
     const install_cli = b.addInstallArtifact(cli, .{});
@@ -46,9 +51,10 @@ pub fn build(b: *std.Build) void {
     const run_cli = b.addRunArtifact(cli);
     run_cli.addPassthruArgs();
     b.step("run-cli", "Run the headless Tanit CLI").dependOn(&run_cli.step);
-    const test_step = b.step("test", "Run core and desktop tests");
-    const core_test = b.step("test-core", "Run the agent core without the desktop");
-    for ([_]?*std.Build.Module{ core, desktop, cli_module }) |entry| {
+    const test_step = b.step("test", "Run core, runtime, CLI and desktop tests");
+    const core_test = b.step("test-core", "Run the agent core, runtime and CLI tests without the desktop");
+    const runtime_test = b.step("test-runtime", "Run the host-agnostic runtime tests");
+    for ([_]?*std.Build.Module{ core, runtime, desktop, cli_module }) |entry| {
         const module = entry orelse continue;
         switch (target.result.os.tag) {
             .macos => {
@@ -60,16 +66,16 @@ pub fn build(b: *std.Build) void {
                 }
                 module.linkFramework("CFNetwork", .{});
                 module.linkFramework("CoreFoundation", .{});
-                if (module == cli_module) module.linkFramework("Security", .{});
+                if (module == runtime or module == cli_module or module == desktop) module.linkFramework("Security", .{});
             },
             .windows => module.linkSystemLibrary("winhttp", .{}),
             else => {},
         }
-        if (module == cli_module) continue;
         const tests = b.addTest(.{ .root_module = module });
         const run_tests = b.addRunArtifact(tests);
         test_step.dependOn(&run_tests.step);
-        if (module == core) core_test.dependOn(&run_tests.step);
+        if (module == core or module == runtime or module == cli_module) core_test.dependOn(&run_tests.step);
+        if (module == runtime) runtime_test.dependOn(&run_tests.step);
     }
 }
 

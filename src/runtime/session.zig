@@ -4,7 +4,7 @@ const Chat = @import("../core/chat.zig");
 const sessions = @import("../core/session.zig");
 const Brief = @import("brief.zig");
 const Session = @This();
-const permissions: Io.File.Permissions = if (@import("builtin").os.tag == .windows) .default_file else .fromMode(0o600);
+const permissions: Io.File.Permissions = if (@import("builtin").target.os.tag == .windows) .default_file else .fromMode(0o600);
 const threshold = 1024 * 1024;
 const Message = @import("../core/provider.zig").Message;
 

@@ -1,25 +1,20 @@
 const std = @import("std");
 const Io = std.Io;
-const Chat = @import("core/chat.zig");
+const runtime = @import("runtime.zig");
+const Chat = runtime.Chat;
 const Discovery = @import("core/discovery.zig");
 const instructions = @import("core/instructions.zig");
 const workspace = @import("core/workspace.zig");
-const config = @import("config.zig");
+const config = runtime.config;
 const Options = @import("cli/options.zig");
-const Session = @import("cli/session.zig");
+const Session = runtime.Session;
 const Turn = @import("cli/turn.zig");
 const terminal = @import("cli/terminal.zig");
 const agent = @import("core/agent.zig");
 
 test {
-    _ = @import("core/credentials.zig");
     _ = @import("cli/credentials.zig");
-    _ = @import("core/profiles.zig");
-    _ = @import("core/guidance.zig");
     _ = @import("cli/skills.zig");
-    _ = @import("core/skills.zig");
-    _ = @import("core/changes.zig");
-    _ = @import("core/permissions.zig");
 }
 
 const help =
@@ -107,12 +102,11 @@ fn run(init: std.process.Init) !void {
         return error.TerminalRequired;
     }
     const root = if (opts.project) |path| try Io.Dir.cwd().realPathFileAlloc(io, path, arena) else "";
-    var skills = @import("cli/skills.zig").init(init.gpa, io, root, env.home);
+    var skills = runtime.Skills.init(init.gpa, io, root, env.home);
     defer skills.deinit();
-    if (opts.command == .skills) return skills.list(opts.json);
-    const profiles = @import("core/profiles.zig");
+    if (opts.command == .skills) return @import("cli/skills.zig").list(&skills, opts.json);
     if (opts.command == .agents) {
-        const names = try profiles.list(io, arena, env.home);
+        const names = try runtime.Agents.list(io, arena, env.home);
         if (opts.json) return jsonLine(init, names);
         for (names) |name| try jsonLine(init, name);
         return;
@@ -128,16 +122,24 @@ fn run(init: std.process.Init) !void {
         active.bearer = true;
     }
     const profile = providers.active;
-    const guidance = try @import("cli/workflow.zig").prepare(io, arena, env.home, root, profile.model, &opts);
-    skills.allowed = opts.role_skills;
-    const policy = if (opts.policy) |name| try @import("core/model_policy.zig").load(io, arena, env.home, name, profile) else null;
-    if (policy) |p| try p.apply(&opts);
-    const template = if (opts.template) |name|
-        try @import("core/templates.zig").load(io, arena, env.home, name, opts.vars)
-    else
-        "";
-    const service = if (opts.service) |name| try @import("cli/mcp.zig").load(io, arena, env.home, name) else null;
-    if (opts.reasoning != null and !profile.protocol.supportsReasoning()) return error.UnsupportedReasoning;
+    var constraints: runtime.Workflow.Constraints = .{
+        .ask = opts.ask,
+        .read = opts.read,
+        .service = opts.service,
+        .reasoning = opts.reasoning,
+        .max_output_tokens = opts.max_output_tokens,
+        .usage = opts.usage,
+    };
+    const prepared = try runtime.Workflow.prepare(io, arena, env.home, root, profile, .{
+        .user_instructions = opts.user_instructions,
+        .role = opts.role,
+        .scope = opts.scope,
+        .template = opts.template,
+        .vars = opts.vars,
+        .policy = opts.policy,
+    }, &constraints);
+    skills.allowed = prepared.role_skills;
+    const service = if (opts.service) |name| try runtime.Mcp.load(io, arena, env.home, name) else null;
     const timeout: Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(opts.timeout) } };
     if (opts.command == .models) {
         const listing = try Discovery.start(init.gpa, io, profile.provider());
@@ -150,7 +152,7 @@ fn run(init: std.process.Init) !void {
     }
     var manager = @import("core/command/manager.zig").init(init.gpa, io, root, env);
     defer manager.deinit();
-    var permissions: @import("core/permissions.zig") = .{ .allocator = init.gpa, .root = root };
+    var permissions: runtime.permissions = .{ .allocator = init.gpa, .root = root };
     defer permissions.deinit();
     var chat: Chat = .{ .allocator = init.gpa, .io = io, .config = profile.provider(), .read_once = opts.read };
     chat.max_tool_calls = opts.max_calls orelse agent.max_calls;
@@ -163,14 +165,14 @@ fn run(init: std.process.Init) !void {
     chat.batch_read = opts.batch_read;
     chat.checkpoint_pairs = opts.session != null;
     chat.turn_output_tokens = opts.turn_output;
-    chat.config.reasoning = opts.reasoning;
+    chat.config.reasoning = constraints.reasoning;
     chat.required_check = opts.check;
     chat.require_repro = opts.require_repro;
-    chat.config.include_usage = opts.usage or opts.turn_output != null;
-    chat.config.max_output_tokens = opts.max_output_tokens;
-    if (policy) |p| chat.config.max_request_bytes = p.max_request_bytes;
+    chat.config.include_usage = constraints.usage or opts.turn_output != null;
+    chat.config.max_output_tokens = constraints.max_output_tokens;
+    chat.config.max_request_bytes = prepared.max_request_bytes;
     if (opts.budget) |kib| chat.config.context_kib = kib;
-    defer @import("cli/mcp.zig").disconnect(&chat);
+    defer runtime.Mcp.disconnect(&chat);
     defer chat.deinit();
     chat.command_env = env;
     if (opts.background) chat.manager = &manager;
@@ -199,25 +201,41 @@ fn run(init: std.process.Init) !void {
     }
     var session = if (opts.session) |path| try Session.open(&chat, path, root, profile.model, opts.role) else null;
     defer if (session) |*s| s.close(&chat);
-    var tracking: @import("cli/tracking.zig") = .{
+    var tracking: runtime.Changes.Tracking = .{
         .arena = .init(init.gpa),
         .base = if (session) |s| s.changes else null,
     };
     defer tracking.deinit();
     const turn: Turn = .{
-        .chat = &chat,
-        .opts = &opts,
-        .permissions = &permissions,
-        .skills = &skills,
-        .guidance = guidance,
-        .service = service,
+        .runtime = .{
+            .chat = &chat,
+            .policy = .{
+                .ask = opts.ask,
+                .read = opts.read,
+                .check = opts.check,
+                .require_repro = opts.require_repro,
+                .timeout = opts.timeout,
+                .usage = constraints.usage,
+                .turn_output = opts.turn_output,
+                .max_output_tokens = constraints.max_output_tokens,
+                .max_requests = opts.max_requests,
+                .track_changes = opts.track_changes,
+                .task = opts.task,
+                .role_limits = prepared.role_limits,
+            },
+            .permissions = &permissions,
+            .skills = &skills,
+            .guidance = prepared.guidance,
+            .service = service,
+            .template = prepared.template,
+            .capacity = prepared.capacity,
+            .tracking = &tracking,
+            .project = root,
+            .model = profile.model,
+            .session = if (session) |*s| s else null,
+        },
         .environ = init.environ_map,
-        .template = template,
-        .capacity = if (policy) |p| p.context_tokens else null,
-        .tracking = &tracking,
-        .project = root,
-        .model = profile.model,
-        .session = if (session) |*s| s else null,
+        .mode = if (opts.jsonl) .jsonl else if (opts.json) .json else .plain,
     };
     if (interactive) return terminal.run(turn, arena, text.items);
     const prompt = opts.prompt orelse blk: {
