@@ -7,15 +7,16 @@ The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS,
 | Path | Responsibility |
 | --- | --- |
 | `src/main.zig` | Window and app lifetime, startup configuration, and initial conversation |
-| `src/config.zig` | Profile ownership, startup precedence, and atomic local settings replacement |
+| `src/config.zig`, `src/config/storage.zig` | Runtime profiles and startup precedence; secret-free disk schema, migration backup and atomic publication |
 | `src/ui/settings.zig` | Settings navigation, profile editing, isolated connection test, and background save |
 | `src/ui/workbench.zig` | Responsive sidebar, threads, centered launcher, quick prompts, Markdown timeline, and status messages |
 | `src/ui/composer.zig` | Shared model ID popover, multiline input, send and stop controls |
 | `src/ui/theme.zig` | Moonstone and Obsidian palettes, NanoUI theme and focus colors |
-| `src/core/network.zig`, `src/ui/network_form.zig` | Worker-owned route snapshots, native system proxy selection, HTTP forwarding and verified TLS over direct or CONNECT connections; separate draft and applied routes |
-| `src/core/chat.zig` | In-memory conversation, one active request per thread, cancellation, and ownership of streamed text |
+| `src/core/network.zig`, `src/core/network/proxy.zig` | HTTP and TLS transport; independent route snapshots, bypass policy and platform proxy selection |
+| `src/core/chat.zig`, `src/core/job.zig` | Host-facing conversation and history; per-turn worker ownership, updates, approval and cancellation |
 | `src/core/calls.zig`, `src/core/agent.zig` | Bounded tool-call assembly, approval sequencing and correlated continuation |
-| `src/core/tools.zig`, `src/core/workspace.zig` | Tool schema, per-turn read baseline, scoped traversal, bounded text I/O and atomic file replacement |
+| `src/core/tools/catalog.zig` | Shared model-facing schemas, enabled-tool selection and argument hints for all three protocols |
+| `src/core/tools.zig`, `src/core/workspace.zig` | Request validation, per-turn read baselines, execution, bounded text I/O and atomic file replacement |
 | `src/core/git.zig`, `src/ui/files.zig` | Background directory/preview loads, local filtering and fixed-argument Git review |
 | `src/ui/project.zig` | Directory selection, one-time approval and expandable result records |
 | `src/core/instructions.zig`, `src/ui/editor.zig` | Project guidance discovery, editable draft inclusion and local file editing |
@@ -26,9 +27,33 @@ The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS,
 
 ### Headless host
 
-`src/cli.zig` owns one chat independent of NanoUI. A command argument or a pipe sends a single turn. An interactive terminal retains the chat and session lock while giving each turn a fresh deadline, output cursor and tool budget. Explicit project guidance is added once per invocation, not once per line. The one-shot read grant is not accepted in a multi-turn terminal. `cli_output.zig` drains immutable messages in order, matching each POST to its exclusive message end and emitting only the previously unwritten suffix of a streamed reply. The JSONL writer reuses its buffer. Tool declarations in all adapters and the execution check use the same enabled set; the terminal host checks each decision separately. A timeout cancels the terminal read and joins the worker before snapshotting. The CLI does not persist grants.
+`src/cli.zig` assembles one chat independent of NanoUI. A command argument or a pipe sends a single turn.
+An interactive terminal retains the chat and session lock. Explicit project guidance is added once per invocation.
 
-Optional `cli_session.zig` snapshots bind a protocol-aware endpoint fingerprint, model and canonical project to messages and outcomes. They share the desktop message-pair validator, not its store. A sidecar lock excludes other CLI writers. Initial publication is create-only; replacement checks identity, size and timestamps before atomic rename. An external writer can still race the final rename. Keep session files in a trusted directory. For persistent CLI runs only, the agent publishes each complete tool pair, releases the mutex and waits for a cancellable acknowledgement. The host saves a temporary `stopped` outcome before acknowledging; the final save replaces it with the actual outcome. A conflict cancels the worker before continuation. Historical verification and failed-tool counts remain local metadata, not current permissions or proof of a new check. Legacy records may not have either field. There is no atomic transaction between an external side effect and a checkpoint.
+| Under `src/cli/` | Responsibility |
+| --- | --- |
+| `options.zig` | Parse options and reject incompatible permissions and budgets. |
+| `terminal.zig`, `brief.zig` | Handle interactive input, local commands, brief edits and explicit disclosure. |
+| `turn.zig`, `approval.zig` | Give each turn a fresh deadline and budget; review operations and acknowledge durable checkpoints. |
+| `output.zig` | Match each POST to the message boundary; stream only new text and reuse the JSONL buffer. |
+| `session.zig`, `recovery.zig` | Restore and publish snapshots; report recorded writes without executing tools. |
+
+The one-shot read grant is not accepted in a multi-turn terminal. Tool declarations in all adapters and the
+execution check use the same enabled set. The host checks each decision separately. A timeout cancels the
+terminal read and joins the worker before snapshotting. The CLI does not persist grants.
+
+Optional CLI snapshots bind a protocol-aware endpoint fingerprint, model and canonical project to messages
+and outcomes. They share the desktop message-pair validator, not its store. A sidecar lock excludes other
+CLI writers. Initial publication is create-only; replacement checks identity, size and timestamps before
+atomic rename. An external writer can still race the final rename. Keep session files in a trusted directory.
+
+For persistent CLI runs, the agent publishes each complete tool pair, releases the mutex and waits for a
+cancellable acknowledgement. The host saves a temporary `stopped` outcome before acknowledging; the final
+save replaces it with the actual outcome. A conflict cancels the worker before continuation. Historical
+verification and failed-tool counts remain local metadata, not current permissions or proof of a new check.
+Legacy records may lack either field. There is no atomic transaction between a side effect and a checkpoint.
+For a stopped last turn, `/status` summarizes successful create/edit pairs, not commands or current disk state.
+The report neither opens project files nor sends requests; use a fresh `--require-check` for resumed work.
 
 At the start of a turn, a CLI snapshot of at least 1 MiB selects incremental checkpoints. The stable main file is not rewritten on each tool pair. Atomic 0600 POSIX `.pending` files contain messages and absolute outcomes since that baseline, including earlier interrupted turns. The checkpoint matches the main file's inode, size, change and modification times and message count. These are conflict checks, not authentication. A normal final save streams a complete snapshot through a 32 KiB buffer with the merged checkpoint ID, then removes the matching sidecar. Recovery skips already merged IDs. Each file is bounded, and a live suffix plus its base must fit 32 MiB. Chat owns the restored prefix in an arena until workers join; subsequent messages retain individual ownership. Short histories continue using single-file checkpoints.
 

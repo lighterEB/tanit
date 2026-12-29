@@ -145,4 +145,19 @@ Work down the table within each priority. Keep live acceptance open when hardwar
 - [x] **Recovery boundaries.** `tests/cli_turns.py` killed the CLI twice after checkpointed continuations, verified a stable main file, private suffix, intact tool IDs, one merge, stale post-merge cleanup and rejection of damaged or mismatched records before network activity. Separate 32 MiB overflow and orphaned suffix checks preserved original data. `tests/cli.py`, `tests/cli_tools.py`, standard replay 11/11, offline read ablation 9/9, native builds and Zig core 15/15 and desktop target 27/27 passed. No live inference, Windows or Intel builds for this optimization.
 - [x] **P0 — CLI task continuity.** On Apple Silicon, a staged-only build passed the four CLI suites, standard replay (11/11) and offline read comparison (9/9). Loopback capture confirmed that a user-authored brief survives history pruning, reaches only the selected turn and its read continuation, and grants no tools. Two forced exits preserved one brief after merge. Local recap uses bounded user-message excerpts, not semantic inference. Task marks are not check results. No live provider was used for this feature.
 
-- **Next:** exercise a multi-module repair interrupted between two edits, checking that recovery exposes partial changes and requires fresh verification before completion.
+- [x] **P0 — interrupted dependent edits, Intel macOS.** A disposable CLI was killed on the continuation
+  after two reads and the first of two dependent renames. The old `/status` only reported interruption.
+  It now reports the recorded `api.py` edit, not the unchanged consumer or replacement contents.
+  Status produced no POST and left the snapshot intact. Failed, denied, malformed and oversized variants
+  did not claim a successful edit. An edit without a fresh read failed; resuming with explicit approvals
+  and `--require-check` repaired the consumer, passed the requested check and passed an independent rerun.
+  This is a local scripted model with real file effects, not proof of atomic multi-file writes.
+- [x] **Module split — 2026-12-29.** CLI options, terminal, turns, approvals, output, sessions, briefs and
+  recovery now live under `src/cli/`. Worker jobs, proxy routing, tool declarations and configuration
+  storage have separate modules. See [module responsibilities](architecture.md#headless-host).
+  Zig 0.17.1 native build, 15 core and 27 desktop-target tests, standalone core, four CLI suites,
+  settings, proxy and protocol fixtures passed. Standard replay 11/11 and offline read ablation 9/9 passed.
+  Windows x64 and ARM64 macOS CLI cross-compiled only. No live inference or frontend changes in this pass.
+
+- **Next:** verify recovery against externally changed files after an interrupted multi-module repair.
+  Keep checkpoint evidence separate from current disk state, with no implicit replay or inherited approvals.

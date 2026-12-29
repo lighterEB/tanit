@@ -2,6 +2,13 @@
 
 See the [README](../README.md#build-and-run) for prerequisites and build commands. Follow the [development guidelines](../AGENTS.md) when contributing.
 
+## Module boundaries
+
+Keep host-specific code under `src/cli/` or `src/ui/`. Shared execution belongs in `src/core/`.
+Split files when independent responsibilities change for different reasons. Keep a module's public entry stable
+and put implementation details beside it. Prefer lines up to 120 characters in Zig; use named values, trailing
+commas and multiline calls for long expressions. Review large files for cohesion, not a hard line-count quota.
+
 ## Local toolchain
 
 Use the Zig version in [`.zigversion`](../.zigversion). If you installed Zig under `.local/`, put it first on your shell's search path:
@@ -48,7 +55,9 @@ Use `--case unicode_path` (or `read`, `nested`, `skill`) to isolate a file chall
 
 On macOS, `python3 tests/live_tasks.py --authorized --report NEW_PATH` is a separate billable Chat Completions check. Only run with explicit approval for the model calls and the fixed fixture operations. It uses isolated temporary projects, permits the exact search/read sequence, accepts only a replacement yielding the known age predicate, and invokes only `python3 -B check.py` after verifying both file contents. No generated programs are run. Unexpected requests are denied. The second task checks recovery from a missing file. These scripted decisions are not a human review. Use `--case multifile` separately to test an API rename across two interdependent modules. The fixture requires the two reads before the edits, checks both expected byte sequences, verifies the unchanged test file, and reruns the exact command independently. This case allows at most five approved operations, six requests, 512 output tokens per request and 2,048 output tokens across the turn. `--compare-reads` runs the same task twice in fresh projects, changing only `--batch-read` (up to twelve requests). Inspect `batch_used`, not just `batch_enabled`: a model may choose two serial reads. `--guided-batch` separately requests one exact `read_files` call, and requires both approvals to share its ID. The guided prompt differs and must not replace a failed comparison arm. Both modes require `--authorized` and a new report path.
 
-`tests/cli_turns.py` and `tests/cli_tools.py` kill a disposable CLI during a blocked continuation after a read or a command, then check the original tool pair, no replay, status display and fresh verification requirements. A conflicting first snapshot must stop the next POST.
+`tests/cli_turns.py` and `tests/cli_tools.py` kill a disposable CLI during a blocked continuation after a read,
+command or first edit of a two-module repair. Check the original tool pairs, no replay, local-only status,
+fresh read baselines and a fresh required check. A conflicting first snapshot must stop the next POST.
 
 Run `python3 tests/read_ablation.py --report NEW_PATH` for a local three-arm CLI replay. Only with permission for up to 18 billable requests, add `--live --authorized` with an HTTPS Chat Completions endpoint and model. The relay checks the one-file grant, tool result and call ID, rotates ABC/BCA/CAB across three paths, fixes temperature at zero and checks the CLI's 1,024-token per-request limit. A keeps the original messages; B adds a short system instruction; C also sends successful reads as `OK: <text>`. The relay buffers SSE; timings include process startup, not streaming latency. The report records counts and outcome classes, not file contents or model text. Treat each run as a small paired experiment, not a model score.
 
