@@ -23,7 +23,7 @@ pub fn encode(
     try json.write(true);
     if (anthropic) {
         try json.objectField("max_tokens");
-        try json.write(max_output_tokens orelse 4096);
+        try json.write(max_output_tokens orelse provider.Protocol.anthropic.metadata().default_output_tokens.?);
     } else {
         if (reasoning) |effort| {
             try json.objectField("reasoning");
@@ -93,8 +93,18 @@ pub const Tokens = struct {
     total_tokens: ?u64 = null,
     cache_creation_input_tokens: ?u64 = null,
     cache_read_input_tokens: ?u64 = null,
+    input_tokens_details: ?struct { cached_tokens: ?u64 = null } = null,
+    output_tokens_details: ?struct { reasoning_tokens: ?u64 = null } = null,
 
     pub fn report(t: Tokens, usage: *provider.Usage, sink: anytype) void {
+        if (t.cache_read_input_tokens) |n| usage.cached_input_tokens = n;
+        if (t.cache_creation_input_tokens) |n| usage.cache_creation_tokens = n;
+        if (t.input_tokens_details) |d| if (d.cached_tokens) |n| {
+            usage.cached_input_tokens = n;
+        };
+        if (t.output_tokens_details) |d| if (d.reasoning_tokens) |n| {
+            usage.reasoning_tokens = n;
+        };
         if (t.input_tokens) |n| {
             const created = t.cache_creation_input_tokens;
             const cached = t.cache_read_input_tokens;

@@ -97,6 +97,8 @@ pub const Window = struct {
     }
 };
 
+const Evidence = @import("context/evidence.zig");
+
 // Rebuild only the current turn after overflow. Reserve all assistant calls
 // and small results first, then divide the remaining space among large ones.
 pub fn rebalance(a: Allocator, w: *Window, history: []const Message, originals: []const Message, outgoing: []Message) !usize {
@@ -104,15 +106,38 @@ pub fn rebalance(a: Allocator, w: *Window, history: []const Message, originals: 
     var next = try Window.init(history[current..], w.budget);
     next.start = current;
     const count = originals.len / 2;
-    const costs = try a.alloc(usize, count);
+    var scratch = std.heap.ArenaAllocator.init(a);
+    defer scratch.deinit();
+    const temp = scratch.allocator();
+    const costs = try temp.alloc(usize, count);
+    const evidence = try temp.alloc(?Evidence, count);
     var available = w.budget - next.bytes;
-    for (costs, 0..) |*cost, i| {
+    var references: usize = 0;
+    // Start from full evidence on every overflow, not the previous excerpts.
+    @memcpy(outgoing, originals);
+    var i = count;
+    while (i > 0) {
+        i -= 1;
         const overhead = size(originals[2 * i]) + 2;
         if (overhead >= available) return error.ContextTooLarge;
         available -= overhead;
-        cost.* = size(originals[2 * i + 1]);
+        const result = &outgoing[2 * i + 1];
+        costs[i] = size(result.*);
+        evidence[i] = try Evidence.parse(temp, originals[2 * i], result.*);
+        const item = evidence[i] orelse continue;
+        if (item.reference(evidence[i + 1 ..])) |content| {
+            var marker = result.*;
+            marker.content = content;
+            const bytes = size(marker);
+            if (bytes >= costs[i]) continue;
+            if (bytes > available) return error.ContextTooLarge;
+            available -= bytes;
+            result.* = marker;
+            costs[i] = 0;
+            references += 1;
+        }
     }
-    var remaining = count;
+    var remaining = count - references;
     while (remaining != 0) {
         const share = available / remaining;
         const before = remaining;
@@ -124,14 +149,13 @@ pub fn rebalance(a: Allocator, w: *Window, history: []const Message, originals: 
         }
         if (remaining == before) break;
     }
-    for (costs, 0..) |cost, i| {
-        const pair = outgoing[2 * i ..][0..2];
-        const original = originals[2 * i + 1];
-        pair[1] = if (cost == 0) original else try fitResult(a, original, available / remaining);
+    for (costs, 0..) |cost, index| {
+        const pair = outgoing[2 * index ..][0..2];
+        if (cost != 0) pair[1] = try fitResult(a, pair[1], available / remaining);
         try next.extend(history, pair);
     }
     w.* = next;
-    return remaining;
+    return references + remaining;
 }
 
 const Result = struct { status: []const u8, text: []const u8 };
@@ -296,4 +320,58 @@ test "compact only the current turn's overflowing result and preserve the pair" 
     try std.testing.expectEqual(wire.len, window.bytes);
     const rebuilt = try Window.init(&(history ++ .{ call, compact }), full.len);
     try std.testing.expectEqual(window.turn_bytes, rebuilt.turn_bytes);
+}
+
+test "overflow drops only older identical successful full reads and rebuilds from originals" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const history = [_]Message{.{ .role = .user, .content = "检查文件" }};
+    const path = "{\"path\":\"x\"}";
+    const data: [512]u8 = @splat('a');
+    const success = try std.json.Stringify.valueAlloc(a, Result{ .status = "success", .text = &data }, .{});
+    const changed = try std.json.Stringify.valueAlloc(a, Result{ .status = "success", .text = data ++ "!" }, .{});
+    const failure = try std.json.Stringify.valueAlloc(a, Result{ .status = "failed", .text = &data }, .{});
+    const Case = struct { args: []const u8 = path, name: []const u8 = "read_file", content: []const u8 };
+    const cases = [_]Case{
+        .{ .content = success },
+        .{ .content = success, .args = "{\"path\":\"X\"}" },
+        .{ .content = success, .args = "{\"path\":\"x\",\"offset\":0}" },
+        .{ .content = success, .name = "read_files", .args = "{\"paths\":[\"x\",\"y\"]}" },
+        .{ .content = failure },
+        .{ .content = changed },
+        .{ .content = success, .args = "{ \"path\": \"x\" }" },
+    };
+    var originals: [2 * cases.len]Message = undefined;
+    var full = size(history[0]) + 2;
+    for (cases, 0..) |case, i| {
+        const id = try a.print("call-{d}", .{i});
+        const calls = try a.alloc(@import("calls.zig").Call, 1);
+        calls[0] = .{ .id = id, .function = .{ .name = case.name, .arguments = case.args } };
+        originals[2 * i] = .{ .role = .assistant, .content = "", .tool_calls = calls };
+        originals[2 * i + 1] = .{ .role = .tool, .tool_call_id = id, .content = case.content };
+        full += size(originals[2 * i]) + size(originals[2 * i + 1]) + 2;
+    }
+    var outgoing = originals;
+    var window = try Window.init(&history, full - 400);
+    outgoing[11] = try fitResult(a, originals[11], 240);
+    try std.testing.expectEqual(1, try rebalance(a, &window, &history, &originals, &outgoing));
+    const marker = try std.json.parseFromSliceLeaky(Result, a, outgoing[1].content, .{});
+    try std.testing.expectEqualStrings("success", marker.status);
+    try std.testing.expect(std.mem.find(u8, marker.text, "重复") != null);
+    for (cases, 0..) |case, i| {
+        try std.testing.expectEqualStrings(case.content, originals[2 * i + 1].content);
+        try std.testing.expectEqualStrings(originals[2 * i].tool_calls.?[0].id, outgoing[2 * i + 1].tool_call_id.?);
+        if (i != 0) try std.testing.expectEqualStrings(case.content, outgoing[2 * i + 1].content);
+    }
+    const wire = try std.json.Stringify.valueAlloc(a, history ++ outgoing, .{ .emit_null_optional_fields = false });
+    try std.testing.expectEqual(wire.len, window.bytes);
+    try std.testing.expect(window.bytes <= window.budget);
+
+    window = try Window.init(&history, full - 1200);
+    try std.testing.expectEqual(cases.len, try rebalance(a, &window, &history, &originals, &outgoing));
+    const latest = try std.json.parseFromSliceLeaky(Result, a, outgoing[outgoing.len - 1].content, .{});
+    try std.testing.expect(std.mem.startsWith(u8, latest.text, "aaa"));
+    try std.testing.expect(std.mem.find(u8, latest.text, "已省略") != null);
+    try std.testing.expect(window.bytes <= window.budget);
 }

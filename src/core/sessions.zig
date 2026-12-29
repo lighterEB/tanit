@@ -1,9 +1,10 @@
 const std = @import("std");
 const Message = @import("provider.zig").Message;
 const Sent = @import("context.zig").Sent;
-const Outcome = @import("chat.zig").Outcome;
+const session = @import("session.zig");
+const Outcome = session.Outcome;
 const Store = @This();
-pub const max_bytes = 32 * 1024 * 1024;
+pub const max_bytes = session.max_bytes;
 
 const Thread = struct {
     origin: ?[32]u8 = null,
@@ -64,19 +65,13 @@ pub fn restore(s: *Store, app: anytype) !void {
         if (t.project.len != 0 and (!std.fs.path.isAbsolute(t.project) or std.mem.findScalar(u8, t.project, 0) != null)) return error.InvalidSnapshot;
         if (t.messages.len != 0 and (t.origin == null or t.messages[0].role != .user)) return error.InvalidSnapshot;
         if (!std.unicode.utf8ValidateSlice(t.draft)) return error.InvalidSnapshot;
+        try session.validate(t.messages, t.outcomes, 0, .legacy_or_active);
         var previous: usize = 0;
-        for (t.outcomes) |outcome| {
-            if (outcome.end <= previous or outcome.end > t.messages.len) return error.InvalidSnapshot;
-            if (outcome.end < t.messages.len and t.messages[outcome.end].role != .user) return error.InvalidSnapshot;
-            previous = outcome.end;
-        }
-        previous = 0;
         for (t.requests) |r| {
             if (r.first >= r.end or r.end > t.messages.len or r.end <= previous) return error.InvalidSnapshot;
             if (t.messages[r.first].role != .user or t.messages[r.end - 1].role == .assistant) return error.InvalidSnapshot;
             previous = r.end;
         }
-        try validateMessages(t.messages);
     }
     for (data.threads) |t| {
         try app.start(.{ .allocator = s.a, .io = s.io, .config = app.settings.catalog.active.provider(), .origin = t.origin });
@@ -214,21 +209,4 @@ fn write(s: *Store, owned: std.heap.ArenaAllocator, data: Snapshot) anyerror!voi
     try file.file.writeStreamingAll(s.io, bytes);
     try file.file.sync(s.io);
     try file.replace(s.io);
-}
-
-pub fn validateMessages(messages: []const Message) !void {
-    if (messages.len != 0 and messages[0].role != .user) return error.InvalidSnapshot;
-    var pending: ?[]const u8 = null;
-    for (messages) |m| {
-        if (!std.unicode.utf8ValidateSlice(m.content)) return error.InvalidSnapshot;
-        if (pending) |id| {
-            if (m.role != .tool or !std.mem.eql(u8, m.tool_call_id orelse return error.InvalidSnapshot, id)) return error.InvalidSnapshot;
-            pending = null;
-        } else if (m.role == .tool or m.tool_call_id != null) return error.InvalidSnapshot;
-        if (m.tool_calls) |items| {
-            if (items.len != 1 or m.role != .assistant or items[0].id.len == 0) return error.InvalidSnapshot;
-            pending = items[0].id;
-        }
-    }
-    if (pending != null) return error.InvalidSnapshot;
 }

@@ -3,6 +3,7 @@ const provider = @import("provider.zig");
 const agent = @import("agent.zig");
 const Job = @import("job.zig");
 const Chat = @This();
+const Task = @import("task.zig");
 
 allocator: std.mem.Allocator,
 io: std.Io,
@@ -13,9 +14,23 @@ command_env: @import("command.zig").Environment = .{},
 read_once: ?[]const u8 = null,
 enabled: @import("tools.zig").Enabled = .full,
 max_tool_calls: usize = agent.max_calls,
+max_requests: ?usize = null,
+task: ?Task = null,
+task_request_start: usize = 0,
+task_started: ?std.Io.Timestamp = null,
+task_operations: usize = 0,
+handoff: bool = false,
+multi_edit: bool = false,
+scoped_search: bool = false,
+command_timeout: u16 = 60,
+manager: ?*@import("command/manager.zig") = null,
+mcp: ?*@import("mcp.zig") = null,
+task_id: usize = 0,
+range_read: bool = false,
 compact_results: bool = false,
 batch_read: bool = false,
 checkpoint_pairs: bool = false,
+continuing: bool = false,
 running_command: bool = false,
 approval: ?agent.Approval = null,
 history: std.ArrayList(provider.Message) = .empty,
@@ -30,35 +45,29 @@ failure: ?anyerror = null,
 expected_tool: ?[]const u8 = null,
 turn_output_tokens: ?u32 = null,
 required_check: ?[]const u8 = null,
+require_repro: bool = false,
 verification: ?agent.Verification = null,
 tool_failures: usize = 0,
 files_read: usize = 0,
 http_status: u16 = 0,
 
-pub const Outcome = struct {
-    end: usize,
-    kind: enum { complete, stopped, truncated, denied, tool_limit, context_limit, failed },
-    http_status: u16 = 0,
-    verification: ?agent.Verification = null,
-    tool_failures: ?usize = null,
+pub const Outcome = @import("session.zig").Outcome;
 
-    fn fromChat(chat: *const Chat) Outcome {
-        return .{
-            .end = chat.history.items.len,
-            .kind = if (chat.failure) |err| switch (err) {
-                error.Canceled => .stopped,
-                error.Truncated => .truncated,
-                error.ToolDenied => .denied,
-                error.ToolLimit => .tool_limit,
-                error.ContextTooLarge => .context_limit,
-                else => .failed,
-            } else .complete,
-            .http_status = chat.http_status,
-            .verification = chat.verification,
-            .tool_failures = if (chat.checkpoint_pairs) chat.tool_failures else null,
-        };
+pub fn taskSnapshot(chat: *const Chat) ?Task {
+    const base = chat.task orelse return null;
+    var task = base.snapshot(chat.sent_requests.items[chat.task_request_start..], chat.task_operations);
+    if (chat.task_started) |start| {
+        const elapsed: u64 = @intCast(@max(0, start.durationTo(.now(chat.io, .awake)).toMilliseconds()));
+        if (task.elapsed_ms) |ms| task.elapsed_ms = ms +| elapsed;
     }
-};
+    return task;
+}
+
+/// Sample on the host before cancellation. The code outlives the job.
+pub fn timeoutPhase(self: *const Chat) []const u8 {
+    const j = self.job orelse return "completed";
+    return @tagName(j.phase.load(.monotonic));
+}
 
 pub fn finish(self: *Chat) !void {
     const j = self.job orelse return;
@@ -222,7 +231,7 @@ pub fn poll(self: *Chat) !void {
             .content = try self.reply.toOwnedSlice(self.allocator),
         });
     }
-    self.outcomes.appendAssumeCapacity(Outcome.fromChat(self));
+    self.outcomes.appendAssumeCapacity(Outcome.capture(self, self.failure));
 }
 
 test "invalid tool budget rejects the send before recording a turn" {

@@ -5,6 +5,20 @@ const provider = @import("provider.zig");
 const agent = @import("agent.zig");
 const Job = @This();
 
+// A single atomic code is the entire snapshot; no worker buffers are shared.
+const Phase = enum(u8) {
+    request_setup,
+    connecting,
+    awaiting_headers,
+    streaming_before_text,
+    streaming_after_text,
+    tool_approval,
+    tool_execution,
+    tool_result,
+    completed,
+};
+
+phase: std.atomic.Value(Phase) = .init(.request_setup),
 allocator: std.mem.Allocator,
 io: std.Io,
 uri: std.Uri,
@@ -17,6 +31,17 @@ project: []const u8,
 command_env: @import("command.zig").Environment,
 tools: bool,
 max_tool_calls: usize,
+task_start: ?usize,
+max_requests: ?usize,
+task_operations: ?usize,
+multi_edit: bool,
+scoped_search: bool,
+command_timeout: u16,
+manager: ?*@import("command/manager.zig"),
+mcp: ?*@import("mcp.zig") = null,
+task_id: usize,
+handoff: bool,
+range_read: bool,
 compact_results: bool,
 batch_read: bool,
 checkpoint_pairs: bool,
@@ -27,9 +52,11 @@ enabled: @import("tools.zig").Enabled,
 budget: usize,
 include_usage: bool,
 max_output_tokens: ?u32,
+max_request_bytes: ?u32,
 reasoning: ?provider.Reasoning,
 remaining_output: ?u32,
 required_check: ?[]const u8,
+require_repro: bool,
 verification: ?agent.Verification,
 tool_failures: usize = 0,
 files_read: usize = 0,
@@ -80,6 +107,20 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
         .command_env = chat.command_env,
         .tools = tools,
         .max_tool_calls = chat.max_tool_calls,
+        .task_start = if (chat.handoff) chat.history.items.len - 1 else if (chat.continuing)
+            @import("chat.zig").Outcome.continuationStart(chat.outcomes.items)
+        else
+            null,
+        .handoff = chat.handoff,
+        .max_requests = if (chat.task) |t| t.requestCap(chat.max_requests) else chat.max_requests,
+        .task_operations = if (chat.task) |t| t.operationCap() else null,
+        .multi_edit = chat.multi_edit and chat.enabled.contains(.edit),
+        .scoped_search = chat.scoped_search and chat.enabled.contains(.search),
+        .command_timeout = chat.command_timeout,
+        .manager = chat.manager,
+        .mcp = chat.mcp,
+        .task_id = chat.task_id,
+        .range_read = chat.range_read and chat.enabled.contains(.read) and chat.read_once == null,
         .compact_results = chat.compact_results,
         .batch_read = chat.batch_read and chat.enabled.contains(.read) and chat.read_once == null,
         .checkpoint_pairs = chat.checkpoint_pairs,
@@ -88,9 +129,11 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
         .budget = chat.config.budget(),
         .include_usage = chat.config.include_usage,
         .max_output_tokens = chat.config.max_output_tokens,
+        .max_request_bytes = chat.config.max_request_bytes,
         .reasoning = chat.config.reasoning,
-        .remaining_output = chat.turn_output_tokens,
+        .remaining_output = if (chat.task) |t| t.outputCap(chat.turn_output_tokens) else chat.turn_output_tokens,
         .required_check = chat.required_check,
+        .require_repro = chat.require_repro,
         .verification = if (chat.required_check != null) .missing else null,
         .arena = .init(a),
     };
@@ -99,15 +142,7 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
     const arena = j.arena.allocator();
     j.network = try chat.config.network.snapshot(arena);
     errdefer j.network.wipeSnapshot();
-    if (brief.len != 0) {
-        // Keep the approved context on the wire for this turn only, including continuations.
-        const last = j.messages.len - 1;
-        const wire = try std.mem.concat(arena, u8, &.{ brief, j.messages[last].content });
-        if (!@import("context.zig").fitsUser(wire, j.budget)) return error.ContextTooLarge;
-        const messages = try arena.dupe(provider.Message, j.messages);
-        messages[last].content = wire;
-        j.messages = messages;
-    }
+    j.messages = try @import("context/builder.zig").overlay(arena, j.messages, brief, j.budget);
     j.supervisor = try j.io.concurrent(supervise, .{j});
     return j;
 }
@@ -140,6 +175,7 @@ pub fn append(j: *Job, text: []const u8) !void {
     defer j.mutex.unlock(j.io);
     if (j.stop.isSet()) return error.Canceled;
     try j.pending.appendSlice(j.allocator, text);
+    if (text.len != 0) j.phase.store(.streaming_after_text, .monotonic);
     j.updated.set(j.io);
 }
 
@@ -147,6 +183,7 @@ pub fn ask(j: *Job, prompt: agent.Approval) !bool {
     try j.mutex.lock(j.io);
     j.decision.reset();
     j.prompt = prompt;
+    j.phase.store(.tool_approval, .monotonic);
     j.updated.set(j.io);
     j.mutex.unlock(j.io);
     try j.decision.wait(j.io);
@@ -162,8 +199,13 @@ pub fn publish(j: *Job, assistant: provider.Message, result: provider.Message) !
     j.pending.clearRetainingCapacity();
     j.updated.set(j.io);
     j.mutex.unlock(j.io);
-    // Only the persistent headless host asks for this barrier. Never wait under the mutex.
-    if (j.checkpoint_pairs) try j.checkpoint_done.wait(j.io);
+    // A canceled tool still publishes its pair for the final save. The host may
+    // already be joining us, so it cannot acknowledge another checkpoint.
+    if (j.checkpoint_pairs) {
+        if (j.stop.isSet()) return error.Canceled;
+        try j.checkpoint_done.wait(j.io);
+        if (j.stop.isSet()) return error.Canceled;
+    }
 }
 
 fn request(j: *Job) void {
@@ -177,6 +219,7 @@ fn request(j: *Job) void {
 fn supervise(j: *Job) void {
     defer j.updated.set(j.io);
     defer j.done.set(j.io);
+    defer j.phase.store(.completed, .monotonic);
     var task = j.io.concurrent(request, .{j}) catch |err| {
         j.failure = err;
         return;
@@ -190,6 +233,12 @@ fn supervise(j: *Job) void {
 pub fn cancel(j: *Job) void {
     if (j.done.isSet()) return;
     j.stop.set(j.io);
+    if (j.checkpoint_pairs) {
+        // Serialize with publish's reset so shutdown cannot lose its wakeup.
+        j.mutex.lockUncancelable(j.io);
+        defer j.mutex.unlock(j.io);
+        j.checkpoint_done.set(j.io);
+    }
     j.wake.set(j.io);
 }
 

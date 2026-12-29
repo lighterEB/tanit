@@ -50,14 +50,40 @@ pub const Protocol = enum {
     responses,
     anthropic,
 
-    pub fn suffix(self: Protocol) []const u8 {
+    /// Request encoding capabilities, independent of the selected model.
+    pub const Metadata = struct {
+        suffix: []const u8,
+        reasoning: bool,
+        default_output_tokens: ?u32 = null,
+    };
+
+    pub fn metadata(self: Protocol) Metadata {
         return switch (self) {
-            .chat => "/chat/completions",
-            .responses => "/responses",
-            .anthropic => "/messages",
+            .chat => .{ .suffix = "/chat/completions", .reasoning = true },
+            .responses => .{ .suffix = "/responses", .reasoning = true },
+            .anthropic => .{ .suffix = "/messages", .reasoning = false, .default_output_tokens = 4096 },
         };
     }
+
+    pub fn suffix(self: Protocol) []const u8 {
+        return self.metadata().suffix;
+    }
+
+    pub fn supportsReasoning(self: Protocol) bool {
+        return self.metadata().reasoning;
+    }
 };
+
+pub const HttpFailure = enum { rate_limit, unavailable, auth, other };
+
+pub fn httpFailure(status: u16) HttpFailure {
+    return switch (status) {
+        429 => .rate_limit,
+        500...599 => .unavailable,
+        401, 403 => .auth,
+        else => .other,
+    };
+}
 
 pub const Reasoning = enum { low, medium, high };
 
@@ -70,6 +96,7 @@ pub const Config = struct {
     context_kib: u16 = @import("context.zig").default_kib,
     include_usage: bool = false,
     max_output_tokens: ?u32 = null,
+    max_request_bytes: ?u32 = null,
     reasoning: ?Reasoning = null,
     network: @import("network.zig").Settings = .{},
 
@@ -103,6 +130,17 @@ pub const Usage = struct {
     total_tokens: ?u64 = null,
     total_derived: ?bool = null,
     input_includes_cache: ?bool = null,
+    cached_input_tokens: ?u64 = null,
+    cache_creation_tokens: ?u64 = null,
+    reasoning_tokens: ?u64 = null,
+
+    fn detail(obj: std.json.Value, group: []const u8, key: []const u8) ?u64 {
+        const fields = obj.object.get(group) orelse return null;
+        if (fields != .object) return null;
+        const n = fields.object.get(key) orelse return null;
+        if (n != .integer or n.integer < 0) return null;
+        return @intCast(n.integer);
+    }
 
     fn parse(raw: ?std.json.Value) ?Usage {
         const value = raw orelse return null;
@@ -113,6 +151,8 @@ pub const Usage = struct {
                 if (n == .integer and n.integer >= 0) @field(usage, key) = @intCast(n.integer);
             }
         }
+        usage.cached_input_tokens = detail(value, "prompt_tokens_details", "cached_tokens");
+        usage.reasoning_tokens = detail(value, "completion_tokens_details", "reasoning_tokens");
         return if (std.meta.eql(usage, Usage{})) null else usage;
     }
 };
@@ -224,11 +264,8 @@ pub fn stream(
     sink: anytype,
 ) !?calls.Call {
     const native = @import("native.zig");
-    const catalog: ?@import("tools.zig").Catalog = if (sink.tools) .{
-        .read_once = sink.read_once,
-        .enabled = sink.enabled,
-        .batch_read = sink.batch_read,
-    } else null;
+    sink.phase.store(.request_setup, .monotonic);
+    const catalog = @import("tools.zig").Catalog.fromSink(sink);
     const body = if (sink.protocol != .chat)
         try native.encode(allocator, sink.protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning)
     else
@@ -244,8 +281,12 @@ pub fn stream(
             .parallel_tool_calls = if (sink.tools) @as(?bool, false) else null,
         }, .{ .emit_null_optional_fields = false });
     defer allocator.free(body);
+    if (sink.max_request_bytes) |limit| if (body.len > limit) return error.ModelRequestTooLarge;
+    // Request.send includes routing, connection setup and flushing the POST.
+    sink.phase.store(.connecting, .monotonic);
     const request = try network.Request.send(allocator, io, sink.network, uri, sink.protocol, key, body);
     defer request.destroy();
+    sink.phase.store(.awaiting_headers, .monotonic);
     sink.sent(start, start + messages.len, body.len);
     const response = try request.receiveHead();
     if (response.status != .ok) {
@@ -257,6 +298,7 @@ pub fn stream(
         const media_type = std.mem.trim(u8, parts.first(), " \t");
         if (!std.ascii.eqlIgnoreCase(media_type, "text/event-stream")) return error.InvalidStream;
     }
+    sink.phase.store(.streaming_before_text, .monotonic);
     var buffer: [8192]u8 = undefined;
     const reader = request.reader(response, &buffer);
     return switch (sink.protocol) {
@@ -264,6 +306,13 @@ pub fn stream(
         .responses => native.consume(@import("responses.zig"), io, allocator, reader, sink),
         .anthropic => native.consume(@import("anthropic.zig"), io, allocator, reader, sink),
     };
+}
+
+test "inference HTTP failures distinguish rate limits, service failures and authorization" {
+    try std.testing.expectEqual(.rate_limit, httpFailure(429));
+    for ([_]u16{ 500, 502, 503, 504, 529 }) |status| try std.testing.expectEqual(.unavailable, httpFailure(status));
+    for ([_]u16{ 401, 403 }) |status| try std.testing.expectEqual(.auth, httpFailure(status));
+    try std.testing.expectEqual(.other, httpFailure(404));
 }
 
 test "partial text survives truncation, broken streams and provider errors" {
