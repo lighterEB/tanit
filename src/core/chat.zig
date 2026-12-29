@@ -277,7 +277,15 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
                 try output.interface.writeAll("data: {\"choices\":[],\"usage\":{\"total_tokens\":17}}\n\n");
                 try output.interface.flush();
             }
-            try std.testing.expectError(error.EndOfStream, input.interface.takeByte());
+            // Windows can report a peer disconnect as a reset rather than EOF.
+            _ = input.interface.takeByte() catch |err| switch (err) {
+                error.EndOfStream => return,
+                error.ReadFailed => switch (input.err.?) {
+                    error.ConnectionResetByPeer => return,
+                    else => |cause| return cause,
+                },
+            };
+            return error.UnexpectedDataAfterRequest;
         }
     };
     const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };

@@ -12,6 +12,15 @@ class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def expect_disconnect(self):
+        self.connection.settimeout(5)
+        try:
+            if self.connection.recv(1) != b'':
+                raise AssertionError('unexpected data after request')
+        except ConnectionResetError:
+            pass
+        closed.set()
+
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         calls.append(request)
@@ -25,9 +34,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
         if mode in ('stall', 'before_text'):
-            self.connection.settimeout(5)
-            if self.connection.recv(1) == b'':
-                closed.set()
+            self.expect_disconnect()
             return
 
         def send(**event):
@@ -40,9 +47,7 @@ class Fixture(BaseHTTPRequestHandler):
         if mode in ('partial', 'length'):
             send(choices=[{'delta': {'content': '保留片段'}, 'finish_reason': 'length' if mode == 'length' else None}])
             if mode == 'partial':
-                self.connection.settimeout(5)
-                if self.connection.recv(1) == b'':
-                    closed.set()
+                self.expect_disconnect()
             return
         if mode == 'responses':
             send(type='response.output_text.delta', delta='正文')
