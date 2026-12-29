@@ -15,7 +15,8 @@ The core is independent of NanoUI. It uses Zig's standard library for HTTP, TLS,
 | `src/core/network.zig`, `src/core/network/proxy.zig` | HTTP and TLS transport; independent route snapshots, bypass policy and platform proxy selection |
 | `src/core/chat.zig`, `src/core/job.zig` | Host-facing conversation and history; per-turn worker ownership, updates, approval and cancellation |
 | `src/core/calls.zig`, `src/core/agent.zig` | Bounded tool-call assembly, approval sequencing and correlated continuation |
-| `src/core/tools/catalog.zig` | Shared model-facing schemas, enabled-tool selection and argument hints for all three protocols |
+| `src/core/tools/registry.zig`, `src/core/tools/catalog.zig` | Static wire names and capability groups, per-request tool eligibility, invocation checks and schemas for all three protocols |
+| `src/core/context/builder.zig`, `src/core/context/evidence.zig` | Persisted input, transient brief overlays and overflow-only references to duplicate or superseded file evidence |
 | `src/core/tools.zig`, `src/core/workspace.zig` | Request validation, per-turn read baselines, execution, bounded text I/O and atomic file replacement |
 | `src/core/git.zig`, `src/ui/files.zig` | Background directory/preview loads, local filtering and fixed-argument Git review |
 | `src/ui/project.zig` | Directory selection, one-time approval and expandable result records |
@@ -42,8 +43,28 @@ The one-shot read grant is not accepted in a multi-turn terminal. Tool declarati
 execution check use the same enabled set. The host checks each decision separately. A timeout cancels the
 terminal read and joins the worker before snapshotting. The CLI does not persist grants.
 
+- `core/permissions.zig` holds at most 64 session-local entries. The canonical root and original task message
+  offset scope matches after catalog validation. Directory grants include the trailing separator; exact checks
+  match only foreground commands. Per-path decisions remain chargeable. No project or skill can install grants.
+- `core/command/manager.zig` owns job records, command copies, event-driven completion and bounded pipe captures
+  outside the request arena. The CLI joins inference before manager teardown. Job IDs are session-local; model
+  access additionally checks the originating task. Output is a separate operation. Background work does not
+  satisfy a foreground check; concurrent work makes its result stale. Completion notices do not include output.
+- `core/changes.zig` takes an opt-in metadata snapshot for each new goal. `cli/tracking.zig` swaps the new arena
+  into the session only after a send starts. Both checkpoint formats carry the latest baseline. `/changes`
+  compares recorded reads and writes with disk without granting access or inferring authorship from Git status.
+  A baseline holds at most 256 entries and 32 KiB of path names. `/changes` inspects the newest 512 messages in
+  the current task. Git tracking requires a real `.git` directory at the selected root and refuses unsafe local
+  filters/includes and linked worktrees. Non-Git metadata sampling can miss changes that preserve size and mtime.
+  Missing or truncated evidence is never proof of a clean tree.
+- `core/skills.zig` resolves project and user skills, requiring qualified names on collisions. `cli/skills.zig`
+  holds session-only switches and explicit, one-turn resource snapshots. The context overlay is never stored
+  as part of the user prompt. Model replies and tools may independently reproduce or disclose selected content.
+
 Optional CLI snapshots bind a protocol-aware endpoint fingerprint, model and canonical project to messages
-and outcomes. They share the desktop message-pair validator, not its store. A sidecar lock excludes other
+and outcomes. They share `src/core/session.zig` with the desktop for turn outcomes, absolute boundaries and message-pair validation,
+not the disk store. Desktop snapshots can contain legacy history or an active tail; CLI snapshots and incremental
+suffixes require complete turn coverage. A sidecar lock excludes other
 CLI writers. Initial publication is create-only; replacement checks identity, size and timestamps before
 atomic rename. An external writer can still race the final rename. Keep session files in a trusted directory.
 
@@ -52,8 +73,16 @@ cancellable acknowledgement. The host saves a temporary `stopped` outcome before
 save replaces it with the actual outcome. A conflict cancels the worker before continuation. Historical
 verification and failed-tool counts remain local metadata, not current permissions or proof of a new check.
 Legacy records may lack either field. There is no atomic transaction between a side effect and a checkpoint.
-For a stopped last turn, `/status` summarizes successful create/edit pairs, not commands or current disk state.
-The report neither opens project files nor sends requests; use a fresh `--require-check` for resumed work.
+For a paused task, `/status` summarizes recorded writes among its most recent 64 tool pairs, not current disk state.
+An optional `pause` distinguishes request and output exhaustion from interruption. A `continued` flag links explicit
+`/continue` turns to their predecessor, including provisional checkpoints. The CLI checks the original turn boundary
+before sending. The worker stops before another POST if window pruning would discard that task. A new turn creates
+fresh per-turn budgets, approvals, file baselines and verification state. `core/task.zig` tracks cumulative caps
+and counts from the pre-turn base plus recorded requests and individual approval decisions. Final outcomes and
+provisional checkpoints share the same accounting. A checkpoint cannot count a later in-flight request.
+`/continue --compact` uses the original goal and bounded operation metadata as wire-only context instead of replaying
+previous messages. It preserves absolute message indices, local history and the new turn's complete tool pairs.
+The report neither opens project files nor sends requests. Only `/status --check-files` reads the bound project through the workspace reader. For each path it compares the last saved creation or an exact replacement reconstructed from a prior single or batch read. An intervening command, missing baseline or malformed batch prevents reconstruction. These comparisons neither grant tools nor refresh edit baselines; use a fresh `--require-check` for resumed work.
 
 At the start of a turn, a CLI snapshot of at least 1 MiB selects incremental checkpoints. The stable main file is not rewritten on each tool pair. Atomic 0600 POSIX `.pending` files contain messages and absolute outcomes since that baseline, including earlier interrupted turns. The checkpoint matches the main file's inode, size, change and modification times and message count. These are conflict checks, not authentication. A normal final save streams a complete snapshot through a 32 KiB buffer with the merged checkpoint ID, then removes the matching sidecar. Recovery skips already merged IDs. Each file is bounded, and a live suffix plus its base must fit 32 MiB. Chat owns the restored prefix in an arena until workers join; subsequent messages retain individual ownership. Short histories continue using single-file checkpoints.
 
@@ -64,6 +93,34 @@ The first request borrows the selected suffix. Only a tool continuation needs a 
 `Chat.waitForUpdate` waits for streamed output, an approval request, a published tool pair or completion under one deadline; the desktop retains non-blocking `poll`. The CLI has no ambient project permission. A supplied read grant narrows the advertised tool schema to one exact path. The core validates the parsed request against the grant before asking the host and removes the tool on continuation. A failed read terminates the CLI turn rather than claiming a successful result. Explicit project instructions and skills contribute text only.
 
 Messages adapters track overlapping thinking, text and tool blocks by index. Thinking and signature payloads are not emitted as assistant text. A second tool call, an unclosed block or a delta for the wrong block cannot enter the approval loop.
+
+### Local workflow boundaries
+
+`core/profiles.zig` and `core/guidance.zig` load explicitly selected user profiles and directory guidance. `cli/workflow.zig`
+checks role capabilities before constructing the transient context overlay. Role names, not instruction text, are
+bound to saved CLI sessions. The CLI applies role limits to explicit task budgets or the prior continuation limits.
+Qualified skill names restrict selection, not discovery permissions. User guidance, role, directory guidance,
+first-turn literal template and skill form an ordered overlay, not a saved user message.
+
+`core/model_policy.zig` checks the exact endpoint, protocol and model without changing routing. The provider
+checks serialized request bytes before I/O. Token capacity is declared, not measured. Cache and reasoning
+counters are optional breakdowns and are not added to token totals. The macOS CLI alone links Security.framework
+for explicit credentials keyed by the length-framed endpoint, model and protocol. No session stores the key.
+
+The executable or URL and tool allowlist come only from the user's selected MCP config. HTTP uses the shared
+network policy with a dedicated bearer reference, never provider authentication. JSON and SSE responses are
+bounded and correlated. A session ID stays in memory for subsequent requests and best-effort DELETE.
+`cli/mcp.zig` owns connection lifetime and `core/mcp.zig` owns the process group, pipe framing, request correlation
+and deadline. Calls run serially on the worker. The CLI joins active work before releasing the client. MCP uses the
+existing command-side invalidation and cost boundary, but its eligibility is independent of shell access. Check grants
+never approve MCP. Only the intersection of configured and advertised names reaches the model via `mcp_call`.
+
+For persistent CLI turns, a published tool pair blocks the next request until the host saves the checkpoint.
+On shutdown the host sets the stop flag and wakes that barrier under the publication mutex. The worker still
+publishes a canceled result for the final save, but cannot mistake shutdown for an acknowledgment and continue.
+
+The worker publishes a single atomic phase code. The host samples it before timeout cancellation; no message,
+credentials or tool arguments are required. A connection failure and a turn deadline are distinct outcomes.
 
 ### Request and response
 
@@ -81,11 +138,18 @@ An optional turn output budget consumes each completed request's reported output
 
 `src/core/context.zig` counts serialized message bytes and selects the latest contiguous suffix starting at a user message for each inference step. No tool pair is split. Each profile carries a 32, 128 (default) or 512 KiB byte limit on encoded messages, not the full request or token count. The composer reserves space for the draft and previews omissions. The worker takes a snapshot of the budget and applies it again after each tool result. An oversized current turn stops before the next network write. After a complete request body write, the worker publishes a half-open message range, byte count, model ID, host/port and tool flag. This records a local send, not server acceptance. The UI resolves the original URL only while the current profile matches the thread fingerprint. Session records refer to immutable messages rather than duplicating prompt text, credentials or URL paths.
 
-The worker accepts one function call at a time. Each send snapshots its operation budget (desktop four, CLI zero to sixteen). Zero disables declaration and execution. A consecutive identical failed request stops before another approval; successful operations reset the guard. A CLI batch is a single correlated `read_files` call with two to four individually approved and charged paths. The same bounded concurrent reader serves explicitly attached files without providing edit authority. Other tools stay serial. Incomplete calls and duplicate IDs within a turn never execute.
+The worker accepts one function call at a time. Each send snapshots its operation budget (desktop four, CLI zero to
+sixteen). Zero disables declaration and execution. Repeating an operation within a streak of failures stops before
+another approval; success resets the guard. CLI `read_files` uses one correlated call with two to four individually
+approved and charged paths. Explicit attachments use the same concurrent reader without granting edit authority.
+Other tools stay serial. Incomplete calls and duplicate IDs within a turn never execute. With `--require-repro`,
+only the approved check is eligible until it exits 1. A later successful check is still mandatory.
 
 With CLI `--compact-results`, when older turns cannot free enough space, rebuild the outbound current turn from its original tool pairs. Reserve the user message, assistant calls and small results before sharing space among larger results. Mark omitted UTF-8 bytes and retain the full local transcript. `compacted_results` counts affected results per JSONL request. The budget applies to canonical encoded messages, not the protocol-specific HTTP body.
 
 Edits require an approved read of that path in this turn, one nonempty unique match, a writable regular file with a single link and the same bytes immediately before replacement. A save consumes that path's baseline; commands invalidate all baselines. No multi-file transaction or rollback is promised. Creates use atomic no-clobber publication. Writes exclude `.git` components. Atomic replacement is not compare-and-swap: external writers can still race the final rename and extended attributes are not preserved. Use trusted projects only.
+CLI multi-edits match all 2–8 original spans independently before one save. A line-range read of up to 64 KiB
+from a file up to 4 MiB invalidates that path's baseline, even if the selected lines cover the entire file.
 
 The file panel owns its load inputs and results independently of the conversation. A worker lists up to 2,048 entries, previews up to 64 KiB, or invokes Git with a minimal environment and bounded output. The view limits line rendering to 1,000 matches. Review is user-initiated and does not stage files or send Git output. Git can consult repository-local configuration; this is not a sandbox.
 

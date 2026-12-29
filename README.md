@@ -35,11 +35,94 @@ tanit --project ./demo --skill verify --allow-read check.txt --json '请按技�
 
 `tanit` starts a line-oriented chat on a terminal. `/status`, `/help` and `/exit` are local; type `//` for a leading slash. `tanit 'message'`, `tanit chat 'message'` and piped stdin each send one turn. Use `tanit -- 'models'` for a literal subcommand. Optional shell shortcut: `alias tt='tanit'` or `Set-Alias tt tanit` in PowerShell.
 
-Plain text streams to stdout. One-shot `--json` returns final text, protocol, model, request and read counts, first visible text and elapsed milliseconds, and per-request usage (null when not reported). A failed one-shot command exits nonzero. The interactive prompt remains available after a failed model turn. `--json`, `--jsonl` and `--allow-read` require single-turn mode. Selected project documents and skills are attached to the first turn only.
+Plain text streams to stdout. One-shot `--json` returns final text, protocol, model, request and read counts, first visible text and elapsed milliseconds, and per-request usage (null when not reported). A failed one-shot command exits nonzero. The interactive prompt remains available after a failed model turn. `--json` and `--allow-read` require single-turn mode. Interactive `--jsonl` keeps local controls on stderr and emits one event sequence per submitted turn. Decision `source` is `manual`, `once`, `task` or `session`.
 
-`--project` does not authorize tools. Select root files independently: `--instructions` sends `AGENTS.md`, and `--design` sends `DESIGN.md`. For example, `tanit --project ./demo --design '根据设计规范检查表单布局'` includes only the design document and the prompt in a fresh conversation. `--skill NAME` sends the selected `.agents/skills/NAME/SKILL.md` text, never its scripts. `--allow-read FILE` discloses the relative path to the model and authorizes at most one read of that exact UTF-8 file and transmission of its contents. Use only non-sensitive files and trusted services. For a noninteractive run this is the only tool grant.
+`--project` alone grants no tools. `--instructions` and `--design` select project documents. `--allow-read FILE` grants one exact project file read only, not a directory or range. Tool results and model responses can remain in plaintext history. Use trusted projects and endpoints.
 
-For a terminal review, select a comma-separated subset of `read,search,edit,create,command` with `--ask-tools`. Do not combine it with `--allow-read`. Each call requires its own displayed code on terminal stdin; stderr must also be a terminal. Other answers deny the action. The per-turn 90-second default deadline includes approval time. **Commands are not sandboxed** and may access the network and files outside the project. Tool results can be sent to the model. Each stream has a 64 KiB hard limit; long command results retain up to 6 KiB per stream plus omission markers. Edits return bounded excerpts of the approved replacement only.
+### Local roles, project guidance and MCP
+
+`tanit agents [--json]` lists user profiles without contacting a model. Create `~/.config/tanit/agents/review.json`:
+
+```json
+{"instructions":"只检查变更并说明风险。","tools":["read","search"],"enabled":true,"mcp":true}
+```
+
+`tanit agents create review < review.json` creates the profile. `update NAME` replaces the entire definition
+from stdin. `copy FROM TO`, `show NAME`, `enable NAME` and `disable NAME` also run offline. Optional `skills`
+lists qualified names such as `user:review` and `project:lint`; an empty list denies all, omission preserves
+normal selection. `limits` caps cumulative `requests`, `operations`, `output` (tokens) and `seconds` per task.
+
+`tools` is a ceiling, not a grant. Requesting a disallowed tool fails before sending. The optional `model` must
+match the active model exactly. Set `enabled` to false to deactivate a profile. A saved CLI session must reopen
+with the same role name; the current profile is reloaded and no grants or service connections are restored.
+
+```sh
+tanit --project ./demo --agent review --instructions-for src/lib --ask-tools read,search --mcp lookup
+```
+
+`--instructions-for` selects an existing project-relative directory (`.` for root only). The CLI loads applicable `AGENTS.md` files
+from root to leaf, not siblings or parents outside the project. Use `/context` to preview the selected role and
+directory text locally. Both are transient snapshots for each turn in this invocation. `--instructions` remains
+the separate root-only first-message option. Instructions cannot change permissions or the model destination.
+
+`--user-instructions` prepends `~/.config/tanit/AGENTS.md`. `--template review --var file=src/lib.zig`
+expands `{{file}}` in `~/.config/tanit/templates/review.md` for the first request turn of this invocation.
+Substitution is literal and single-pass. `/context` previews pending text. Overlays are not saved as user
+messages, but the model can repeat their contents in responses. Never put secrets in arguments or templates.
+
+`--model-policy local` reads `~/.config/tanit/models/local.json`. Set `endpoint`, `protocol` and `model` to
+the exact active values, plus positive `context_tokens` and a smaller `max_output_tokens`. Optional `tools`
+and `reasoning` default to false. `max_request_bytes` caps the serialized body including tool declarations.
+Context capacity is a declaration, not an input token estimate. Missing usage details remain unknown.
+
+On macOS, `tanit credentials set` reads one key from a pipe. `tanit credentials status` checks presence;
+`tanit credentials delete --confirm` removes it. Set `TANIT_ENDPOINT`, `TANIT_MODEL` and `TANIT_PROTOCOL`
+(default `chat`) for the intended destination. Only `--keychain` selects that Keychain item for model access.
+Failure does not fall back to an environment key. Existing shell settings are not migrated or removed.
+
+For a trusted local stdio server, create `~/.config/tanit/mcp/lookup.json`, replacing the example executable:
+
+```json
+{"argv":["/absolute/path/to/your-server","--stdio"],"tools":["lookup"],"timeout":10}
+```
+
+Do not put secrets in arguments. `--mcp` selects one service without starting it. `/mcp connect` displays the
+project, argv, timeout and allowed names and asks before running the program **with your user privileges**.
+`/mcp tools` lists allowed advertised names. `/mcp disconnect` ends the connection. A profile must explicitly allow
+MCP. No shell grant is needed or implied. Each `mcp_call` requires separate approval of the tool and JSON arguments;
+results can go to the model and plaintext history. Calls invalidate read baselines and previous checks. This version
+supports MCP 2025-06-18 tools with text results over stdio or Streamable HTTP, not resources or prompts.
+For HTTP, replace `argv` with `"url":"https://example.org/mcp"` and optionally add
+`"token_env":"TANIT_MCP_LOOKUP"`. Only HTTPS or loopback HTTP is allowed. Use a separate bearer token,
+never the model key. The CLI displays the destination and variable name before connecting, accepts JSON or SSE
+responses, refuses redirects and attempts DELETE on disconnect when the server assigned a session ID.
+The CLI accepts up to 64 argv entries and 64 allowed names. Discovery and each call have a separate 1–120 second
+deadline (default 10). Discovery stops at 64 pages. Each outgoing frame and the combined incoming frames per
+exchange are limited to 1 MiB; model-supplied call arguments are limited to 16 KiB. Timeout or protocol failure
+disconnects the service. Inspect any possible side effects before explicitly reconnecting.
+
+On a turn deadline, JSONL `end.timeout_phase` reports the last observed phase, not a diagnosis or permission to retry.
+`connecting` includes route selection, TLS setup and sending the request. `awaiting_headers` precedes the response
+stream. `streaming_before_text` and `streaming_after_text` distinguish the first visible text from later chunks.
+`tool_approval`, `tool_execution` and `tool_result` distinguish approval, execution and result processing.
+
+### Session controls
+
+- `/grant task read src/` covers descendants of `src/`, not `src2/`. Without the trailing slash, a grant matches one file. Replace `task` with `session` to keep it across new goals in this CLI process. The enabled `--ask-tools` set is always the upper bound. A task grant issued while paused targets its continuation; otherwise it targets the next goal. Each path in a batch is checked and charged separately.
+- `/grant task check` and `/grant session check` require a second confirmation and match only the exact foreground `--require-check` command. **This can run changed project code without another prompt.** Never grant checks in untrusted projects. `/permissions` lists grants; `/revoke ID` or `/revoke all` removes them. Grants do not survive exit. Writes, searches and background operations still require separate approval.
+- `--background --ask-tools command` enables `start_process` and `manage_process` in an interactive session. Use `/jobs`, `/jobs status ID`, `/jobs output ID`, `/jobs wait ID` or `/jobs stop ID` locally. IDs are not PIDs. The model can only request its own task's jobs; output requires approval. Up to four jobs run at once, 64 per session. Jobs have a separate `--command-timeout` deadline and may outlive a turn. Normal CLI exit stops managed groups, not detached descendants. Finish background work before a required verification. Completion notices appear at safe prompt boundaries.
+- `--track-changes` records the latest task's starting metadata. `/changes` compares the current project with that baseline and successful tool records. Pre-existing changes and later task writes can overlap. Git status is not authorship; other changes remain unattributed. Non-Git tracking uses bounded size and modification-time evidence only. Neither `/changes` nor `/status` sends a request. Only `/changes` and `/status --check-files` inspect current files for this purpose.
+- `tanit skills [--project DIR] [--json]` and `/skills` list project `.agents/skills` and user `~/.config/tanit/skills` entries. Use `/skill preview NAME`, `/skill disable NAME`, `/skill enable NAME` or `/skill use NAME [RESOURCE]`. Qualify collisions as `project:NAME` or `user:NAME`. Up to four selections are queued for the next turn only; `/skill clear` discards pending selections without disabling them. `--skill NAME [--skill-resource PATH]` selects a skill at launch. Only the selected text and optional relative resource enter the transient context; they are not appended to the stored user message. The model can still quote them in its reply. Skills cannot grant tools or execute scripts on discovery.
+
+For a terminal review, select a comma-separated subset of `read,search,edit,create,command` with `--ask-tools`.
+Do not combine it with `--allow-read`. By default each call requires a code on terminal stdin; stderr must also
+be a terminal. Other answers deny the action. The per-turn 90-second default deadline includes approval time.
+**Commands are not sandboxed** and may access the network and files outside the project. The CLI drains both streams
+until exit, cancellation or timeout (`--command-timeout 1..3600`, default 60 seconds, bounded by the turn deadline).
+Up to 6 KiB per stream, including omission markers and selected diagnostics, can reach the model.
+
+`/git`, `/git staged` and `/git unstaged` explicitly inspect the selected project locally. No Git output is sent to
+the model or added to history. Use only with trusted repositories; Git can consult project-local configuration.
 
 `--max-output-tokens N` requests a positive output limit **per model request**. `--turn-output-tokens N` requests usage and reduces the next limit by reported output across the turn. The smaller remaining limit wins. Missing output usage stops the turn; exhausted budgets prevent further tools. Neither option caps input costs or guarantees provider billing. A truncated tool call is not executed.
 
@@ -47,9 +130,39 @@ For a terminal review, select a comma-separated subset of `read,search,edit,crea
 
 `--attach PATH` sends one named project text file in the first prompt. Repeat for up to four files. All must pass the project read checks; no tools are granted. `--batch-read` with `--ask-tools read` lets the model request `read_files` for two to four files. Each path costs one operation and needs a separate confirmation. No file is read before all approvals; no partial content is sent on failure. Both modes read concurrently and preserve argument order.
 
-`--require-check 'COMMAND'` sends the exact command as part of the prompt and requires `--ask-tools` with `command`. It is not an approval. A missing, failed or stale check returns nonzero even if the model claims success. Later commands or writes invalidate a pass. Inspect `verification` and `tool_failures` in JSONL. Without a required check, `ok` describes execution, not task correctness. Use trusted checks without secrets; Tanit cannot establish that the check itself is sufficient.
+With `--ask-tools read`, `read_file` accepts paired `start_line` and `end_line` bounds (one-based, inclusive).
+The CLI shows the range for approval. It can inspect UTF-8 files up to 4 MiB and return up to 64 KiB of selected text
+with the actual range and line count. A range invalidates any earlier edit baseline for that path. Editing still needs
+a fresh full read of a file up to 64 KiB. `--allow-read` and batch reads remain full-file only.
 
-`--max-tool-calls 0..16` limits operations per turn (default 4; zero disables tools). It never grants access. `--compact-results` allows marked head/tail excerpts when removing older turns cannot fit a new tool result. It never invokes a summarization model. The local history keeps the original tool result, which can be sent in a later turn if the budget allows. JSONL `request.compacted_results` counts excerpts in that request. If even an excerpt cannot fit, the turn stops.
+`search_project` supports optional `directory` and `extension` filters (without a leading dot). An empty filename
+query with a directory lists files in that subtree. `--multi-edit` with `--ask-tools read,edit` enables `edit_file_many`:
+review 2–8 non-overlapping replacements against one full read and publish one file once. Any ambiguous, missing,
+overlapping or stale match prevents the entire save. This does not provide a multi-file transaction.
+
+`--require-check 'COMMAND'` sends the exact command as part of the prompt and requires `--ask-tools` with `command`. It is not an approval. A missing, failed or stale check returns nonzero even if the model claims success. Later commands or writes invalidate a pass. Inspect `verification` and `tool_failures` in JSONL. Without a required check, `ok` describes execution, not task correctness. Use trusted checks without secrets; Tanit cannot establish that the check itself is sufficient.
+Add `--require-repro` only for a check expected to exit 1 before the fix. The first tool must run that exact command
+with approval. A pass, timeout, signal or any other exit code stops the turn. Exit 1 alone cannot prove the cause.
+The same command must still pass after the fix. Do not enable this mode for an already-repaired continuation.
+
+`--max-tool-calls 0..16` limits operations per turn (default 4; zero disables tools). It never grants access.
+`--max-requests 1..17` independently caps model requests per turn. A tool approved on the last allowed request can
+still run and be checkpointed before `RequestLimit` stops further requests. A batch costs one request but multiple operations.
+
+`--task-requests`, `--task-operations`, `--task-output-tokens` and `--task-timeout SECONDS` accept positive cumulative caps for a task and its
+explicit continuations. Each path decision in a batch counts. Restarting a session retains recorded caps unless
+explicitly overridden. Normal new messages start new tasks. `/status` and JSON `task` show recorded totals;
+missing usage is not guessed. Checkpoints cannot account for unrecorded in-flight work and are not a billing limit.
+
+The shorter of `--timeout` and the remaining task time applies, including tool approval waits but excluding idle
+time between turns. `/status` reports active time and the remaining allowance. After a task timeout, reopen with
+a larger cumulative limit to continue. Older snapshots without elapsed time cannot enforce a retroactive time cap.
+
+`--compact-results` only changes outgoing tool evidence when the current turn would overflow. Older identical successful
+full reads of the same path become short references. After a successful edit and a fresh full read, the older
+version can also be replaced by a marker before larger results share space as head/tail excerpts.
+No extra inference runs. The local history keeps both originals. JSONL `request.compacted_results` counts references and
+excerpts in that request. If even an excerpt cannot fit, the turn stops.
 
 ```sh
 tanit --project ./demo --ask-tools search,read,edit,command --timeout 180 --jsonl '定位问题，修改并运行检查'
@@ -61,9 +174,20 @@ tanit --session "$HOME/tanit-review.json" '继续比较替代方案'
 `--session FILE` opts into a separate **plaintext** transcript (32 MiB limit). Use a private location outside the project. Reusing it sends retained history, including previous tool results, to the same endpoint, protocol and model with the same resolved project. It does not grant permissions or rerun tools. The CLI checkpoints complete tool pairs before the next model request and writes a final outcome at turn end. For existing snapshots of at least 1 MiB, a private plaintext `FILE.pending` holds the unmerged suffix during a turn. Do not delete it, move either file or open with an older CLI while it exists. Resume from the original path with the same configuration and complete a turn before moving or backing up the single JSON file. If recovery reports a conflict, preserve both files for inspection. `/status` shows the last turn’s outcome, check state and tool failures. After a forced exit only the last published snapshot is available; a command or write can take effect before it is recorded. Inspect the project before retrying. A previous check never satisfies a new turn. `--context-kib 32|128|512` bounds encoded message bytes, not tokens or saved history.
 
 If a multi-file edit stops partway through, reopen the session with the same project and use `/status`.
-It lists successful file edits and creations recorded in the interrupted last turn, without file contents.
-This is not a live diff or rollback: check the working tree, including possible changes made by commands.
+It lists successful edits and creations among the last 64 tool results in the paused task, without file contents.
+Use `/status --check-files` to compare each path’s last recorded write with the project on disk. It reports matching, changed, missing or unverifiable files without sending their contents to the model. Neither command replays or rolls back changes. Inspect possible command effects separately.
 Read affected files again before editing. Pass `--require-check` again to require a fresh check on the resumed turn.
+
+After interruption or a tool, request, output or context limit, interactive `/continue` sends a new turn to the model.
+After HTTP 429 or 5xx, `/continue` explicitly starts a new turn; no failed request is automatically retried.
+Authentication errors require a configuration check rather than continuation. JSONL exposes `http_failure` without
+recording the remote error body.
+It uses fresh per-turn limits under any retained task caps and never restores approvals or replays operations automatically.
+Use `--session` to continue across restarts. If the last turn required a check, supply `--require-check` again.
+If the original task and its continuation history cannot fit, increase `--context-kib` or restate the task explicitly.
+Alternatively `/continue --compact` sends the original user message (including any original attachments) and up to
+32 recent tool receipts (8 KiB of entries), not earlier tool bodies or private brief entries. It may require fresh reads.
+The history on disk is unchanged apart from the new turn. Normal future sends can still include older history.
 
 In an interactive `--session`, use `/pin TEXT`, `/summary TEXT` (replace), and `/task TEXT` to save a local brief immediately, even before the first question. `/brief` shows current one-based numbers for `/done N`, `/reopen N` and `/forget N` (removal renumbers entries). `/status` shows counts. Task marks are yours, not evidence for `--require-check`. The limit is 24 single-line entries and 8,192 UTF-8 text bytes in total.
 
@@ -128,7 +252,11 @@ Type a literal substring in the directory filter and choose **搜文件名** or 
 
 Check the directory, requested path and destination before choosing **允许一次**. Approved UTF-8 file contents (up to 64 KiB) go to the endpoint and remain in local history, including on subsequent sends. Do not approve sensitive files. **确认修改** replaces one unique match in a file read during this turn. Each path has its own baseline. Read the file again after editing; a command invalidates all baselines. **确认创建** creates a file in an existing directory without overwriting. Review the proposed text before approving; keep other editors from writing concurrently. **拒绝** ends this turn without performing the requested operation; **停止** cancels pending work, not changes already made. Expand **查看结果** for the tool response. Up to four sequential calls are allowed per send.
 
-**确认运行** executes the displayed command in the project via `/bin/sh` on macOS or `cmd.exe` on Windows. **This is not a sandbox.** A command runs with your user permissions and can access files outside the project or the network. Approve only commands and projects you trust. Standard output and errors are sent to the endpoint and stored locally. Do not run commands that print credentials. Input is disabled; the limit is 60 seconds and 64 KiB per output stream. Non-UTF-8 streams are omitted. Stop requests termination, but cannot undo side effects or guarantee cleanup of detached processes.
+**确认运行** executes the displayed command in the project via `/bin/sh` on macOS or `cmd.exe` on Windows.
+**This is not a sandbox.** A command runs with your user permissions and can access files outside the project or
+the network. Approve only trusted commands and projects. Output excerpts are sent to the endpoint and stored locally.
+Do not run commands that print credentials. Input is disabled; the desktop deadline is 60 seconds. Each stream's
+excerpt is limited to 6 KiB. Stop cannot undo side effects or guarantee cleanup of detached processes.
 
 ## Local desktop packages
 

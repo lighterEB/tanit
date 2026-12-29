@@ -58,6 +58,24 @@ On macOS, `python3 tests/live_tasks.py --authorized --report NEW_PATH` is a sepa
 `tests/cli_turns.py` and `tests/cli_tools.py` kill a disposable CLI during a blocked continuation after a read,
 command or first edit of a two-module repair. Check the original tool pairs, no replay, local-only status,
 fresh read baselines and a fresh required check. A conflicting first snapshot must stop the next POST.
+For `/status --check-files`, cover matching, externally modified, deleted and symlinked paths, repeated writes,
+creation and damaged batch evidence. Check that neither the snapshot nor the POST count changes.
+
+Run `python3 tests/cli_workflows.py` on POSIX for a disposable user profile and a real stdio subprocess with a
+loopback model. Check the ordered `/context` preview, absence of sibling guidance, denied startup and calls,
+allowlist filtering, child credential isolation, correlated text and error results, disconnect, timeout and child exit.
+`tests/cli.py` distinguishes waiting for response headers from a stalled stream before or after visible text.
+
+Run `python3 tests/cli_runtime.py` on POSIX after building the CLI. It drives a pseudo-terminal with a loopback
+model and real Git state. Check task and session grants, mixed-source batch decisions, exact check confirmation,
+revocation, restart, restored task evidence, skill conflicts and one-turn disclosure. The process scenario uses a
+loopback-only listener and a real descendant; both explicit stop and normal CLI exit must remove the processes.
+Run `python3 tests/cli_agents.py` and `python3 tests/cli_policy.py` with the headless binary for profile writes,
+role ceilings, isolated prompt overlays, serialized request limits and usage. `python3 tests/mcp_http.py` uses a
+loopback peer to check HTTP approval, bearer isolation, session teardown, JSON, chunked SSE and failure paths.
+Do not point credential tests at a personal Keychain. A temporary HOME does not isolate Security.framework.
+On macOS, `zig test src/cli.zig -framework CFNetwork -framework CoreFoundation -framework Security -lc` exercises the CLI-specific
+skill and baseline modules. Local fixtures are not evidence of provider availability or Windows cleanup.
 
 Run `python3 tests/read_ablation.py --report NEW_PATH` for a local three-arm CLI replay. Only with permission for up to 18 billable requests, add `--live --authorized` with an HTTPS Chat Completions endpoint and model. The relay checks the one-file grant, tool result and call ID, rotates ABC/BCA/CAB across three paths, fixes temperature at zero and checks the CLI's 1,024-token per-request limit. A keeps the original messages; B adds a short system instruction; C also sends successful reads as `OK: <text>`. The relay buffers SSE; timings include process startup, not streaming latency. The report records counts and outcome classes, not file contents or model text. Treat each run as a small paired experiment, not a model score.
 

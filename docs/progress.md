@@ -159,5 +159,132 @@ Work down the table within each priority. Keep live acceptance open when hardwar
   settings, proxy and protocol fixtures passed. Standard replay 11/11 and offline read ablation 9/9 passed.
   Windows x64 and ARM64 macOS CLI cross-compiled only. No live inference or frontend changes in this pass.
 
-- **Next:** verify recovery against externally changed files after an interrupted multi-module repair.
-  Keep checkpoint evidence separate from current disk state, with no implicit replay or inherited approvals.
+- [x] **P0 — external changes after interruption, Intel macOS.** `/status --check-files` compares the last
+  recorded write per path without disclosing contents. CLI fixtures covered deletion, symlinks, creation,
+  repeated writes and malformed batch evidence. A mismatched trailing batch path initially produced a false
+  match; checking every entry fixed it. All four CLI suites and standard replay (11/11) passed.
+  Native builds, standalone core (15/15), protocol, session, settings and proxy fixtures passed. The desktop
+  agent cancellation fixture missed `child.pid` once and passed unchanged on rerun; cause unresolved.
+  ARM64 macOS and Windows x64 CLI cross-compiled only.
+- [x] **Live Chat Completions, isolated fixtures.** Text and skill read passed. Missing-file recovery took
+  four requests, boundary repair five and dependent edits six. A separate failed check, read, edit and
+  successful recheck took five requests. In a forced exit before approving the second edit, local inspection
+  detected an external change. Resumption used two fresh reads, one edit and a check (five requests),
+  preserved the external note and passed an independent rerun. No transport retries or endurance claims.
+
+### Parallel core and CLI work — 2026-12-29
+
+- **E1 — bounded continuation.** `--max-requests` caps inference separately from tool operations. A loopback turn
+  created a file on its only allowed request, persisted the pause and resumed via `/continue` after restart without
+  re-granting tools. A second continuation after completion sent nothing. Next: cumulative task budgets and explicit
+  progress across turns, not automatic replay of failed writes.
+- **E2 — inspect large files.** Interactive read approvals can include a one-based line range. An 80 KB fixture
+  returned only the final two lines; a partial read after a full read invalidated edit eligibility. Next: use search
+  locations for targeted reads and design single-file multi-replacement against a full, current baseline.
+- **E3 — preserve useful evidence.** With a 32 KiB window, two identical 20 KB reads left the latest result intact
+  on the wire and both originals in the snapshot. Next: carry verified task facts into a bounded handoff when E1's
+  original turn no longer fits. Do not promote generated summaries into permissions or verification results.
+- **Integration.** Intel macOS builds and CLI fixtures passed; one earlier CLI tool fixture timed out and passed
+  unchanged on rerun. Windows x64 and ARM64 macOS CLI builds were cross-compilation only. A live log lookup stopped
+  before approval; authenticated discovery returned HTTP 530. Live continuation remains unverified.
+
+### Task budgets, engineering tools and handoff — 2026-12-29
+
+- Cumulative request, approval-decision and output limits follow explicit CLI continuations. A scoped search,
+  full read and two-span save reached the three-request cap. Restart did not reset it. Raising the request cap
+  allowed compact continuation with 22 of 40 output tokens left. Git inspection stayed local.
+- Live Chat Completions (`gpt-4.1-mini`, disposable projects): the earlier log lookup returned the correct ticket
+  mixed with commentary. After changing continuation instructions, the same request stopped after reading only
+  line 6001 and resumed without tools, returning only the random ticket (2 requests, 9.22 s).
+- A two-boundary repair initially passed the independent check but skipped the requested initial failure (7 requests).
+  With optional `--require-repro`, the same task ran the check first, recovered from a failed edit through a fresh
+  read and passed the final and independent checks (8 requests, 7 decisions, 33.59 s). The model chose a single edit.
+- A separate guided live task paused after one read, restarted with `/continue --compact`, read again, used one
+  `edit_file_many` for two separated changes and passed a check emitting 108,006 bytes. The final file and fresh
+  rerun were checked independently. Two turns, 5 requests, 4 decisions, 4,522 input and 108 output tokens, 19.1 s.
+  These examples do not establish general model reliability or speedups.
+- Intel macOS: headless and native builds, core and desktop-target automated tests, four CLI suites and standard
+  replay passed. Windows x64 and ARM64 macOS CLI cross-compiled only. No desktop interaction or endurance claims.
+  CLI and desktop storage remain separate; background services, cross-file transactions, model-specific context
+  tokenization and automatic network replay are not provided by this change.
+- Verbose finite commands drain both pipes concurrently, retaining up to 6 KiB per stream with head, tail,
+  selected early diagnostics and an omission marker. Native macOS shell checks covered continuous output and
+  closed-pipe timeouts. External cancellation of descendants was not independently verified in this pass;
+  Windows process cleanup still needs native verification.
+
+### Shared turn records, deadlines and capability selection
+
+- Both hosts now validate messages and turn boundaries through `core/session.zig` while retaining distinct disk
+  envelopes. The CLI shares outcome capture between provisional checkpoints and final saves. `--task-timeout`
+  tracks active milliseconds across continuations. A silent loopback request exhausted the cap; restarting did
+  not send another request until the cap was raised. HTTP 429 and 503 allowed explicit continuation, not automatic
+  replay; HTTP 403 did not allow continuation. These status cases were local fixtures, not provider outages.
+- Before the context change, two 20 KB reads around a successful edit each received a 15,924-character excerpt
+  and the changed middle disappeared. With compaction enabled, the earlier version became a reference and the
+  current file was preserved in full. Local history retained the original. Input composition and transient brief
+  overlays now use the core context builder.
+- The static tool registry maps protocol names to capability groups. Schema generation and execution construct
+  the same eligibility policy. Protocol metadata describes encoder support, not individual model capabilities.
+- Live isolated Chat Completions handoff before final catalog wiring: the 100-second budget survived restart,
+  increasing from 7,425 to 28,554 ms used. Five requests and four decisions completed two edits in one save and
+  passed an independent 108,006-byte check. After wiring, native Intel macOS builds, CLI permission and tool
+  regressions, core and desktop-target automation passed. One earlier multi-approval fixture timed out; a focused
+  reproduction and subsequent runs did not reproduce it. Root cause remains open. No other platform verification
+  or desktop interaction was attempted in this pass.
+
+### CLI runtime: scoped grants, process ownership, change evidence and skills
+
+- On Intel macOS with Zig 0.17.1, the headless CLI and native target built. Core, desktop-target automation,
+  CLI-specific Zig cases, the five CLI scripts, native instruction/session fixtures and standard replay passed.
+  One earlier `cli_tools.py` run timed out after the fourth approval. A diagnostic rerun and the final original
+  script passed with the original deadline. No blocked stack was available; the intermittent issue is still open.
+- Real terminal fixtures checked mixed task/session read decisions, directory boundaries, revocation, exact check
+  confirmation, and the absence of restored grants. A disposable loopback service and its child disappeared after
+  explicit stop and after normal CLI exit. Other tasks could not retrieve output. A concurrent check was stale;
+  a file produced by the background shell was unattributed. Detached descendants are not covered.
+- Git pre-existing changes survived a local two-file rename with independent verification. A forced exit retained
+  the baseline; a later external change was identified without modifying the session or issuing another POST.
+  A non-Git incremental checkpoint retained metadata without file bodies. Local skill selection covered duplicate
+  names, scope switches, symlink refusal, resource selection and exclusion from subsequent turns.
+- Live inference remained unverified: the isolated two-file skill task reached the external 120-second deadline
+  without a confirmed end event. An independent no-tool resource challenge returned `TaskTimeout` after one
+  request at 40 seconds. Authenticated discovery still listed the configured model. No automatic retries were
+  issued. Windows and ARM64 macOS native acceptance remain deferred; no cross-build is claimed for these changes.
+
+### Local agent workflows — 2026-12-29
+
+- [Implementation plan](superpowers/plans/2026-12-29-local-agent-workflows.md). Intel macOS, Zig 0.17.1:
+  native and headless builds, core and desktop-target automated tests, CLI Zig cases, CLI workflow, runtime,
+  turns, brief and tool fixtures and standard offline replay passed on their final runs. No frontend changes.
+- A restricted role with no built-in tools selected root, parent and leaf instructions but no sibling. A real
+  disposable stdio peer and loopback model verified explicit startup, allowlisting, separate call approval,
+  text and error results, wrong-ID rejection, timeout, disconnect and process exit. A role mismatch blocked
+  session reuse before a POST. These are local integrations, not third-party service certification.
+- A bounded live role + MCP attempt failed at TLS initialization before the CLI recorded a sent POST or the
+  peer received a call. An isolated model-list request succeeded. No inference retry or TLS bypass was attempted.
+  Loopback checks separately distinguished waiting for headers, streaming before text and streaming after text.
+- The intermittent CLI tool hang recurred after an approved foreground command. Captured events ended with
+  decision 4 and four POSTs; the host denied stack sampling. A diagnostic rerun and final unchanged-deadline
+  run passed. This does not establish a root cause. Windows and ARM64 Mac native acceptance remain deferred.
+- Isolated macOS transport checks also covered pagination, notifications, malformed and oversized frames,
+  cancellation and descendant cleanup. A Windows x64 transport test executable cross-compiled in scratch;
+  this does not establish Windows CLI integration or native execution. Separate CLI timeout probes distinguished
+  waiting for approval from running a command. Root-only and nested guidance passed in the combined fixture.
+
+### Agent workflows batch two — 2026-12-29
+
+- [Implementation and checks](superpowers/plans/2026-12-29-workflows-batch-two.md). Intel macOS, Zig 0.17.1:
+  native and headless builds passed, as did core, desktop-target and CLI Zig tests, nine CLI/transport scripts,
+  native Responses, Messages and proxy loopback automation, and standard offline replay (11/11).
+- Reproduced the post-approval hang with a timed-out command and a session. The host joined the worker while
+  the worker waited for a checkpoint acknowledgment. Cancellation now releases that wait. The same deadlines
+  produced a correlated canceled result on disk and no second POST. The four-approval repair also passed.
+- User-managed roles constrain skills and cumulative budgets. After a 429 and a role limit increase, reopening
+  still enforced the lower saved request ceiling. Policy checks covered literal template isolation, declared
+  capacity, output limits, serialized tool schemas and optional usage details. No tokenizer is implied.
+- Streamable HTTP passed local JSON and chunked SSE scenarios with isolated bearer credentials, explicit
+  connection and call approval, session DELETE and failure handling. No standalone GET stream or replay.
+  MCP certificate errors have separate diagnostics; live HTTPS and hosted inference remain unverified.
+- macOS Keychain linkage, destination binding and invalid input checks passed without using personal entries.
+  Native credential CRUD remains unverified. Windows x64 headless cross-build passed after moving stderr lookup
+  to runtime. Windows and ARM64 macOS native checks remain deferred; no desktop interaction changes.
