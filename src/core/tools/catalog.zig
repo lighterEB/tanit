@@ -84,6 +84,10 @@ const path_field = .{ .type = "string", .description = "Project-relative path wi
 const text_field = .{ .type = "string" };
 
 const definitions = .{
+    .get_current_time = .{
+        .description = "Get the current date and time on the user's device. Use for questions about today or the current local time.",
+        .fields = struct {}{},
+    },
     .read_files = batch,
     .read_file = .{
         .description = "Read approved UTF-8 file, max 64 KiB.",

@@ -1,7 +1,7 @@
 //! Wire names are distinct from the capabilities users enable.
 const std = @import("std");
 
-pub const Kind = enum { read, search, edit, create, command };
+pub const Kind = enum { read, search, edit, create, command, clock };
 pub const Enabled = std.EnumSet(Kind);
 
 // Declaration order is the provider schema order.
@@ -16,6 +16,7 @@ pub const Variant = enum {
     start_process,
     manage_process,
     mcp_call,
+    get_current_time,
 
     pub fn lookup(name: []const u8) ?Variant {
         return std.meta.stringToEnum(Variant, name);
@@ -23,6 +24,7 @@ pub const Variant = enum {
 
     pub fn kind(self: Variant) Kind {
         return switch (self) {
+            .get_current_time => .clock,
             .read_file, .read_files => .read,
             .search_project => .search,
             .edit_file, .edit_file_many => .edit,

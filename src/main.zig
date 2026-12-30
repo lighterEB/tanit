@@ -47,6 +47,7 @@ fn run(init: nanoui.Init) !void {
         app.options.should_terminate = null;
         app.options.ctx = null;
     }
+    @import("i18n.zig").select(@import("i18n.zig").detect(&vars));
     state.restore(app.io) catch |err| {
         if (err == error.OutOfMemory) return err;
         state.storage_warning = if (err == error.WouldBlock) "其他窗口正在使用会话文件，本窗口不会保存对话。" else "无法读取本地会话，本次不会保存或覆盖原文件。";

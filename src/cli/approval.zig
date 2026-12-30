@@ -20,6 +20,7 @@ pub fn confirm(chat: *Chat, approval: Approval, deadline: Io.Timeout) !bool {
     }
     const req = approval.request;
     const title: []const u8 = switch (req.kind) {
+        .clock => "读取本机日期和时间",
         .read => "读取文件",
         .search => "搜索项目",
         .edit => "替换文本",

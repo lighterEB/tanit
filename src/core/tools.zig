@@ -99,6 +99,10 @@ pub const Request = struct {
         const kind = variant.kind();
         const options: std.json.ParseOptions = .{ .allocate = .alloc_always };
         const req: Request = switch (variant) {
+            .get_current_time => {
+                _ = try std.json.parseFromSliceLeaky(struct {}, arena, arguments, options);
+                return .{ .kind = .clock };
+            },
             .read_files => {
                 const Batch = struct { paths: []const []const u8 };
                 const args = try std.json.parseFromSliceLeaky(Batch, arena, arguments, options);
@@ -195,6 +199,7 @@ pub const Request = struct {
         }
         if (b.external != null) return false;
         switch (a.kind) {
+            .clock => return true,
             .command => return a.process == b.process and a.process_id == b.process_id and
                 std.mem.eql(u8, a.script, b.script),
             .search => return a.lookup.?.eql(b.lookup.?),
@@ -237,7 +242,7 @@ pub const Context = struct {
 
     fn apply(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) ![]const u8 {
         switch (req.kind) {
-            .command => unreachable,
+            .command, .clock => unreachable,
             .search => {
                 const results = try search.run(io, arena, root, req.lookup.?, null);
                 return results.report(arena);
@@ -271,6 +276,10 @@ pub const Context = struct {
     }
 
     pub fn execute(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) !Result {
+        if (req.kind == .clock) {
+            const now = @import("local_time.zig").now() orelse return .{ .status = .failed, .text = "无法读取本机时间。" };
+            return .{ .status = .success, .text = try now.text(arena) };
+        }
         if (req.external) |external| {
             ctx.reads.clearRetainingCapacity();
             const client = ctx.mcp orelse return error.ToolDenied;

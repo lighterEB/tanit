@@ -1,3 +1,4 @@
+const i18n = @import("../i18n.zig");
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -132,6 +133,7 @@ pub fn approval(
         defer header.end();
         const left = ui.div(c).row().grow().itemsCenter().gap(7);
         const icon_name: []const u8 = if (is_mcp) "puzzlepiece.extension" else switch (op.kind) {
+            .clock => "clock",
             .read => "doc.text",
             .edit => "pencil",
             .create => "plus.square",
@@ -150,6 +152,7 @@ pub fn approval(
                 .status => "查看指定的后台任务状态？",
             }
         else switch (op.kind) {
+            .clock => i18n.tr(.approve_clock),
             .read => if (op.batch != null)
                 "并发读取多份文件并将内容发给模型？"
             else if (op.range != null)
@@ -175,7 +178,9 @@ pub fn approval(
         defer body.end();
         _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = if (op.kind == .read and op.batch == null or c.size.h < 560) 74 else 148 }, .gap = 5 }, c.print("approval-{d}", .{request.round}));
         defer ui.end(c);
-        if (op.external) |ext| {
+        if (op.kind == .clock) {
+            ui.text(c, i18n.fmt(c, .clock_details, .{chat.config.endpoint}), .{ .size = 12.5, .wrap = true, .color = c.theme.muted });
+        } else if (op.external) |ext| {
             ui.text(c, c.print("工具：{s}\n参数：{s}\n结果发送至：{s}\n外部服务将以你的权限运行，请确认参数不含敏感信息。", .{ ext.name, ext.arguments, chat.config.endpoint }), .{ .mono = true, .wrap = true, .size = 12, .leading = 1.4, .color = c.theme.muted });
         } else if (op.process) |action| {
             if (action == .start) {
@@ -234,7 +239,7 @@ pub fn approval(
     else if (is_process)
         "确认后台操作"
     else switch (op.kind) {
-        .read => "允许一次",
+        .clock, .read => i18n.tr(.allow_once),
         .edit => "确认修改",
         .create => "确认创建",
         .search => "确认搜索",
