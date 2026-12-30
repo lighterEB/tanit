@@ -1,4 +1,5 @@
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const ui = @import("nanoui").ui;
 const Chat = @import("../core/chat.zig");
 const runtime = @import("../runtime.zig");
@@ -6,27 +7,41 @@ const Palette = @import("theme.zig").Palette;
 const controls = @import("controls.zig");
 const Workbench = @This();
 const message_actions = @import("message_actions.zig");
-const Fork = struct { id: usize, end: usize };
-const i18n = @import("../i18n.zig");
+const Fork = struct { id: usize, end: ?usize = null };
+const Workspace = @import("workspace_panel.zig");
 
-pending_fork: ?Fork = null,
+window: ?*@import("nanoui").Window = null,
+browser_dock: @import("browser.zig") = .{},
+wake_pending: bool = false,
+workspace: Workspace = .{},
+workspace_thread: ?usize = null,
+projects: @import("../runtime/projects.zig") = .{},
+project_form: @import("new_project.zig") = .{},
+
 allocator: std.mem.Allocator,
 threads: std.ArrayList(*Thread) = .empty,
 active: usize = 0,
 composer: @import("composer.zig") = .{},
 palette: Palette = undefined,
 search: ui.TextBuffer = .{},
+search_visible: bool = false,
 collapsed: bool = false,
 compact_menu: bool = false,
 appearance: ?bool = null,
+language: i18n.Language = .auto,
+system_locale: i18n.Locale = if (@import("builtin").is_test) .zh_cn else .en,
 reading_size: u8 = 15,
 send_modified: bool = false,
 settings: @import("settings.zig"),
 store: ?@import("../runtime/store.zig") = null,
-storage_warning: []const u8 = "",
+storage_warning: ?i18n.Key = null,
 next_id: usize = 0,
-confirm_delete: ?usize = null,
-delete_pending: bool = false,
+thread_menu_id: ?usize = null,
+thread_menu_anchor: ?ui.Rect = null,
+thread_menu_header: bool = false,
+thread_menu_confirm_delete: bool = false,
+show_archived: bool = false,
+pending_thread_op: ?union(enum) { fork: Fork, archive: usize, delete: usize } = null,
 files: @import("files.zig") = .{},
 runtime_panel: @import("runtime_panel.zig") = .{},
 environ: ?*const std.process.Environ.Map = null,
@@ -34,20 +49,34 @@ command_env: @import("../core/command.zig").Environment = .{},
 
 const Thread = struct {
     chat: Chat,
-    runtime: runtime.Controller,
-    draft: ui.TextBuffer = .{},
-    id: usize,
-    visited: i64 = 0,
-    page_end: ?usize = null,
-    jump_to_latest: bool = false,
     message_minutes: std.ArrayList(?u16) = .empty,
     copied: ?message_actions.Feedback = null,
+    runtime: runtime.Controller,
+    console: @import("console.zig") = .{},
+    saved_workspace: Workspace = .{},
+    saved_files: @import("files.zig") = .{},
+    saved_panel: @import("runtime_panel.zig") = .{},
+    draft: ui.TextBuffer = .{},
+    selected_model: ui.TextBuffer = .{},
+    provider_endpoint: ui.TextBuffer = .{},
+    provider_protocol: @import("../config.zig").Protocol = .chat,
+    pending_provider: ?[32]u8 = null,
+    fast: bool = false,
+    extras: @import("composer.zig").Extras = .{},
+    unread: bool = false,
+    id: usize,
+    visited: i64 = 0,
+    archived: bool = false,
+    page_end: ?usize = null,
+    jump_to_latest: bool = false,
     descent: ?struct { id: u64, offset: f32, speed: f32, last_time: f64 } = null,
+    show_requests: bool = false,
+    launch_motion: ?struct { start: f64, y: f32 } = null,
 
     fn title(t: *Thread) []const u8 {
-        if (t.chat.history.items.len == 0) return "新对话";
+        if (t.chat.history.items.len == 0) return i18n.tr(.untitled);
         var lines = std.mem.tokenizeAny(u8, t.chat.history.items[0].content, "\r\n");
-        return std.mem.trim(u8, lines.next() orelse "新对话", " \t");
+        return std.mem.trim(u8, lines.next() orelse i18n.tr(.untitled), " \t");
     }
 
     fn preview(c: *ui.Context, line: []const u8) []const u8 {
@@ -68,6 +97,7 @@ pub fn start(s: *Workbench, chat: Chat) !void {
         .chat = chat,
         .runtime = runtime.Controller.init(s.allocator, chat.io, chat.project, s.command_env.home, s.command_env),
         .id = s.next_id,
+        .saved_files = .{ .system_root = s.command_env.system_root },
     };
     if (chat.project.len == 0) {
         if (std.fs.path.dirname(s.settings.path)) |base| {
@@ -79,9 +109,13 @@ pub fn start(s: *Workbench, chat: Chat) !void {
         }
     }
     errdefer s.allocator.free(t.chat.chat_dir);
+    if (chat.config.endpoint.len != 0) {
+        t.provider_endpoint.set(chat.config.endpoint);
+        t.provider_protocol = chat.config.protocol;
+    }
     t.chat.command_env = s.command_env;
     s.next_id += 1;
-    s.confirm_delete = null;
+    s.thread_menu_id = null;
     try s.threads.append(s.allocator, t);
     s.active = s.threads.items.len - 1;
     s.search.clear();
@@ -100,22 +134,7 @@ pub fn restore(s: *Workbench, io: std.Io) !void {
 pub fn shutdown(s: *Workbench) !void {
     for (s.threads.items) |t| t.runtime.cancel(&t.chat);
     for (s.threads.items) |t| try t.runtime.shutdown(&t.chat);
-    if (s.delete_pending) try s.removeActive();
     if (s.store) |*store| try store.flush(s);
-}
-
-fn removeActive(s: *Workbench) !void {
-    s.delete_pending = false;
-    const index = s.active;
-    const t = s.threads.items[index];
-    if (t.id != s.confirm_delete or t.runtime.isRunning(&t.chat)) return;
-    if (s.threads.items.len == 1) try s.start(.{ .allocator = s.allocator, .io = t.chat.io, .config = t.chat.config });
-    _ = s.threads.orderedRemove(index);
-    s.active = @min(index, s.threads.items.len - 1);
-    s.restoreModel();
-    s.confirm_delete = null;
-    s.search.clear();
-    s.destroyThread(t);
 }
 
 fn findThreadById(s: *Workbench, id: usize) ?usize {
@@ -124,17 +143,45 @@ fn findThreadById(s: *Workbench, id: usize) ?usize {
 }
 
 fn destroyThread(s: *Workbench, t: *Thread) void {
-    t.message_minutes.deinit(s.allocator);
+    if (s.workspace_thread == t.id) {
+        s.swapWorkspace(t);
+        s.workspace_thread = null;
+    }
+    t.console.deinit();
+    t.saved_files.deinit();
+    t.saved_panel.deinit();
+    t.provider_endpoint.deinit();
+    t.selected_model.deinit();
+    t.extras.deinit(s.allocator);
     t.runtime.deinit(&t.chat);
+    t.message_minutes.deinit(s.allocator);
     t.chat.deinit();
     t.draft.deinit();
     s.allocator.destroy(t);
 }
 
+fn deleteThreadById(s: *Workbench, id: usize) !void {
+    const index = s.findThreadById(id) orelse return;
+    const t = s.threads.items[index];
+    if (t.runtime.isRunning(&t.chat)) return;
+    if (s.threads.items.len == 1) try s.start(.{ .allocator = s.allocator, .io = t.chat.io, .config = t.chat.config });
+    _ = s.threads.orderedRemove(index);
+    if (s.active == index) {
+        s.active = @min(index, s.threads.items.len - 1);
+    } else if (index < s.active) {
+        s.active -= 1;
+    }
+    s.thread_menu_id = null;
+    s.thread_menu_confirm_delete = false;
+    s.search.clear();
+    s.destroyThread(t);
+    s.restoreModel();
+}
+
 fn forkThreadById(s: *Workbench, fork: Fork) !void {
     const index = s.findThreadById(fork.id) orelse return;
     const src = s.threads.items[index];
-    const end = fork.end;
+    const end = fork.end orelse src.chat.history.items.len;
     const a = s.allocator;
     const project_copy = try a.dupe(u8, src.chat.project);
     s.start(.{
@@ -154,6 +201,11 @@ fn forkThreadById(s: *Workbench, fork: Fork) !void {
         s.destroyThread(dst);
     }
     dst.visited = std.Io.Timestamp.now(src.chat.io, .real).toMilliseconds();
+    dst.selected_model.set(src.selected_model.text());
+    dst.provider_endpoint.set(src.provider_endpoint.text());
+    dst.provider_protocol = src.provider_protocol;
+    dst.fast = src.fast;
+    dst.pending_provider = src.pending_provider;
     if (src.runtime.role) |role| dst.runtime.role = try a.dupe(u8, role);
     for (src.runtime.brief.entries.items) |entry| try dst.runtime.brief.add(a, entry, false);
     try dst.chat.history.ensureTotalCapacity(a, end);
@@ -171,10 +223,63 @@ fn forkThreadById(s: *Workbench, fork: Fork) !void {
     dst.jump_to_latest = true;
     dst.draft.focus();
     dst.runtime.syncProject(&dst.chat);
+    s.thread_menu_id = null;
+    s.thread_menu_confirm_delete = false;
     s.restoreModel();
 }
 
+fn toggleArchiveById(s: *Workbench, id: usize) void {
+    const index = s.findThreadById(id) orelse return;
+    const t = s.threads.items[index];
+    t.archived = !t.archived;
+    s.thread_menu_id = null;
+    s.thread_menu_confirm_delete = false;
+}
+
+fn applyPendingThreadOp(s: *Workbench) void {
+    const op = s.pending_thread_op orelse return;
+    s.pending_thread_op = null;
+    switch (op) {
+        .fork => |fork| s.forkThreadById(fork) catch |err| {
+            s.threads.items[s.active].chat.failure = err;
+        },
+        .archive => |id| s.toggleArchiveById(id),
+        .delete => |id| s.deleteThreadById(id) catch |err| {
+            s.threads.items[s.active].chat.failure = err;
+        },
+    }
+}
+
+// Display-linked timers pause when macOS occludes a window. A window-owned
+// callback keeps runtime polling and atomic checkpoints moving between paints.
+fn wake(context: ?*anyopaque) callconv(.c) void {
+    const s: *Workbench = @ptrCast(@alignCast(context.?));
+    s.wake_pending = false;
+    if (s.window) |window| window.redraw();
+}
+
+fn scheduleWork(s: *Workbench, c: *ui.Context) void {
+    if (@import("builtin").os.tag != .macos or s.wake_pending) return;
+    const window = s.window orelse return;
+    if (window.app.flags.hidden) return;
+    const saving = if (s.store) |store| store.writer != null or store.dirty_since != null else false;
+    const reading = s.files.mutation != null or (if (s.files.job) |job| !job.done.isSet() or s.files.previous != null else false);
+    const transition = s.workspace.menu and c.animating;
+    if (!saving and !reading and !transition and !s.runtime_panel.busy() and s.project_form.job == null) {
+        for (s.threads.items) |t| {
+            if (t.runtime.isRunning(&t.chat) and (t.runtime.pendingApproval() == null or t.chat.stopping())) break;
+        } else return;
+    }
+    _ = window.after(100, s, wake) catch |err| {
+        std.log.err("Could not schedule workbench update: {t}", .{err});
+        c.frameIn(0.1);
+        return;
+    };
+    s.wake_pending = true;
+}
+
 fn checkpoint(s: *Workbench, c: *ui.Context) void {
+    defer s.scheduleWork(c);
     for (s.threads.items) |t| {
         message_actions.record(&t.message_minutes, s.allocator, t.chat.history.items.len) catch |err| {
             t.chat.failure = err;
@@ -190,12 +295,13 @@ fn checkpoint(s: *Workbench, c: *ui.Context) void {
 }
 
 pub fn deinit(s: *Workbench) void {
+    if (s.threads.items.len > 0) s.project_form.deinit(s.threads.items[0].chat.io, s.allocator);
+    s.projects.deinit(s.allocator);
+
+    if (s.store) |*store| store.close();
+    for (s.threads.items) |t| s.destroyThread(t);
     s.runtime_panel.deinit();
     s.files.deinit();
-    if (s.store) |*store| store.close();
-    for (s.threads.items) |t| {
-        s.destroyThread(t);
-    }
     s.threads.deinit(s.allocator);
     s.search.deinit();
     s.composer.deinit();
@@ -207,181 +313,387 @@ fn dot(c: *ui.Context, color: ui.Color) void {
 }
 
 fn createThread(s: *Workbench) void {
-    const t = s.threads.items[s.active];
-    s.compact_menu = false;
-    s.confirm_delete = null;
-    if (t.chat.history.items.len > 0) {
-        var i = s.threads.items.len;
-        while (i > 0) {
-            i -= 1;
-            if (s.threads.items[i].chat.history.items.len == 0) {
-                s.active = i;
-                s.search.clear();
-                break;
-            }
-        } else {
-            s.start(.{ .allocator = s.allocator, .io = t.chat.io, .config = t.chat.config }) catch |err| {
-                t.chat.failure = err;
-                return;
-            };
-        }
-    }
-    if (s.settings.catalog.active.model.len != 0) s.composer.model.set(s.settings.catalog.active.model);
-    s.threads.items[s.active].draft.focus();
+    s.newInProject("");
 }
 
-fn newChatButton(s: *Workbench, c: *ui.Context, compact: bool) void {
-    if (compact) {
-        if (controls.iconButton(c, s.palette, "square.and.pencil", "新建对话", false)) s.createThread();
-        return;
+fn newInProject(s: *Workbench, project: []const u8) void {
+    const current = s.threads.items[s.active];
+    s.compact_menu = false;
+    s.thread_menu_id = null;
+    s.search.clear();
+    for (s.threads.items, 0..) |t, index| {
+        if (t.chat.history.items.len == 0 and std.mem.eql(u8, project, t.chat.project)) {
+            s.active = index;
+            break;
+        }
+    } else {
+        const owned = s.allocator.dupe(u8, project) catch |err| {
+            current.chat.failure = err;
+            return;
+        };
+        const prof = if (s.settings.catalog.firstReady()) |idx| s.settings.catalog.get(idx) else s.settings.catalog.active;
+        s.start(.{ .allocator = s.allocator, .io = current.chat.io, .config = prof.provider(), .project = owned }) catch |err| {
+            s.allocator.free(owned);
+            current.chat.failure = err;
+            return;
+        };
     }
-    const btn = ui.div(c).row().control().wFull().h(34).px(10).gap(8).itemsCenter().rounded(8).bg(c.theme.surface).shadow(.{
-        .color = c.theme.shadow.alpha(0.7),
-        .blur = 3,
-        .y = 1,
-    });
-    defer btn.end();
-    c.addA11y(btn.index, .button, "新建对话", "", false, true);
-    const it = c.interact(btn.index, .{ .focusable = true });
-    _ = btn.border(if (it.hovered or it.focus_visible) s.palette.outline else c.theme.border);
-    if (it.hovered) _ = btn.bg(s.palette.elevated);
-    ui.icon(c, "square.and.pencil", .{ .size = 14, .color = c.theme.text });
-    ui.text(c, "新建对话", .{ .size = 13, .weight = .medium, .color = c.theme.text });
-    if (it.clicked) {
-        c.changed = true;
-        s.createThread();
-    }
+    s.restoreModel();
+    s.threads.items[s.active].draft.focus();
 }
 
 fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
     const p = s.palette;
     const mac = @import("builtin").os.tag == .macos;
-    const rail = ui.div(c).column().w(width).hFull().pt(4).pb(6).pl(4).pr(10).gap(9);
+    const rail = ui.div(c).column().w(width).hFull().pt(6).pb(9).px(9).gap(5);
     defer rail.end();
-    if (mac) {
-        const top = ui.div(c).row().wFull().h(30).pl(66).itemsCenter().windowDrag();
+    {
+        const top = ui.div(c).row().wFull().h(32).pl(if (mac) 72 else 2).gap(2).itemsCenter().windowDrag();
         defer top.end();
-        ui.div(c).grow().end();
-        if (controls.iconButton(c, p, "sidebar.left", "收起侧栏", false)) {
-            if (c.size.w >= 800) s.collapsed = true;
+        if (controls.iconButton(c, p, "sidebar.left", i18n.tr(.collapse_sidebar), false)) {
+            if (c.size.w >= 820) s.collapsed = true;
             s.compact_menu = false;
         }
+        if (controls.iconButton(c, p, "magnifyingglass", i18n.tr(.search_chats), s.search_visible)) {
+            s.search_visible = !s.search_visible;
+            if (s.search_visible) s.search.focus() else s.search.clear();
+            c.changed = true;
+        }
+        ui.div(c).grow().end();
     }
     {
-        const brand = ui.div(c).row().wFull().h(28).px(4).itemsCenter().gap(8).windowDrag();
-        defer brand.end();
-        controls.logo(c, 22);
-        ui.text(c, "Tanit", .{ .size = 14.5, .weight = .semibold });
+        const btn = ui.div(c).row().control().wFull().h(32).px(9).gap(9).itemsCenter().rounded(8);
+        defer btn.end();
+        c.addA11y(btn.index, .button, i18n.tr(.new_chat), "", false, true);
+        const it = c.interact(btn.index, .{ .focusable = true });
+        if (it.hovered or it.focus_visible) _ = btn.bg(p.hover);
+        if (it.focus_visible) _ = btn.border(p.ring);
+        @import("composer_icons.zig").Icon.newChat.draw(c, 15, c.theme.muted);
+        ui.text(c, i18n.tr(.new_chat), .{ .size = 12.5, .weight = .medium });
         ui.div(c).grow().end();
-        if (!mac and controls.iconButton(c, p, "sidebar.left", "收起侧栏", false)) {
-            if (c.size.w >= 800) s.collapsed = true;
-            s.compact_menu = false;
+        ui.text(c, if (mac) "⌘N" else "Ctrl+N", .{ .size = 10.5, .mono = true, .color = p.hint });
+        if (it.clicked) {
+            c.changed = true;
+            s.createThread();
         }
     }
-    s.newChatButton(c, false);
-    {
-        const search = ui.div(c).row().itemsCenter().wFull().gap(7).px(9).h(30).rounded(8).bg(p.hover);
+    if (s.search_visible) {
+        const search = ui.div(c).row().itemsCenter().wFull().gap(6).px(8).h(29).rounded(7).bg(p.hover);
         defer search.end();
-        ui.icon(c, "magnifyingglass", .{ .size = 12, .color = p.hint });
-        _ = ui.textField(c, &s.search, .{ .bare = true, .size = 12.5, .width = .fill, .placeholder = "搜索对话" });
+        @import("composer_icons.zig").Icon.search.draw(c, 13, p.hint);
+        const field = ui.textField(c, &s.search, .{ .bare = true, .size = 12, .width = .fill, .placeholder = i18n.tr(.search_chats) });
+        if (field.focused) _ = search.bg(c.theme.surface).border(p.ring);
+        if (field.focused and !s.compact_menu and controls.escape(c)) {
+            s.search.clear();
+            s.search_visible = false;
+            s.threads.items[s.active].draft.focus();
+            c.changed = true;
+        }
+        if (s.search.text().len > 0 and controls.iconButton(c, p, "xmark", i18n.tr(.clear_search), false)) {
+            s.search.clear();
+            s.search.focus();
+            c.changed = true;
+        }
     }
     {
-        const section = ui.div(c).row().wFull().px(6).pt(4).itemsCenter().justifyBetween();
-        defer section.end();
-        ui.text(c, "对话", .{ .size = 11.5, .weight = .semibold, .color = p.hint });
-        ui.text(c, c.print("{d}", .{s.threads.items.len}), .{ .size = 11, .color = p.hint });
+        ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 1 });
+        defer ui.end(c);
+        s.groups(c) catch controls.banner(c, p, i18n.tr(.no_memory), .danger);
     }
-    ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 2 });
-    var found = false;
+    const footer = ui.div(c).row().wFull().itemsCenter().gap(8).px(7).h(34);
+    defer footer.end();
+    controls.logo(c, 20);
+    ui.text(c, "Tanit", .{ .size = 12.5, .weight = .semibold });
+    ui.div(c).grow().end();
+    if (controls.iconButton(c, p, if (c.theme.dark) "sun.max" else "moon", if (c.theme.dark) i18n.tr(.switch_light) else i18n.tr(.switch_dark), false)) s.appearance = !c.theme.dark;
+    if (controls.iconButton(c, p, "gearshape", i18n.tr(.settings), false)) {
+        s.compact_menu = false;
+        s.settings.show(.appearance);
+    }
+}
+
+fn groups(s: *Workbench, c: *ui.Context) !void {
+    const p = s.palette;
+    const query = std.mem.trim(u8, s.search.text(), " \t");
+    const arena = c.alloc();
+    var projects: std.array_hash_map.String(std.ArrayList(usize)) = .empty;
+    var chats: std.ArrayList(usize) = .empty;
+    var archived: std.ArrayList(usize) = .empty;
+    var remote_shown = false;
+    for (s.projects.items.items) |entry| {
+        if (entry.source != .remote and std.ascii.findIgnoreCase(entry.name, query) != null) try projects.put(arena, entry.roots[0], .empty);
+    }
     var i = s.threads.items.len;
     while (i > 0) {
         i -= 1;
         const t = s.threads.items[i];
-        const line = t.title();
-        if (std.ascii.findIgnoreCase(line, s.search.text()) == null) continue;
-        const title = Thread.preview(c, line);
-        found = true;
-        const selected = i == s.active;
-        ui.keyInt(c, t.id);
-        const row = ui.div(c).row().control().wFull().h(32).px(9).gap(8).itemsCenter().rounded(8).clip();
-        defer row.end();
-        c.addA11y(row.index, .button, title, "", selected, true);
-        const it = c.interact(row.index, .{ .focusable = true });
-        if (selected) {
-            _ = row.bg(p.active).shadow(.{ .color = c.theme.shadow.alpha(0.75), .blur = 3, .y = 1 });
-        } else if (it.hovered or it.focus_visible) {
-            _ = row.bg(p.hover);
+        const path = t.chat.project;
+        const matches = std.ascii.findIgnoreCase(t.title(), query) != null;
+        const sent = t.chat.history.items.len > 0;
+        if (t.archived) {
+            if (sent and matches) try archived.append(arena, i);
+            continue;
         }
-        if (it.clicked) {
-            s.active = i;
-            if (!selected) s.restoreModel();
-            t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
-            s.confirm_delete = null;
-            s.compact_menu = false;
-            c.changed = true;
+        if (path.len == 0) {
+            if (sent and matches) try chats.append(arena, i);
+        } else if ((sent and matches) or std.ascii.findIgnoreCase(std.fs.path.basename(path), query) != null) {
+            const primary = if (s.projects.findLocal(path)) |project| project.roots[0] else path;
+            const entry = try projects.getOrPut(arena, primary);
+            if (!entry.found_existing) entry.value_ptr.* = .empty;
+            if (sent) try entry.value_ptr.append(arena, i);
         }
-        dot(c, if (t.runtime.isRunning(&t.chat)) c.theme.success else if (selected) c.theme.accent else p.hint.alpha(0.45));
-        const name_wrap = ui.div(c).row().grow().itemsCenter().clip();
-        ui.text(c, title, .{
-            .size = 13,
-            .weight = if (selected) .medium else .regular,
-            .color = if (selected or it.hovered) c.theme.text else c.theme.muted,
-            .truncate = .middle,
-        });
-        name_wrap.end();
-        if (t.chat.project.len != 0) ui.icon(c, "folder", .{ .size = 11, .color = p.hint });
     }
-    if (!found) {
-        const empty = ui.div(c).row().wFull().px(9).py(6);
-        ui.text(c, "没有匹配的对话", .{ .size = 12, .color = p.hint });
-        empty.end();
-    }
-    ui.end(c);
-    controls.divider(c, p);
-    const footer = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6).px(2).pt(4).h(32);
-    defer footer.end();
     {
-        const btn = ui.div(c).row().control().itemsCenter().gap(7).h(28).px(8).rounded(7).tooltip("设置", .{});
-        defer btn.end();
-        c.addA11y(btn.index, .button, "设置", "", false, true);
+        const head = ui.div(c).row().wFull().itemsCenter().pl(9).pt(10).pb(3);
+        defer head.end();
+        ui.text(c, i18n.tr(.workspaces), .{ .size = 12, .weight = .medium, .color = p.hint });
+        ui.div(c).grow().end();
+        if ((s.projects.items.items.len > 0 or projects.count() > 0 or query.len > 0) and controls.iconButton(c, p, "plus", i18n.tr(.project_create), false)) {
+            s.compact_menu = false;
+            s.project_form.show();
+        }
+    }
+    if (s.projects.items.items.len == 0 and projects.count() == 0 and query.len == 0) {
+        if (ui.button(c, i18n.tr(.project_create), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
+            s.compact_menu = false;
+            s.project_form.show();
+        }
+    }
+    for (s.projects.items.items) |entry| {
+        if (entry.source != .remote or (std.ascii.findIgnoreCase(entry.name, query) == null and std.ascii.findIgnoreCase(entry.remote_host, query) == null)) continue;
+        remote_shown = true;
+        const remote = ui.div(c).column().wFull().px(6).py(4).gap(2);
+        defer remote.end();
+        ui.text(c, c.print("{s} · {s}", .{ entry.name, i18n.tr(.remote_offline) }), .{ .size = 12, .weight = .semibold, .wrap = true });
+        ui.text(c, entry.remote_host, .{ .size = 11, .mono = true, .wrap = true, .color = p.hint });
+    }
+    for (projects.keys(), projects.values()) |path, group| {
+        ui.key(c, path);
+        const collapsed = c.state(struct { value: bool = false }, "collapsed");
+        const project = s.projects.findLocal(path);
+        const name = if (project) |entry| entry.name else std.fs.path.basename(path);
+        const tip = path;
+        const row = ui.div(c).row().wFull().itemsCenter().h(32).gap(2);
+        const btn = ui.div(c).row().control().grow().itemsCenter().h(30).gap(9).px(9).rounded(7).tooltip(tip, .{});
+        c.addA11y(btn.index, .button, name, tip, !collapsed.value, true);
         const it = c.interact(btn.index, .{ .focusable = true });
         if (it.hovered or it.focus_visible) _ = btn.bg(p.hover);
-        ui.icon(c, "gearshape", .{ .size = 14, .color = if (it.hovered) c.theme.text else c.theme.muted });
-        ui.text(c, "设置", .{ .size = 12.5, .weight = .medium, .color = if (it.hovered) c.theme.text else c.theme.muted });
+        if (it.focus_visible) _ = btn.border(p.ring);
         if (it.clicked) {
-            s.compact_menu = false;
-            s.settings.show(if (s.settings.catalog.active.endpoint.len == 0) .endpoint else .appearance);
+            collapsed.value = !collapsed.value;
             c.changed = true;
+        }
+        const Icon = @import("composer_icons.zig").Icon;
+        const glyph: Icon = if (it.hovered or it.focus_visible or collapsed.value) (if (collapsed.value) .chevRight else .chevDown) else .folder;
+        glyph.draw(c, 15, c.theme.muted);
+        const title = ui.div(c).row().grow().clip();
+        ui.text(c, name, .{ .size = 13, .weight = .medium, .truncate = .middle });
+        title.end();
+        if (project) |entry| if (entry.roots.len > 1) {
+            const count = ui.div(c).row().center().h(15).px(5).roundedFull().bg(p.subtle);
+            ui.text(c, c.print("{d}", .{entry.roots.len}), .{ .size = 10, .color = c.theme.muted });
+            count.end();
+        };
+        btn.end();
+        const add = controls.iconButton(c, p, "plus", i18n.tr(.new_in_workspace), false);
+        row.end();
+        if (add) {
+            collapsed.value = false;
+            s.newInProject(path);
+            return;
+        }
+        if (!collapsed.value or query.len != 0) {
+            const children = ui.div(c).column().wFull().gap(1);
+            defer children.end();
+            for (group.items) |index| s.threadButton(c, index);
         }
     }
-    if (controls.iconButton(c, p, if (c.theme.dark) "sun.max" else "moon", if (c.theme.dark) "切换浅色" else "切换深色", false)) s.appearance = !c.theme.dark;
-}
-
-fn promptsRow(t: *Thread, c: *ui.Context, p: Palette, first: usize, end: usize) void {
-    const chips = ui.div(c).row().itemsCenter().gap(8);
-    defer chips.end();
-    const prompts = [_][2][]const u8{
-        .{ "审查当前改动", "请审查以下改动，指出潜在缺陷和缺失的测试：" },
-        .{ "排查构建报错", "请根据以下构建日志定位根因并给出修复步骤：" },
-        .{ "梳理架构方案", "请根据以下需求梳理架构方案和实现步骤：" },
-        .{ "整理开发文档", "请将以下内容整理成简洁的开发文档：" },
-    };
-    for (prompts[first..end]) |prompt| {
-        const chip = ui.div(c).row().control().itemsCenter().h(30).px(13).roundedFull().bg(c.theme.surface);
-        defer chip.end();
-        c.addA11y(chip.index, .button, prompt[0], "", false, true);
-        const it = c.interact(chip.index, .{ .focusable = true });
-        _ = chip.border(if (it.hovered or it.focus_visible) p.outline else c.theme.border);
-        if (it.hovered or it.focus_visible) _ = chip.bg(p.hover);
-        if (it.clicked) {
-            const existing = t.draft.text();
-            const separator = if (existing.len == 0 or existing[existing.len - 1] == '\n') "" else "\n";
-            _ = t.draft.insert(existing.len, c.print("{s}{s}", .{ separator, prompt[1] }));
-            t.draft.want_caret = t.draft.text().len;
-            t.draft.focus();
+    if (chats.items.len != 0) {
+        const section = ui.div(c).row().wFull().px(9).pt(18).pb(7).itemsCenter();
+        ui.text(c, i18n.tr(.chats), .{ .size = 12, .weight = .medium, .color = p.hint });
+        section.end();
+        for (chats.items) |index| s.threadButton(c, index);
+    } else if (query.len != 0 and !remote_shown and projects.count() == 0 and archived.items.len == 0) ui.text(c, i18n.tr(.no_chats), .{ .size = 12, .color = p.hint });
+    if (archived.items.len != 0) {
+        const header = ui.div(c).row().control().wFull().px(6).pt(10).pb(3).gap(5).itemsCenter().rounded(6);
+        const hit = c.interact(header.index, .{ .focusable = true });
+        c.addA11y(header.index, .button, i18n.tr(.archived_chats), "", s.show_archived, true);
+        if (hit.hovered or hit.focus_visible) _ = header.bg(p.hover);
+        const Icon = @import("composer_icons.zig").Icon;
+        (if (s.show_archived or query.len != 0) Icon.chevDown else Icon.chevRight).draw(c, 10, p.hint);
+        ui.text(c, i18n.tr(.archived_chats), .{ .size = 11, .weight = .semibold, .color = p.hint });
+        ui.text(c, c.print("{d}", .{archived.items.len}), .{ .size = 11, .color = p.hint });
+        header.end();
+        if (hit.clicked) {
+            s.show_archived = !s.show_archived;
             c.changed = true;
         }
-        ui.text(c, prompt[0], .{ .size = 12.5, .weight = .medium, .color = if (it.hovered) c.theme.text else c.theme.muted });
+        if (s.show_archived or query.len != 0) {
+            for (archived.items) |index| s.threadButton(c, index);
+        }
+    }
+}
+
+fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
+    const t = s.threads.items[index];
+    const title = Thread.preview(c, t.title());
+    const selected = index == s.active;
+    const menu_open = !s.thread_menu_header and s.thread_menu_id == t.id;
+    ui.keyInt(c, t.id);
+    const wrap = ui.div(c).row().wFull().h(31).px(7).gap(2).itemsCenter().rounded(8).clip();
+    defer wrap.end();
+    const wrap_hovered = if (c.rects.get(wrap.id())) |r| r.contains(c.input.mouse) else false;
+    const row = ui.div(c).row().control().grow().h(31).px(2).gap(9).itemsCenter().clip();
+    const running = t.runtime.isRunning(&t.chat);
+    const failed = if (t.chat.failure) |err| err != error.Canceled else false;
+    const detail = if (running or failed or t.runtime.pendingApproval() != null) status(&t.chat, &t.runtime, c) else if (t.unread) i18n.tr(.unread_reply) else "";
+    c.addA11y(row.index, .button, title, detail, selected, true);
+    const it = c.interact(row.index, .{ .focusable = true });
+    const show_more = menu_open or wrap_hovered or it.hovered or it.focus_visible;
+    if (selected or show_more) _ = wrap.bg(if (selected) s.palette.selection else s.palette.hover);
+    if (it.focus_visible) _ = wrap.border(s.palette.ring);
+    if (it.clicked) {
+        s.active = index;
+        t.unread = false;
+        if (!selected) s.restoreModel();
+        t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
+        s.thread_menu_id = null;
+        s.thread_menu_confirm_delete = false;
+        s.compact_menu = false;
+        c.changed = true;
+    }
+    const marker = ui.div(c).size(15, 16).center();
+    if (t.runtime.pendingApproval() != null) {
+        const badge = ui.div(c).size(15, 15).roundedFull().center().bg(s.palette.warning);
+        ui.text(c, "?", .{ .size = 10, .color = c.theme.surface });
+        badge.end();
+    } else if (running) {
+        dot(c, s.palette.ring);
+    } else if (failed) {
+        ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
+    } else if (t.unread) dot(c, c.theme.success) else dot(c, c.theme.muted.alpha(0.58));
+    marker.end();
+    const name = ui.div(c).row().grow().clip();
+    ui.text(c, title, .{ .size = 13, .weight = if (selected) .medium else .regular, .color = if (selected or show_more) c.theme.text else c.theme.muted, .truncate = .middle });
+    name.end();
+    row.end();
+    const more = ui.div(c).size(22, 22).center().control().rounded(5).opacity(if (show_more) 1 else 0).tooltip(i18n.tr(.thread_actions), .{});
+    const mit = c.interact(more.index, .{ .focusable = true });
+    c.addA11y(more.index, .button, i18n.tr(.thread_actions), title, menu_open, true);
+    if (mit.hovered or mit.focus_visible or menu_open) _ = more.bg(s.palette.active);
+    @import("composer_icons.zig").Icon.ellipsis.draw(c, 13, if (mit.hovered or menu_open) c.theme.text else c.theme.muted);
+    more.end();
+    if (menu_open) s.thread_menu_anchor = c.rects.get(more.id());
+    if (mit.clicked) {
+        if (menu_open) {
+            s.thread_menu_id = null;
+            s.thread_menu_confirm_delete = false;
+        } else {
+            s.thread_menu_id = t.id;
+            s.thread_menu_confirm_delete = false;
+            s.thread_menu_header = false;
+            s.thread_menu_anchor = c.rects.get(more.id());
+        }
+        c.changed = true;
+    }
+}
+
+fn threadMenu(s: *Workbench, c: *ui.Context) void {
+    const id = s.thread_menu_id orelse return;
+    const index = s.findThreadById(id) orelse {
+        s.thread_menu_id = null;
+        return;
+    };
+    const t = s.threads.items[index];
+    const p = s.palette;
+    const shield = ui.div(c).fixed().sizeFull().layer(19).occlude();
+    const dismiss = shield.clicked() or controls.escape(c);
+    shield.end();
+    if (dismiss) {
+        s.thread_menu_id = null;
+        s.thread_menu_confirm_delete = false;
+        c.changed = true;
+        return;
+    }
+    var open = true;
+    const popup = @import("nanoui").kit.popover(c, "thread-actions-menu", &open, s.thread_menu_anchor, .{ .width = 168, .placement = .bottom_start, .padding = 5, .gap = 2 }) orelse return;
+    defer popup.end();
+    _ = popup.div.bg(p.elevated).border(p.outline).shadowMd();
+    const Icon = @import("composer_icons.zig").Icon;
+    const running = t.runtime.isRunning(&t.chat);
+    {
+        const fork = ui.div(c).row().control().wFull().h(30).px(8).gap(8).itemsCenter().rounded(6);
+        const fit = c.interact(fork.index, .{ .focusable = true });
+        c.addA11y(fork.index, .button, i18n.tr(.fork_chat), "", false, true);
+        if (fit.hovered or fit.focus_visible) _ = fork.bg(p.hover);
+        Icon.fork.draw(c, 13, c.theme.muted);
+        ui.text(c, i18n.tr(.fork_chat), .{ .size = 12.5 });
+        fork.end();
+        if (fit.clicked) {
+            s.pending_thread_op = .{ .fork = .{ .id = id } };
+            s.thread_menu_id = null;
+            c.changed = true;
+            return;
+        }
+    }
+    {
+        const label = i18n.tr(if (t.archived) .unarchive_chat else .archive_chat);
+        const arch = ui.div(c).row().control().wFull().h(30).px(8).gap(8).itemsCenter().rounded(6);
+        const ait = c.interact(arch.index, .{ .focusable = true });
+        c.addA11y(arch.index, .button, label, "", false, true);
+        if (ait.hovered or ait.focus_visible) _ = arch.bg(p.hover);
+        Icon.archive.draw(c, 13, c.theme.muted);
+        ui.text(c, label, .{ .size = 12.5 });
+        arch.end();
+        if (ait.clicked) {
+            s.pending_thread_op = .{ .archive = id };
+            s.thread_menu_id = null;
+            c.changed = true;
+            return;
+        }
+    }
+    if (t.chat.sent_requests.items.len > 0) {
+        const label = i18n.tr(if (t.show_requests) .hide_requests else .show_requests);
+        const row = ui.div(c).row().control().wFull().h(30).px(8).gap(8).itemsCenter().rounded(6);
+        const hit = c.interact(row.index, .{ .focusable = true });
+        c.addA11y(row.index, .button, label, "", t.show_requests, true);
+        if (hit.hovered or hit.focus_visible) _ = row.bg(p.hover);
+        ui.icon(c, "info.circle", .{ .size = 13, .color = c.theme.muted });
+        ui.text(c, label, .{ .size = 12.5 });
+        row.end();
+        if (hit.clicked) {
+            t.show_requests = !t.show_requests;
+            s.thread_menu_id = null;
+            c.changed = true;
+            return;
+        }
+    }
+    controls.divider(c, p);
+    if (s.thread_menu_confirm_delete) {
+        const confirm = ui.div(c).row().wFull().itemsCenter().justifyBetween().px(4).py(2).gap(6);
+        defer confirm.end();
+        if (ui.button(c, i18n.tr(.cancel), .{ .variant = .ghost, .size = 11.5 }).clicked) {
+            s.thread_menu_confirm_delete = false;
+            c.changed = true;
+        }
+        if (ui.button(c, i18n.tr(.confirm_delete), .{ .variant = .danger, .size = 11.5, .disabled = running }).clicked) {
+            s.pending_thread_op = .{ .delete = id };
+            s.thread_menu_id = null;
+            s.thread_menu_confirm_delete = false;
+            c.changed = true;
+        }
+    } else {
+        const del = ui.div(c).row().control().wFull().h(30).px(8).gap(8).itemsCenter().rounded(6).opacity(if (running) 0.45 else 1);
+        const dit = c.interact(del.index, .{ .focusable = !running });
+        c.addA11y(del.index, .button, i18n.tr(.delete_chat), "", false, !running);
+        if (!running and (dit.hovered or dit.focus_visible)) _ = del.bg(p.danger_bg);
+        ui.icon(c, "trash", .{ .size = 13, .color = c.theme.danger });
+        ui.text(c, i18n.tr(.delete_chat), .{ .size = 12.5, .color = c.theme.danger });
+        del.end();
+        if (!running and dit.clicked) {
+            s.thread_menu_confirm_delete = true;
+            c.changed = true;
+        }
     }
 }
 
@@ -446,13 +758,6 @@ fn replyParagraphs(c: *ui.Context, p: Palette, content: []const u8) void {
     if (paragraph) |from| ui.markdown.view(c, content[from..], style, options);
 }
 
-fn replyBody(c: *ui.Context, p: Palette, content: []const u8) void {
-    const body = ui.div(c).column().wFull().gap(11);
-    defer body.end();
-    c.node(body.index).style.selectable = true;
-    replyParagraphs(c, p, content);
-}
-
 fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, model: ?[]const u8) void {
     const m = t.chat.history.items[index];
     const user = m.role == .user;
@@ -469,84 +774,499 @@ fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, 
     }
     const minute = if (index < t.message_minutes.items.len) t.message_minutes.items[index] else null;
     if (message_actions.draw(c, s.palette, block, &t.copied, m.content, user, minute, model, !user and m.tool_calls == null)) {
-        s.pending_fork = .{ .id = t.id, .end = index + 1 };
+        s.pending_thread_op = .{ .fork = .{ .id = t.id, .end = index + 1 } };
         c.changed = true;
     }
 }
 
+fn replyBody(c: *ui.Context, p: Palette, content: []const u8) void {
+    const body = ui.div(c).column().wFull().gap(11);
+    defer body.end();
+    c.node(body.index).style.selectable = true;
+    replyParagraphs(c, p, content);
+}
+
 fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const u8 {
-    if (chat.stopping()) return "正在停止…";
-    if (controller.pendingApproval() != null) return "等待工具审批";
-    if (chat.running_command) return "正在执行项目命令…";
+    if (chat.stopping()) return i18n.tr(.stopping);
+    if (controller.pendingApproval() != null) return i18n.tr(.awaiting_approval);
+    if (chat.running_command) return i18n.tr(.running_command);
     if (chat.history.items.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and !controller.isRunning(chat)) return i18n.tr(.tools_off);
-    if (controller.isRunning(chat)) return "正在生成…";
+    if (controller.isRunning(chat)) return i18n.tr(if (chat.reply.items.len == 0) .waiting_reply else .generating);
     const err = chat.failure orelse return "";
-    if (@import("network_form.zig").failure(err)) |text| return text;
-    if (runtime.Workflow.describeError(err)) |text| {
+    if (@import("network_form.zig").failure(err)) |key| return i18n.tr(key);
+    if (runtime.Workflow.errorKey(err)) |key| {
         return switch (err) {
-            error.ToolDenied => "已拒绝工具请求，本轮已结束。",
-            error.ToolLimit => "已达到单轮工具调用上限。",
-            error.InvalidPath => "工具路径无效，未访问文件。",
-            error.ParallelCalls => "当前仅支持顺序调用工具。",
-            error.InvalidToolCall, error.IncompleteToolCall, error.UnknownTool, error.DuplicateCall => "模型返回了无效、不完整或重复的工具调用。",
-            error.Truncated => "已达到模型输出长度限制。",
-            error.ContextTooLarge => "本轮消息超过发送上限，请缩短输入、减少工具输出或调整模型配置。",
-            error.StreamTooLong => "无法解析模型返回的数据。",
-            error.TlsInitializationFailed => "无法建立安全连接，请检查服务器证书和系统时间。",
-            else => text,
+            error.ToolDenied => i18n.tr(.tool_refused),
+            error.ToolLimit => i18n.tr(.turn_tool_limit),
+            error.InvalidPath => i18n.tr(.tool_path),
+            error.ParallelCalls => i18n.tr(.serial_only),
+            error.InvalidToolCall, error.IncompleteToolCall, error.UnknownTool, error.DuplicateCall => i18n.tr(.bad_tool),
+            error.Truncated => i18n.tr(.model_length),
+            error.ContextTooLarge => i18n.tr(.turn_too_large),
+            error.StreamTooLong => i18n.tr(.invalid_stream),
+            error.TlsInitializationFailed => i18n.tr(.secure_connection),
+            else => i18n.tr(key),
         };
     }
     return switch (err) {
-        error.MissingEndpoint => "请在设置中的“供应商与模型”配置服务。",
-        error.InvalidConfig => "请检查端点地址和密钥格式。",
-        error.QueryNotAllowed => "请移除端点查询参数，密钥应单独填写。",
-        error.InsecureEndpoint => "远程端点必须使用 HTTPS。",
-        error.MissingModel => "请输入模型名称。",
-        error.MissingKey => "请在供应商与模型中重新填写此服务的 API 密钥并保存。",
-        error.EndpointChanged => "连接已更改。请切回原端点和协议，或新建对话。",
-        error.ProjectSelection => "无法打开项目选择器。",
-        error.Canceled => "已停止",
-        error.HttpStatus => c.print("请求失败（HTTP {d}），请检查端点、密钥和模型。", .{chat.http_status}),
-        error.InvalidStream => "无法解析模型返回的数据。",
-        error.CertificateBundleLoadFailure => "无法建立安全连接，请检查服务器证书和系统时间。",
-        error.ProviderError, error.UnsupportedFinish => "模型未能完成回答。",
-        error.EmptyResponse => "模型没有返回文本。",
-        error.EndOfStream, error.ReadFailed => "连接中断，已保留收到的内容。",
-        error.OutOfMemory, error.ConcurrencyUnavailable => "系统资源不足，无法继续。",
-        else => "请求失败，请检查网络、端点和证书。",
+        error.MissingEndpoint => i18n.tr(.configure_provider),
+        error.InvalidConfig => i18n.tr(.invalid_endpoint),
+        error.QueryNotAllowed => i18n.tr(.remove_query),
+        error.InsecureEndpoint => i18n.tr(.https_required),
+        error.MissingModel => i18n.tr(.enter_model),
+        error.MissingKey => i18n.tr(.reenter_key),
+        error.EndpointChanged => i18n.tr(.endpoint_changed),
+        error.ProjectSelection => i18n.tr(.picker_failed),
+        error.Canceled => i18n.tr(.stopped),
+        error.HttpStatus => i18n.fmt(c, .http_error, .{chat.http_status}),
+        error.InvalidStream => i18n.tr(.invalid_stream),
+        error.CertificateBundleLoadFailure => i18n.tr(.secure_connection),
+        error.ProviderError, error.UnsupportedFinish => i18n.tr(.incomplete_response),
+        error.EmptyResponse => i18n.tr(.empty_reply),
+        error.EndOfStream, error.ReadFailed => i18n.tr(.disconnected_reply),
+        error.OutOfMemory, error.ConcurrencyUnavailable => i18n.tr(.resources),
+        else => i18n.tr(.request_failed),
     };
 }
 
-fn launch(s: *Workbench, c: *ui.Context, t: *Thread, width: f32) void {
-    const small = c.size.h < 530 or (width < 490 and c.size.h < 610);
-    const group = ui.div(c).column().sizeFull().grow().center().gap(if (small) 10 else 16).pb(@max(0, (c.size.h - 500) * 0.34));
+fn launch(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, inert: bool) void {
+    const zh = s.language.resolve(s.system_locale) == .zh_cn;
+    const group = ui.div(c).column().sizeFull().grow().center().pt(if (c.size.h < 560) 3 else 14).pb(c.size.h * 0.14);
     defer group.end();
-    if (!small) controls.logo(c, 52);
-    ui.text(c, "今天想做什么？", .{ .size = if (small) 20 else 25, .weight = .semibold });
+    if (c.size.h >= 440) {
+        const title = ui.div(c).row().center().h(if (zh) 38 else 32);
+        ui.text(c, i18n.tr(.welcome), .{ .size = if (width < 400) 23 else if (zh) 26.5 else 25.5, .weight = .semibold });
+        title.end();
+        ui.div(c).h(6).end();
+        const sub = ui.div(c).row().center().h(if (zh) 18 else 16);
+        ui.text(c, i18n.tr(.launch_subtitle), .{ .size = 13, .color = c.theme.muted });
+        sub.end();
+        ui.div(c).h(if (c.size.h < 560) 27 else 31).end();
+    }
+    const shell_width = @min(width - @as(f32, if (c.size.h < 560) 24 else 0), 688);
+    if (inert) return s.composer.underlay(c, s.palette, &t.chat, shell_width);
     ui.key(c, c.print("composer-{d}", .{t.id}));
-    s.composer.draw(c, s.palette, &t.chat, &t.runtime, &t.draft, @min(width, 680));
-    if (width < 490) {
-        promptsRow(t, c, s.palette, 0, 2);
-        promptsRow(t, c, s.palette, 2, 4);
-    } else promptsRow(t, c, s.palette, 0, 4);
+    const origin = ui.div(c).column().w(shell_width);
+    defer origin.end();
+    s.composer.draw(c, s.palette, &t.chat, &t.runtime, &t.draft, shell_width);
+    if (t.chat.history.items.len != 0 and !c.reduce_motion and !c.reduced_motion) {
+        if (c.rects.get(origin.id())) |rect| t.launch_motion = .{ .start = c.time, .y = rect.y };
+    }
+}
+
+pub fn syncThreadConfig(s: *Workbench, t: *Thread) void {
+    const cat = &s.settings.catalog;
+    const locked = t.chat.history.items.len > 0;
+    var prof_idx: ?usize = null;
+    if (!locked and t.pending_provider != null) return;
+    if (locked) {
+        if (t.chat.origin) |origin| {
+            prof_idx = cat.findByOrigin(origin);
+        }
+        if (prof_idx == null) {
+            t.chat.config = .{ .endpoint = "", .key = "" };
+            return;
+        }
+    } else {
+        if (t.provider_endpoint.text().len != 0) {
+            if (cat.findByEndpoint(t.provider_protocol, t.provider_endpoint.text())) |idx| {
+                if (cat.get(idx).isReady()) prof_idx = idx;
+            }
+        }
+        if (prof_idx == null and t.provider_endpoint.text().len != 0) {
+            // Never redirect an existing draft when its destination disappears.
+            const previous: Chat = .{ .allocator = s.allocator, .io = t.chat.io, .config = .{
+                .protocol = t.provider_protocol,
+                .endpoint = t.provider_endpoint.text(),
+                .key = "",
+            } };
+            t.pending_provider = previous.destination();
+            t.provider_endpoint.clear();
+            t.chat.config = .{ .endpoint = "", .key = "" };
+            t.fast = false;
+            return;
+        }
+        if (prof_idx == null) prof_idx = cat.firstReady();
+    }
+    const idx = prof_idx orelse {
+        if (!locked) {
+            const prev_tool = t.chat.config.tool_model;
+            t.chat.config = cat.active.providerForModel(t.selected_model.text(), t.chat.config.reasoning, t.fast);
+            if (t.runtime.mcp_owns_tool_model) t.chat.config.tool_model = prev_tool;
+        }
+        return;
+    };
+    const prof = cat.get(idx);
+    if (!std.mem.eql(u8, t.provider_endpoint.text(), prof.endpoint) or t.provider_protocol != prof.protocol) {
+        t.provider_endpoint.set(prof.endpoint);
+        t.provider_protocol = prof.protocol;
+    }
+    if (t.selected_model.text().len == 0) {
+        const next_id = if (prof.model_specs.len > 0) prof.model_specs[0].id else prof.model;
+        if (next_id.len != 0) {
+            t.selected_model.set(next_id);
+            t.fast = false;
+            t.chat.config.reasoning = null;
+        }
+    }
+    if (prof.findModel(t.selected_model.text())) |spec| {
+        if (!spec.fast) t.fast = false;
+        if (!spec.thinking) {
+            t.chat.config.reasoning = null;
+        } else if (spec.think_map.hasAny() and t.chat.config.reasoning != null and spec.think_map.valueFor(t.chat.config.reasoning).len == 0) {
+            t.chat.config.reasoning = null;
+        }
+    }
+    const prev_tool = t.chat.config.tool_model;
+    t.chat.config = prof.providerForModel(t.selected_model.text(), t.chat.config.reasoning, t.fast);
+    if (t.runtime.mcp_owns_tool_model) t.chat.config.tool_model = prev_tool;
+}
+
+pub fn clearHistory(s: *Workbench) void {
+    for (s.threads.items) |t| if (t.runtime.isRunning(&t.chat)) return;
+    if (s.threads.items.len == 0) return;
+    const io = s.threads.items[0].chat.io;
+    const prof = if (s.settings.catalog.firstReady()) |idx| s.settings.catalog.get(idx) else s.settings.catalog.active;
+    s.closeWorkspace();
+    s.thread_menu_id = null;
+    s.thread_menu_confirm_delete = false;
+    s.pending_thread_op = null;
+    s.search.clear();
+    for (s.threads.items) |t| s.destroyThread(t);
+    s.threads.clearRetainingCapacity();
+    s.active = 0;
+    s.start(.{ .allocator = s.allocator, .io = io, .config = prof.provider() }) catch return;
+    s.restoreModel();
+}
+
+fn applyModelChoice(s: *Workbench, c: *ui.Context, current: *Thread) void {
+    if (s.composer.selected_choice) |choice| {
+        s.composer.selected_choice = null;
+        if (choice.provider_idx) |pidx| if (pidx < s.settings.catalog.slotCount()) {
+            const prof = s.settings.catalog.get(pidx);
+            if (current.provider_protocol != prof.protocol or !std.mem.eql(u8, current.provider_endpoint.text(), prof.endpoint)) {
+                current.fast = false;
+                current.chat.config.reasoning = null;
+            }
+            current.pending_provider = null;
+            current.provider_endpoint.set(prof.endpoint);
+            current.provider_protocol = prof.protocol;
+        };
+        if (!std.mem.eql(u8, current.selected_model.text(), choice.model)) {
+            current.chat.config.reasoning = null;
+            current.fast = false;
+        }
+        current.selected_model.set(choice.model);
+        s.syncThreadConfig(current);
+        c.changed = true;
+    }
+    if (s.composer.model_params_dirty) {
+        s.composer.model_params_dirty = false;
+        s.syncThreadConfig(current);
+        c.changed = true;
+    }
 }
 
 pub fn restoreModel(s: *Workbench) void {
-    const requests = s.threads.items[s.active].chat.sent_requests.items;
-    s.composer.model.set(if (requests.len > 0) requests[requests.len - 1].model else s.settings.catalog.active.model);
+    const thread = s.threads.items[s.active];
+    s.switchWorkspace(thread);
+    s.syncThreadConfig(thread);
+    const requests = thread.chat.sent_requests.items;
+    const selected = thread.selected_model.text();
+    s.composer.model.set(if (selected.len != 0) selected else if (requests.len > 0) requests[requests.len - 1].model else s.settings.catalog.active.model);
+    s.composer.fast = &thread.fast;
     s.composer.open = false;
 }
 
-pub fn view(s: *Workbench, c: *ui.Context) void {
-    if (s.delete_pending) s.removeActive() catch |err| {
-        s.threads.items[s.active].chat.failure = err;
-    };
-    if (s.pending_fork) |fork| {
-        s.pending_fork = null;
-        s.forkThreadById(fork) catch |err| {
-            s.threads.items[s.active].chat.failure = err;
-        };
+// A hidden panel keeps its hosts alive. On a chat switch, move the entire
+// host state with its owning thread, including file jobs and editor buffers.
+fn swapWorkspace(s: *Workbench, t: *Thread) void {
+    std.mem.swap(Workspace, &s.workspace, &t.saved_workspace);
+    std.mem.swap(@TypeOf(s.files), &s.files, &t.saved_files);
+    std.mem.swap(@TypeOf(s.runtime_panel), &s.runtime_panel, &t.saved_panel);
+}
+
+fn switchWorkspace(s: *Workbench, t: *Thread) void {
+    if (s.workspace_thread == t.id) return;
+    if (s.workspace_thread) |id| {
+        s.workspace.menu = false;
+        s.swapWorkspace(s.threads.items[s.findThreadById(id).?]);
     }
+    s.swapWorkspace(t);
+    s.workspace_thread = t.id;
+}
+
+fn toggleWorkspace(s: *Workbench, t: *Thread) void {
+    s.workspace.menu = false;
+    s.workspace.hidden = s.workspace.owner == t.id and !s.workspace.hidden;
+    s.workspace.owner = t.id;
+    if (s.workspace.hidden) t.draft.focus() else s.workspace.reveal = true;
+}
+
+fn closeWorkspace(s: *Workbench) void {
+    s.workspace.close();
+    s.files.owner = null;
+    s.runtime_panel.owner = null;
+}
+
+fn openTab(s: *Workbench, c: *ui.Context, t: *Thread, tab: Workspace.Tab, subtab: ?@import("runtime_panel.zig").Tab) void {
+    c.changed = true;
+    switch (tab) {
+        .files, .git => {
+            if (t.chat.project.len == 0) return;
+            if (!s.files.openRoot(c, t.id, &t.chat, tab == .git)) return;
+            s.runtime_panel.owner = null;
+        },
+        .browser => {
+            s.files.owner = null;
+            s.runtime_panel.owner = t.id;
+        },
+        .workflow, .jobs, .review => {
+            if (s.runtime_panel.busy()) return;
+            s.files.owner = null;
+            s.runtime_panel.owner = t.id;
+            s.runtime_panel.selectTab(c, subtab orelse switch (tab) {
+                .jobs => .jobs,
+                .review => .changes,
+                else => .roles,
+            }, &t.chat, &t.runtime);
+        },
+    }
+    s.workspace.activate(t.id, tab);
+}
+
+fn workspaceView(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, full: bool) void {
+    ui.key(c, c.print("workspace-{d}", .{t.id}));
+    const p = s.palette;
+    const panel = ui.div(c).column().w(width).hFull().bg(p.inset).clip();
+    defer panel.end();
+    const bound = t.chat.project.len > 0;
+    if (s.workspace.bar(c, p, width, full, bound)) |action| {
+        c.changed = true;
+        switch (action) {
+            .select => |tab| s.openTab(c, t, tab, null),
+            .empty => {
+                s.closeWorkspace();
+                s.workspace.owner = t.id;
+            },
+            .close => {
+                s.toggleWorkspace(t);
+            },
+        }
+        return;
+    }
+    controls.divider(c, p);
+    if (s.workspace.active == null) {
+        if (Workspace.launcher(c, p, bound)) |tab| s.openTab(c, t, tab, null);
+    } else if (s.workspace.active == .browser) {
+        s.runtime_panel.browser(c, p, &s.browser_dock, s.window);
+    } else if (s.runtime_panel.owner == t.id) {
+        if (s.workspace.active == .jobs and bound) {
+            const switcher = ui.div(c).row().wFull().px(12).pt(10);
+            const track = controls.segmentTrack(c, p);
+            if (controls.segmentItemCompact(c, p, i18n.tr(.ws_terminal), !t.console.local, false, 9, 12)) t.console.local = false;
+            if (controls.segmentItemCompact(c, p, i18n.tr(.local_command), t.console.local, false, 9, 12)) t.console.local = true;
+            track.end();
+            switcher.end();
+            if (t.console.local) {
+                const shell = ui.div(c).column().wFull().grow().p(12).gap(8);
+                defer shell.end();
+                return t.console.draw(c, p, &t.chat);
+            }
+        }
+        s.runtime_panel.review_draft = &t.draft;
+        s.runtime_panel.view(c, p, &t.chat, &t.runtime, s.composer.model.text(), s.environ, width);
+    } else if (s.files.owner == t.id and bound) {
+        s.files.view(c, p, &t.chat, &t.draft, width);
+    }
+    if (s.workspace.active != null and s.runtime_panel.owner == null and s.files.owner == null) {
+        s.workspace.close();
+        c.changed = true;
+    }
+}
+
+fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
+    const tools = @import("../core/tools.zig");
+    const calls = request.tool_calls orelse return true;
+    if (calls.len != 1 or !std.mem.eql(u8, calls[0].id, result.tool_call_id orelse return true)) return true;
+    const call = calls[0];
+    const row = ui.div(c).row().control().wFull().px(11).h(20).itemsCenter().gap(6).rounded(5);
+    defer row.end();
+    const state = c.state(struct { open: bool = false, status: ?i18n.Key = null }, "step");
+    if (state.status == null) {
+        const parsed = std.json.parseFromSliceLeaky(tools.Result, c.alloc(), result.content, .{}) catch null;
+        state.status = if (parsed) |value| switch (value.status) {
+            .success => .success,
+            .failed => .failure,
+            .denied => .denied,
+            .canceled => .interrupted,
+        } else .invalid_record;
+    }
+    const req = tools.Request.parse(c.alloc(), call) catch null;
+    const action = if (req) |item| i18n.tr(switch (item.kind) {
+        .clock => .feed_clock,
+        .read => .feed_read,
+        .search => .feed_search,
+        .edit => .feed_edit,
+        .create => .feed_create,
+        .command => .feed_run,
+    }) else call.function.name;
+    const detail = if (req) |item| blk: {
+        if (item.kind == .clock) break :blk "";
+        if (item.batch) |batch| break :blk std.mem.join(c.alloc(), ", ", batch.paths[0..batch.count]) catch call.function.name;
+        if (item.lookup) |lookup| break :blk lookup.query;
+        if (item.external) |external| break :blk external.name;
+        if (item.script.len != 0) break :blk item.script;
+        if (item.path.len != 0) break :blk item.path;
+        break :blk call.function.name;
+    } else "";
+    c.addA11y(row.index, .button, c.print("{s} {s}", .{ action, detail }), i18n.tr(state.status.?), state.open, true);
+    const hit = c.interact(row.index, .{ .focusable = true });
+    if (hit.clicked) {
+        state.open = !state.open;
+        c.changed = true;
+    }
+    if (hit.hovered or hit.focus_visible) _ = row.bg(p.hover);
+    ui.text(c, action, .{ .size = 12.5, .color = c.theme.muted, .truncate = .middle });
+    const subject = ui.div(c).row().grow().clip();
+    ui.text(c, detail, .{ .size = 12.5, .color = p.hint, .truncate = .middle });
+    subject.end();
+    if (state.status != .success) ui.text(c, i18n.tr(state.status.?), .{ .size = 12, .color = c.theme.danger });
+    if (hit.hovered or hit.focus_visible or state.open) ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = p.hint });
+    return state.open;
+}
+
+fn writtenFiles(s: *Workbench, c: *ui.Context, t: *Thread, turn_start: usize, records: []const Message) void {
+    const p = s.palette;
+    var paths: std.StringArrayHashMapUnmanaged(usize) = .empty;
+    var i: usize = 0;
+    while (i + 1 < records.len) : (i += 1) {
+        const write = @import("../runtime/recovery.zig").recordedWrite(c.alloc(), records[i], records[i + 1]) catch continue;
+        if (write) |req| {
+            const entry = paths.getOrPut(c.alloc(), req.path) catch break;
+            if (!entry.found_existing) entry.value_ptr.* = 0;
+            entry.value_ptr.* += 1;
+        }
+    }
+    if (paths.count() > 0) {
+        ui.key(c, c.print("files-{d}", .{turn_start}));
+        const files = ui.div(c).column().wFull().p(10).gap(3).rounded(9).bg(p.bubble).border(p.divider);
+        defer files.end();
+        const header = ui.div(c).row().wFull().itemsCenter().justifyBetween().pl(5);
+        ui.text(c, i18n.fmt(c, .feed_changes, .{paths.count()}), .{ .size = 12.5, .weight = .medium, .color = c.theme.muted });
+        if (ui.button(c, i18n.tr(.workspace_review), .{ .variant = .ghost, .size = 12, .disabled = t.chat.project.len == 0 or s.runtime_panel.busy() }).clicked) s.openTab(c, t, .review, null);
+        header.end();
+        for (paths.keys(), paths.values()) |path, count| {
+            ui.key(c, path);
+            const row = ui.div(c).row().control().wFull().h(27).px(5).gap(8).itemsCenter().rounded(6);
+            defer row.end();
+            const enabled = t.chat.project.len != 0 and !s.runtime_panel.busy();
+            c.addA11y(row.index, .button, path, i18n.tr(.ws_changes), false, enabled);
+            if (enabled) {
+                const it = c.interact(row.index, .{ .focusable = true });
+                if (it.hovered or it.focus_visible) _ = row.bg(p.hover).border(if (it.focus_visible) p.ring else p.outline);
+                if (it.clicked) {
+                    s.workspace.activate(t.id, .review);
+                    s.files.owner = null;
+                    s.runtime_panel.inspectPath(c, t.id, &t.chat, &t.runtime, path);
+                }
+            }
+            ui.icon(c, "doc", .{ .size = 12, .color = p.ring });
+            ui.text(c, path, .{ .size = 12, .mono = true, .weight = .semibold, .truncate = .middle });
+            ui.div(c).grow().end();
+            ui.text(c, i18n.fmt(c, .writes, .{count}), .{ .size = 11, .color = c.theme.success });
+        }
+    }
+}
+
+// Only draw the exposed chrome behind a modal. No second composer, tool
+// controls or underlying shortcuts can take focus or consume input.
+fn settingsUnderlay(s: *Workbench, c: *ui.Context) void {
+    const p = s.palette;
+    const current = s.threads.items[s.active];
+    const layer = ui.div(c).fixed().sizeFull().row();
+    defer layer.end();
+    if (!s.collapsed and c.size.w >= 820) {
+        const input = c.input;
+        const focus = c.focus;
+        const focusables = c.focusable_ids.items.len;
+        const accessible = c.a11y_items.items.len;
+        c.input = .{};
+        c.focus = 0;
+        s.sidebar(c, 241);
+        c.focusable_ids.shrinkRetainingCapacity(focusables);
+        c.a11y_items.shrinkRetainingCapacity(accessible);
+        c.input = input;
+        c.focus = focus;
+        ui.div(c).w(1).hFull().bg(c.theme.border).end();
+    }
+    const hidden = s.collapsed or c.size.w < 820;
+    const available = c.size.w - @as(f32, if (hidden) 0 else 242);
+    const panel_open = s.workspace.owner == current.id and !s.workspace.hidden;
+    const panel_width: f32 = if (!panel_open) 0 else if (available - s.workspace.width < 365) available else s.workspace.width;
+    defer if (panel_open) {
+        const pane = ui.div(c).column().w(panel_width).hFull().bg(p.inset).clip();
+        defer pane.end();
+        const tabs = ui.div(c).row().wFull().h(44).px(10).itemsCenter().gap(8);
+        for (s.workspace.order[0..s.workspace.tabs.count()]) |tab| {
+            ui.text(c, Workspace.titleFor(tab), .{ .size = 12, .color = if (tab == s.workspace.active) c.theme.text else p.hint });
+        }
+        tabs.end();
+        controls.divider(c, p);
+    };
+    if (panel_width == available) return;
+    const paper = ui.div(c).column().sizeFull().grow().itemsCenter().bg(c.theme.surface).clip();
+    defer paper.end();
+    const header = ui.div(c).row().wFull().h(43).pl(if (hidden and @import("builtin").os.tag == .macos) 76 else 12).itemsCenter().gap(8);
+    if (hidden) {
+        const icon = ui.div(c).size(26, 26).center();
+        ui.icon(c, "sidebar.left", .{ .size = 14, .color = c.theme.muted });
+        icon.end();
+    }
+    if (current.chat.history.items.len == 0) {
+        ui.text(c, i18n.tr(.new_chat), .{ .size = 13, .weight = .semibold });
+        ui.text(c, "/", .{ .size = 13, .color = p.outline });
+        const project = ui.div(c).row().itemsCenter().gap(5).px(8).h(26).rounded(7).bg(p.inset).border(c.theme.border);
+        @import("composer_icons.zig").Icon.folder.draw(c, 13, c.theme.muted);
+        ui.text(c, if (current.chat.project.len == 0) i18n.tr(.bind_project) else std.fs.path.basename(current.chat.project), .{ .size = 11.5, .weight = .medium, .color = c.theme.muted });
+        ui.icon(c, "chevron.down", .{ .size = 9, .color = p.hint });
+        project.end();
+    } else ui.text(c, Thread.preview(c, current.title()), .{ .size = 13, .weight = .semibold, .truncate = .middle });
+    header.end();
+    controls.divider(c, p);
+    const width = @min(720, available - panel_width - 44);
+    if (current.chat.history.items.len == 0) {
+        s.launch(c, current, width, true);
+    } else {
+        const timeline = ui.div(c).column().w(width).grow().gap(16).py(16).clip();
+        const history = current.chat.history.items;
+        const end = current.page_end orelse history.len;
+        for (history[end -| 6..end]) |msg| {
+            if (msg.role != .user and msg.role != .assistant) continue;
+            ui.text(c, msg.content, .{ .size = p.reading_size, .wrap = true, .line_height = p.reading_size * 1.54 });
+        }
+        timeline.end();
+        s.composer.underlay(c, p, &current.chat, width);
+    }
+}
+
+pub fn afterFrame(ptr: *anyopaque, c: *ui.Context) void {
+    const s: *Workbench = @ptrCast(@alignCast(ptr));
+    const window = s.window orelse return;
+    const dock = &s.browser_dock;
+    if (dock.page == null) return;
+    if (dock.owner != s.threads.items[s.active].id or !s.workspace.tabs.contains(.browser)) {
+        dock.close(window);
+        return;
+    }
+    const obscured = s.settings.visible or s.project_form.visible or s.workspace.menu or s.composer.open or s.compact_menu or s.thread_menu_id != null or s.workspace.hidden or s.workspace.active != .browser;
+    dock.place(if (!obscured and dock.slot != null) c.rects.get(dock.slot.?) else null);
+}
+
+pub fn view(s: *Workbench, c: *ui.Context) void {
+    s.browser_dock.slot = null;
+    i18n.select(s.language.resolve(s.system_locale));
+    s.applyPendingThreadOp();
     defer s.checkpoint(c);
     // NanoUI 0.16.3 on macOS recomputes cursor_text from selectable lines
     // between frames, excluding editors. An explicit cursor lasts until the next frame.
@@ -555,158 +1275,214 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         if (hit.id == c.hot and hit.text_input) c.cursor = .text;
     };
     for (s.threads.items) |t| {
+        const running = t.runtime.isRunning(&t.chat);
         const active = t.runtime.poll(&t.chat) catch |err| blk: {
             t.runtime.cancel(&t.chat);
             t.chat.failure = err;
             break :blk false;
         };
+        if (running and !t.runtime.isRunning(&t.chat) and t != s.threads.items[s.active]) t.unread = true;
         if (active) c.frameIn(0.033);
     }
     s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
     s.palette.reading_size = @floatFromInt(s.reading_size);
     const p = s.palette;
-    if (s.composer.show_workflow) {
-        s.composer.show_workflow = false;
-        const selected = s.threads.items[s.active];
-        s.files.owner = null;
-        s.runtime_panel.toggle(c, selected.id, &selected.chat, &selected.runtime);
-    }
     s.settings.poll(s, c);
+    s.composer.catalog = &s.settings.catalog;
     s.composer.models = s.settings.catalog.active.models;
     s.composer.send_modified = s.send_modified;
-    if (s.files.editor.active) return s.files.editor.view(c, p, s.files.job.?);
+    if (s.files.editor.active) {
+        const rail: f32 = if (s.collapsed or c.size.w < 820) 0 else 242;
+        const split = c.size.w >= 820 and c.size.w - rail - s.workspace.width >= 365;
+        if (!split) return s.files.editor.view(c, p, s.files.job.?);
+        defer s.settingsUnderlay(c);
+        const host = ui.div(c).fixed().layer(1).sizeFull().row().justifyEnd().occlude();
+        defer host.end();
+        const editor = ui.div(c).column().w(s.workspace.width).hFull().bg(p.inset);
+        defer editor.end();
+        return s.files.editor.draw(c, p, s.files.job.?, true);
+    }
+    if (s.project_form.visible) {
+        const target = s.threads.items[s.active];
+        defer s.settingsUnderlay(c);
+        ui.key(c, "new-project");
+        if (s.project_form.draw(c, p, &target.chat, &s.projects)) |root| s.newInProject(root);
+        if (!s.project_form.visible) s.threads.items[s.active].draft.focus();
+        return;
+    }
+    if (s.composer.request_new) {
+        s.composer.request_new = false;
+        s.createThread();
+    }
+    if (s.composer.request_settings) {
+        s.composer.request_settings = false;
+        s.settings.show(.appearance);
+    }
     if (!s.settings.visible and (s.composer.configure or c.shortcut(.{ .key = ',', .cmd = true }) or c.shortcut(.{ .key = ',', .ctrl = true }))) {
+        const configure = s.composer.configure;
         s.composer.configure = false;
         s.composer.open = false;
         s.compact_menu = false;
-        s.settings.show(.endpoint);
+        s.settings.show(if (configure) .endpoint else .appearance);
         c.changed = true;
     }
     if (s.settings.visible) {
+        defer if (c.size.w >= 820 and c.size.h >= 560) s.settingsUnderlay(c);
         ui.key(c, "settings");
         return s.settings.view(c, s);
     }
-    const wide = c.size.w >= 800;
-    const rail: f32 = if (wide and !s.collapsed) 236 else 0;
-    const root = ui.div(c).row().sizeFull().p(8).bg(c.theme.background);
+    if (!s.composer.open and (c.shortcut(.{ .key = 'n', .cmd = true }) or c.shortcut(.{ .key = 'n', .ctrl = true }))) {
+        s.createThread();
+        c.changed = true;
+    }
+    if (!s.composer.open and s.thread_menu_id == null and c.shortcut((ui.Shortcut{ .cmd = true, .key = 'k' }).native())) {
+        if (c.size.w < 820) s.compact_menu = true else s.collapsed = false;
+        s.search_visible = true;
+        s.search.focus();
+        c.changed = true;
+    }
+    const wide = c.size.w >= 820;
+    const rail: f32 = if (wide and !s.collapsed) 242 else 0;
+    const root = ui.div(c).row().sizeFull();
     defer root.end();
+    defer if (s.thread_menu_id != null) s.threadMenu(c);
     if (!wide and s.compact_menu) {
         const shade = ui.div(c).fixed().sizeFull().layer(5).bg(ui.Color.black.alpha(if (c.theme.dark) 0.5 else 0.28)).occlude();
-        if (shade.clicked() or c.shortcut(.{ .key = ui.Shortcut.escape })) s.compact_menu = false;
+        if (shade.clicked() or controls.escape(c)) s.compact_menu = false;
         shade.end();
-        const drawer = ui.div(c).fixed().w(244).hFull().layer(6).bg(c.theme.background).border(c.theme.border).occlude().shadowLg().p(6);
+        const drawer = ui.div(c).fixed().w(256).hFull().layer(6).bg(c.theme.background.alpha(0.97)).occlude().shadowLg();
         defer drawer.end();
-        s.sidebar(c, 232);
+        s.sidebar(c, 256);
     }
     if (wide) s.compact_menu = false;
-    if (rail > 0) s.sidebar(c, rail);
+    if (rail > 0) {
+        s.sidebar(c, rail - 1);
+        ui.div(c).w(1).hFull().bg(c.theme.border).end();
+    }
     const current = s.threads.items[s.active];
+    defer s.applyModelChoice(c, current);
+    s.composer.extras = &current.extras;
+    s.composer.fast = &current.fast;
+    s.composer.needs_choice = current.pending_provider != null;
+    s.composer.provider_endpoint = current.provider_endpoint.text();
+    s.composer.provider_protocol = current.provider_protocol;
+    s.switchWorkspace(current);
     s.files.update(c, current.id, current.chat.project);
     s.runtime_panel.update(c, current.id);
-    const available = c.size.w - rail - 16;
-    const panel_open = s.files.owner == current.id or s.runtime_panel.owner == current.id;
-    const file_width: f32 = if (panel_open) @min(470, @max(340, available * 0.41)) else 0;
-    if (file_width > 0 and available - file_width < 420) {
-        if (s.runtime_panel.owner == current.id) {
-            return s.runtime_panel.view(c, p, &current.chat, &current.runtime, s.composer.model.text(), s.environ, available);
-        }
-        return s.files.view(c, p, &current.chat, &current.draft, available);
+    if (s.workspace.owner != current.id) s.closeWorkspace();
+    if (s.composer.requested_tab) |tab| {
+        s.composer.requested_tab = null;
+        if (tab == .jobs) current.console.local = s.composer.local_command;
+        s.openTab(c, current, switch (tab) {
+            .changes => .review,
+            .jobs => .jobs,
+            else => .workflow,
+        }, tab);
     }
-    defer if (file_width > 0) {
-        if (s.runtime_panel.owner == current.id) {
-            ui.div(c).w(8).end();
-            s.runtime_panel.view(c, p, &current.chat, &current.runtime, s.composer.model.text(), s.environ, file_width);
-        } else if (s.files.owner == current.id and current.chat.project.len != 0) {
-            ui.div(c).w(8).end();
-            s.files.view(c, p, &current.chat, &current.draft, file_width);
-        }
+    s.composer.local_command = false;
+    if (s.composer.request_git) {
+        s.composer.request_git = false;
+        s.openTab(c, current, .git, null);
+    }
+    if (s.composer.request_files) {
+        s.composer.request_files = false;
+        s.openTab(c, current, .files, null);
+    }
+    if (!s.composer.open and c.shortcut((ui.Shortcut{ .cmd = true, .shift = true, .key = 'e' }).native())) {
+        s.toggleWorkspace(current);
+        c.changed = true;
+    }
+    const available = c.size.w - rail;
+    const panel_open = s.workspace.owner == current.id and !s.workspace.hidden;
+    const file_width: f32 = if (panel_open) s.workspace.width else 0;
+    if (panel_open and (!wide or available - file_width < 365)) return s.workspaceView(c, current, available, true);
+    defer if (panel_open and s.workspace.owner == current.id and !s.workspace.hidden) {
+        s.workspace.divider(c, p, available);
+        s.workspaceView(c, current, file_width, false);
     };
     ui.key(c, "stage");
-    const panel = ui.div(c).column().sizeFull().grow().rounded(12).bg(c.theme.surface).border(c.theme.border).clip().itemsCenter().pb(14);
+    const panel = ui.div(c).column().sizeFull().grow().bg(c.theme.surface).clip().itemsCenter().pb(if (current.chat.history.items.len == 0) 0 else if (c.size.h < 560) 10 else 14);
     defer panel.end();
+    const pane_width = available - file_width;
+    const mac = @import("builtin").os.tag == .macos;
+    const left: f32 = if (mac and rail == 0) 76 else 12;
+    const right: f32 = if (mac or panel_open) 12 else 144;
+    const room = pane_width - left - right - @as(f32, if (rail == 0) 74 else 40);
+    const show_actions = room >= 340 and current.chat.history.items.len != 0;
+    if (!show_actions and s.thread_menu_header) s.thread_menu_id = null;
+    const header_status = room >= 510 and current.runtime.isRunning(&current.chat) and current.chat.failure == null and !current.chat.changedEndpoint();
     {
-        const mac = @import("builtin").os.tag == .macos;
-        const header = ui.div(c).row().wFull().h(44).pl(if (mac and rail == 0) 76 else 14).pr(if (mac) 14 else 144).itemsCenter().gap(8).windowDrag();
+        const header = ui.div(c).row().wFull().h(43).pl(left).pr(right).itemsCenter().gap(8).windowDrag();
         defer header.end();
         if (rail == 0) {
-            if (controls.iconButton(c, p, "sidebar.left", "展开侧栏", false)) {
+            if (controls.iconButton(c, p, "sidebar.left", i18n.tr(.expand_sidebar), false)) {
                 if (wide) s.collapsed = false else s.compact_menu = true;
             }
-            s.newChatButton(c, true);
-            controls.vDivider(c, p, 16);
         }
-        const selected = s.threads.items[s.active];
-        const title_max = @max(96, available - file_width - 260);
-        const title_wrap = ui.div(c).row().maxW(title_max).itemsCenter().clip();
-        ui.text(c, Thread.preview(c, selected.title()), .{ .size = 13.5, .weight = .semibold, .truncate = .middle });
-        title_wrap.end();
-        const had_project = selected.chat.project.len != 0;
-        @import("project.zig").select(c, p, &selected.chat, s.threads.items, selected.id);
-        selected.runtime.syncProject(&selected.chat);
-        if (!had_project and selected.chat.project.len != 0) selected.visited = std.Io.Timestamp.now(selected.chat.io, .real).toMilliseconds();
+        const selected = current;
+        const show_title = room >= 230 and (pane_width >= 420 or selected.chat.history.items.len != 0);
+        const title_max: f32 = if (show_title) @min(300, room * 0.32) else 0;
+        if (show_title) {
+            const title_wrap = ui.div(c).row().maxW(title_max).h(27).px(9).itemsCenter().rounded(8).bg(p.hover).clip();
+            ui.text(c, if (selected.chat.history.items.len == 0) i18n.tr(.new_chat) else Thread.preview(c, selected.title()), .{ .size = 13, .weight = .semibold, .truncate = .middle });
+            title_wrap.end();
+        }
+        const workspace_width = @max(42, @min(248, room - title_max - @as(f32, if (show_actions) 46 else if (show_title) 10 else 0) - @as(f32, if (header_status) 180 else 0)));
+        if (@import("project.zig").select(c, p, &selected.chat, s.threads.items, selected.id, workspace_width, &s.projects, &s.project_form)) |path| {
+            c.changed = true;
+            const existing = for (s.threads.items) |thread| {
+                if (thread.chat.history.items.len == 0 and std.mem.eql(u8, thread.chat.project, path)) break true;
+            } else false;
+            if (!existing and selected.chat.project.len == 0 and selected.chat.history.items.len == 0 and !selected.runtime.isRunning(&selected.chat) and selected.chat.mcp == null and !selected.runtime.mcpConnecting()) {
+                s.closeWorkspace();
+                selected.chat.project = path;
+                selected.chat.failure = null;
+                selected.runtime.syncProject(&selected.chat);
+                selected.visited = std.Io.Timestamp.now(selected.chat.io, .real).toMilliseconds();
+            } else {
+                defer s.allocator.free(path);
+                s.newInProject(path);
+                return;
+            }
+        }
         ui.div(c).grow().end();
-        {
-            const active = s.runtime_panel.owner == selected.id;
-            const btn = ui.div(c).row().control().itemsCenter().gap(5).h(26).px(9).rounded(7);
-            defer btn.end();
-            c.addA11y(btn.index, .button, "工作流", "", active, true);
-            const it = c.interact(btn.index, .{ .focusable = true });
-            if (active) {
-                _ = btn.bg(p.inset).border(p.outline);
-            } else if (it.hovered or it.focus_visible) {
-                _ = btn.bg(p.hover);
-            }
-            const fg = if (active or it.hovered) c.theme.text else c.theme.muted;
-            ui.icon(c, "slider.horizontal.3", .{ .size = 12, .color = fg });
-            ui.text(c, "工作流", .{ .size = 12, .weight = if (active) .semibold else .medium, .color = fg });
-            if (it.clicked) {
-                s.files.owner = null;
-                s.runtime_panel.toggle(c, selected.id, &selected.chat, &selected.runtime);
+        if (header_status) {
+            const pending = current.runtime.pendingApproval() != null;
+            controls.badge(c, status(&current.chat, &current.runtime, c), if (pending) p.warning_bg else p.inset, c.theme.text, null);
+        }
+        if (show_actions) {
+            const more = ui.div(c).control().size(28, 28).rounded(7).center();
+            const hit = c.interact(more.index, .{ .focusable = true });
+            const open = s.thread_menu_header and s.thread_menu_id == selected.id;
+            c.addA11y(more.index, .button, i18n.tr(.thread_actions), selected.title(), open, true);
+            if (open or hit.hovered or hit.focus_visible) _ = more.bg(p.hover);
+            if (hit.focus_visible) _ = more.border(p.ring);
+            @import("composer_icons.zig").Icon.ellipsis.draw(c, 15, c.theme.muted);
+            if (open or hit.clicked) s.thread_menu_anchor = c.rects.get(more.id());
+            if (hit.clicked) {
+                s.thread_menu_header = true;
+                s.thread_menu_id = selected.id;
+                s.thread_menu_confirm_delete = false;
                 c.changed = true;
             }
+            more.end();
         }
-        if (selected.chat.project.len != 0) {
-            const active = s.files.owner == selected.id;
-            const btn = ui.div(c).row().control().itemsCenter().gap(5).h(26).px(9).rounded(7);
-            defer btn.end();
-            c.addA11y(btn.index, .button, "文件", "", active, true);
-            const it = c.interact(btn.index, .{ .focusable = true });
-            if (active) {
-                _ = btn.bg(p.inset).border(p.outline);
-            } else if (it.hovered or it.focus_visible) {
-                _ = btn.bg(p.hover);
-            }
-            const fg = if (active or it.hovered) c.theme.text else c.theme.muted;
-            ui.icon(c, "folder", .{ .size = 12, .color = fg });
-            ui.text(c, "文件", .{ .size = 12, .weight = if (active) .semibold else .medium, .color = fg });
-            if (it.clicked) {
-                s.runtime_panel.owner = null;
-                s.files.toggle(c, selected.id, &selected.chat);
-                c.changed = true;
-            }
-        }
-        if (!selected.runtime.isRunning(&selected.chat) and (selected.chat.history.items.len > 0 or selected.draft.text().len > 0 or s.threads.items.len > 1)) {
-            if (s.confirm_delete == selected.id) {
-                if (ui.button(c, "取消", .{ .variant = .ghost, .size = 12 }).clicked) s.confirm_delete = null;
-                if (ui.button(c, "确认删除", .{ .variant = .danger, .size = 12 }).clicked) {
-                    s.delete_pending = true;
-                    c.changed = true;
-                }
-            } else if (controls.iconButton(c, p, "trash", "删除对话", false)) s.confirm_delete = selected.id;
+        if (controls.iconButton(c, p, "sidebar.right", i18n.tr(if (panel_open) .close else .open_workspace), panel_open)) {
+            s.toggleWorkspace(selected);
+            c.changed = true;
         }
     }
-    controls.divider(c, p);
-
-    const t = s.threads.items[s.active];
-    const width = @max(260, @min(740, available - 32 - file_width - @as(f32, if (file_width > 0) 8 else 0)));
-    const warning = if (s.store != null and s.store.?.failed) "会话保存失败，请检查存储空间和目录权限。" else s.storage_warning;
+    const t = current;
+    const timeline_width = pane_width - @as(f32, if (panel_open) 5 else 0);
+    const width = @max(260, @min(740, timeline_width - 44));
+    const warning = if (s.store != null and s.store.?.failed) i18n.tr(.session_failed) else if (s.storage_warning) |key| i18n.tr(key) else "";
     if (warning.len != 0) {
         const box = ui.div(c).column().w(width).pt(8);
         defer box.end();
         controls.banner(c, p, warning, .danger);
     }
-    const notice = if (t.chat.changedEndpoint()) "连接已更改。请切回原端点和协议，或新建对话。" else status(&t.chat, &t.runtime, c);
-    if (notice.len != 0) {
+    const notice = if (t.pending_provider != null) i18n.tr(.choose_again) else if (t.chat.changedEndpoint()) i18n.tr(.endpoint_changed) else status(&t.chat, &t.runtime, c);
+    if (notice.len != 0 and !header_status) {
         const failed = t.chat.changedEndpoint() or (if (t.chat.failure) |err| err != error.Canceled else false);
         const strip = ui.div(c).row().w(width).pt(8).justifyCenter();
         defer strip.end();
@@ -715,11 +1491,24 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         if (failed) {
             ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
         } else if (t.runtime.isRunning(&t.chat)) {
-            dot(c, c.theme.success);
+            dot(c, if (t.runtime.pendingApproval() != null) p.warning else p.ring);
         }
         ui.text(c, notice, .{ .size = 12, .color = if (failed) c.theme.danger else c.theme.muted, .wrap = true });
     }
-    if (t.chat.history.items.len == 0) return s.launch(c, t, width);
+    if (t.chat.history.items.len == 0) return s.launch(c, t, width, false);
+    if (t.launch_motion) |motion| {
+        const progress: f32 = @floatCast(std.math.clamp((c.time - motion.start) / 0.28, 0, 1));
+        if (progress >= 1 or c.reduce_motion or c.reduced_motion or t.runtime.pendingApproval() != null) {
+            t.launch_motion = null;
+        } else {
+            const bottom: f32 = if (c.size.h < 560) 10 else 14;
+            const dock_height: f32 = 82 + 8 + 21;
+            const distance = @max(0, c.size.h - bottom - dock_height - motion.y);
+            const remaining = 1 - progress;
+            _ = panel.pb(bottom + distance * remaining * remaining * remaining);
+            c.frameIn(1.0 / 120.0);
+        }
+    }
     if (!s.compact_menu and !s.composer.open and (c.shortcut(.{ .key = 'j', .cmd = true, .shift = true }) or c.shortcut(.{ .key = 'j', .ctrl = true, .shift = true }))) {
         t.page_end = null;
         t.jump_to_latest = true;
@@ -731,18 +1520,17 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         const nav = ui.div(c).row().w(width).pt(10).pb(2).itemsCenter().justifyBetween().gap(8);
         defer nav.end();
         const btns = ui.div(c).row().itemsCenter().gap(6);
-        if (ui.button(c, "更早消息", .{ .variant = .secondary, .size = 12, .disabled = first_visible == 0, .focusable = true }).clicked) t.page_end = first_visible;
+        if (ui.button(c, i18n.tr(.earlier), .{ .variant = .secondary, .size = 12, .disabled = first_visible == 0, .focusable = true }).clicked) t.page_end = first_visible;
         if (t.page_end != null) {
-            if (ui.button(c, "较新消息", .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) t.page_end = nextPage(history, end);
-            if (ui.button(c, "回到最新", .{ .size = 12, .variant = .ghost, .focusable = true }).clicked) {
+            if (ui.button(c, i18n.tr(.newer), .{ .variant = .secondary, .size = 12, .focusable = true }).clicked) t.page_end = nextPage(history, end);
+            if (ui.button(c, i18n.tr(.latest), .{ .size = 12, .variant = .ghost, .focusable = true }).clicked) {
                 t.page_end = null;
                 t.jump_to_latest = true;
             }
         }
         btns.end();
-        if (width > 460) ui.text(c, c.print("第 {d}–{d} 条，共 {d} 条", .{ first_visible + 1, end, history.len }), .{ .size = 11.5, .color = p.hint });
+        if (width > 460) ui.text(c, i18n.fmt(c, .page_range, .{ first_visible + 1, end, history.len }), .{ .size = 11.5, .color = p.hint });
     }
-    const timeline_width = available - file_width - @as(f32, if (file_width > 0) 8 else 0);
     const follow = s.settings.follow and end == history.len;
     const gutter = @max(0, (timeline_width - width) / 2);
     const fade_height: f32 = if (c.size.h < 560) 48 else 64;
@@ -780,16 +1568,33 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     while (request_index < t.chat.sent_requests.items.len and t.chat.sent_requests.items[request_index].end <= first_visible) request_index += 1;
     var outcome_index: usize = 0;
     while (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end <= first_visible) outcome_index += 1;
+    var turn_start = first_visible;
+    var expanded = true;
     for (history[first_visible..end], first_visible..) |m, index| {
-        ui.keyInt(c, index);
-        if (m.role != .tool and m.content.len != 0) {
-            const request = if (request_index > 0) t.chat.sent_requests.items[request_index - 1] else null;
-            const model = if (m.role == .assistant and request != null and request.?.end == index) request.?.model else null;
-            s.message(c, t, index, width, model);
+        if (m.role == .user and index > turn_start) {
+            s.writtenFiles(c, t, turn_start, history[turn_start..index]);
+            turn_start = index;
         }
-        if (m.role == .tool or m.tool_calls != null) @import("project.zig").activity(c, p, m);
+        if (m.role != .tool) {
+            expanded = true;
+            if (m.content.len != 0) {
+                ui.key(c, c.print("message-{d}", .{index}));
+                // A sent request ends immediately before its assistant record.
+                const request = if (request_index > 0) t.chat.sent_requests.items[request_index - 1] else null;
+                const model = if (m.role == .assistant and request != null and request.?.end == index) request.?.model else null;
+                s.message(c, t, index, width, model);
+            }
+            if (m.tool_calls != null and index + 1 < end and history[index + 1].role == .tool) {
+                ui.key(c, c.print("step-{d}", .{index}));
+                expanded = step(c, p, m, history[index + 1]);
+            }
+        }
+        if (expanded and (m.role == .tool or m.tool_calls != null)) {
+            ui.keyInt(c, index);
+            @import("project.zig").activity(c, p, m);
+        }
         if (request_index < t.chat.sent_requests.items.len and t.chat.sent_requests.items[request_index].end == index + 1) {
-            sentDetails(c, p, &t.chat, request_index);
+            if (t.show_requests) sentDetails(c, p, &t.chat, request_index);
             request_index += 1;
         }
         if (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end == index + 1) {
@@ -797,12 +1602,12 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             outcome_index += 1;
             const reason: []const u8 = switch (outcome.kind) {
                 .complete => continue,
-                .stopped => "本轮已停止",
-                .truncated => "回复已截断 · 达到模型输出限制",
-                .denied => "本轮已结束 · 工具请求被拒绝",
-                .tool_limit => "本轮已结束 · 达到工具调用上限",
-                .context_limit => "本轮已结束 · 超出上下文预算",
-                .failed => if (outcome.http_status == 0) "本轮请求失败" else c.print("本轮请求失败 · HTTP {d}", .{outcome.http_status}),
+                .stopped => i18n.tr(.turn_stopped),
+                .truncated => i18n.tr(.turn_truncated),
+                .denied => i18n.tr(.turn_denied),
+                .tool_limit => i18n.tr(.turn_limit),
+                .context_limit => i18n.tr(.context_limit),
+                .failed => if (outcome.http_status == 0) i18n.tr(.turn_failed) else i18n.fmt(c, .turn_http, .{outcome.http_status}),
             };
             const row = ui.div(c).row().itemsCenter().gap(6);
             defer row.end();
@@ -814,6 +1619,9 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         }
     }
     if (end == history.len and t.chat.reply.items.len > 0) replyBody(c, p, t.chat.reply.items);
+    if (end != history.len or !t.runtime.isRunning(&t.chat)) {
+        s.writtenFiles(c, t, turn_start, history[turn_start..end]);
+    }
     ui.end(c);
     ui.key(c, c.print("composer-{d}", .{t.id}));
     const dock = ui.div(c).column().w(width).gap(8);
@@ -855,25 +1663,27 @@ fn recoveryBar(s: *Workbench, c: *ui.Context, p: Palette, t: *Thread) void {
     defer bar.end();
     const summary = runtime.Recovery.inspect(c.alloc(), &t.chat, null) catch runtime.Recovery.Summary{};
     const label = if (summary.writes.len > 0)
-        c.print("任务已暂停 · 已记录 {d} 次文件写入，续做前请核对", .{summary.writes.len})
+        i18n.fmt(c, .paused_writes, .{summary.writes.len})
     else if (summary.incomplete)
-        "任务已暂停 · 部分写入记录无法确认"
+        i18n.tr(.paused_unknown)
     else
-        "任务已暂停，可继续或紧凑续做";
+        i18n.tr(.paused);
     ui.text(c, label, .{ .size = 12, .color = c.theme.muted, .wrap = true });
-    const actions = ui.div(c).row().itemsCenter().gap(6);
+    if (summary.incomplete and summary.writes.len > 0) controls.banner(c, p, i18n.tr(.writes_unknown), .warning);
+    const actions = ui.div(c).row().wFull().wrapRows(4).itemsCenter().gap(6);
     defer actions.end();
-    if (t.chat.project.len != 0 and ui.button(c, "核对文件", .{ .variant = .ghost, .size = 12 }).clicked) {
+    if (t.chat.project.len != 0 and ui.button(c, i18n.tr(.check_files), .{ .variant = .ghost, .size = 12 }).clicked) {
         s.files.owner = null;
+        s.workspace.activate(t.id, .review);
         s.runtime_panel.requestRecoveryCheck(c, t.id, &t.chat, &t.runtime);
     }
-    if (ui.button(c, "紧凑续做", .{ .variant = .secondary, .size = 12 }).clicked) {
+    if (ui.button(c, i18n.tr(.compact_resume), .{ .variant = .secondary, .size = 12 }).clicked) {
         t.runtime.startTurn(&t.chat, s.composer.model.text(), runtime.Handoff.prompt, .handoff) catch |err| {
             t.chat.failure = err;
         };
         c.frameIn(0.033);
     }
-    if (ui.button(c, "继续任务", .{ .variant = .primary, .size = 12 }).clicked) {
+    if (ui.button(c, i18n.tr(.resume_task), .{ .variant = .primary, .size = 12 }).clicked) {
         t.runtime.startTurn(&t.chat, s.composer.model.text(), runtime.Handoff.prompt, .continuation) catch |err| {
             t.chat.failure = err;
         };
@@ -887,7 +1697,7 @@ fn sentDetails(c: *ui.Context, p: Palette, chat: *Chat, index: usize) void {
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     const state = c.state(struct { open: bool = false }, "sent");
-    const label = if (record.first == 0) c.print("发送详情 · {d} 条消息", .{record.end}) else c.print("发送详情 · 已省略最早 {d} 条消息", .{record.first});
+    const label = if (record.first == 0) i18n.fmt(c, .request_details, .{ record.model, record.end }) else i18n.fmt(c, .request_omitted, .{record.first});
     {
         const trigger = ui.div(c).row().control().itemsCenter().gap(5).h(24).px(7).rounded(6);
         defer trigger.end();
@@ -905,22 +1715,22 @@ fn sentDetails(c: *ui.Context, p: Palette, chat: *Chat, index: usize) void {
     if (!state.open) return;
     const card = ui.div(c).column().wFull().p(11).gap(7).rounded(9).bg(p.inset).border(c.theme.border);
     defer card.end();
-    const usage = if (record.usage) |u| c.print("供应商报告的 Token：输入 {s} · 输出 {s} · 总计 {s}", .{
+    const usage = if (record.usage) |u| i18n.fmt(c, .usage, .{
         if (u.prompt_tokens) |n| c.print("{d}", .{n}) else "—",
         if (u.completion_tokens) |n| c.print("{d}", .{n}) else "—",
         if (u.total_tokens) |n| c.print("{d}", .{n}) else "—",
-    }) else "暂无供应商报告的 Token 用量";
+    }) else i18n.tr(.no_usage);
     ui.text(c, usage, .{ .size = 12, .weight = .medium, .wrap = true, .color = c.theme.muted });
     const target = if (chat.changedEndpoint()) record.destination else chat.config.endpoint;
-    ui.text(c, c.print("模型：{s}\n目标：{s}\n请求正文：{d} 字节 · 工具：{s}\n发送范围：第 {d} 至 {d} 条消息", .{ record.model, target, record.body_bytes, if (record.tools) "已启用" else "未启用", record.first + 1, record.end }), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.muted });
+    ui.text(c, i18n.fmt(c, .request_metadata, .{ record.model, target, record.body_bytes, if (record.tools) i18n.tr(.tools_enabled) else i18n.tr(.tools_disabled), record.first + 1, record.end }), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.muted });
     controls.divider(c, p);
     _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = 155 }, .gap = 6 }, c.print("sent-body-{d}", .{index}));
     defer ui.end(c);
     for (chat.history.items[record.first..record.end], record.first + 1..) |message_item, n| {
         const role: []const u8 = switch (message_item.role) {
-            .user => "用户",
-            .assistant => "助手",
-            .tool => "工具",
+            .user => i18n.tr(.user),
+            .assistant => i18n.tr(.assistant),
+            .tool => i18n.tr(.tool),
         };
         ui.text(c, c.print("{d} · {s}", .{ n, role }), .{ .size = 11.5, .weight = .semibold, .color = c.theme.muted });
         if (message_item.tool_calls) |calls| ui.text(c, c.print("{s} · {s}\n{s}", .{ calls[0].id, calls[0].function.name, calls[0].function.arguments }), .{ .size = 12, .wrap = true, .mono = true });

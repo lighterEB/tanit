@@ -8,6 +8,7 @@ const workspace = @import("../core/workspace.zig");
 const Brief = @import("brief.zig");
 const Outcome = session.Outcome;
 const Store = @This();
+const Projects = @import("projects.zig");
 pub const max_bytes = session.max_bytes;
 
 const Thread = struct {
@@ -23,16 +24,22 @@ const Thread = struct {
     requests: []const Sent = &.{},
     outcomes: []const Outcome = &.{},
     draft: []const u8,
+    model: ?[]const u8 = null,
+    provider_origin: ?[32]u8 = null,
+    archived: bool = false,
     interrupted: bool,
 };
 const Snapshot = struct {
     version: u8 = 1,
+    local_roots_only: bool = false,
     active: usize,
     dark: ?bool = null,
     follow: bool,
     reading_size: u8 = 15,
     send_modified: bool = false,
+    language: []const u8 = "auto",
     threads: []const Thread,
+    projects: ?[]const Projects.Entry = null,
 };
 
 a: std.mem.Allocator,
@@ -76,7 +83,14 @@ pub fn restore(s: *Store, app: anytype) !void {
     const data = parsed.value;
     if (data.version != 1 or data.active >= data.threads.len) return error.InvalidSnapshot;
     for (data.threads) |t| {
-        if (t.project.len != 0 and (!std.fs.path.isAbsolute(t.project) or std.mem.findScalar(u8, t.project, 0) != null)) return error.InvalidSnapshot;
+        const is_remote = if (data.projects) |items| blk: {
+            for (items) |item| {
+                if (item.source != .remote) continue;
+                for (item.roots) |r| if (std.mem.eql(u8, r, t.project)) break :blk true;
+            }
+            break :blk false;
+        } else false;
+        if (t.project.len != 0 and (((data.local_roots_only or !is_remote) and !std.fs.path.isAbsolute(t.project)) or std.mem.findScalar(u8, t.project, 0) != null)) return error.InvalidSnapshot;
         if (t.role) |name| validateRoleName(name) catch return error.InvalidSnapshot;
         if (t.changes) |base| {
             if (t.project.len == 0) return error.InvalidSnapshot;
@@ -88,6 +102,7 @@ pub fn restore(s: *Store, app: anytype) !void {
             for (entries) |entry| check.add(s.a, entry, false) catch return error.InvalidSnapshot;
         }
         if (t.messages.len != 0 and (t.origin == null or t.messages[0].role != .user)) return error.InvalidSnapshot;
+        if (t.model) |m| if (m.len > 512 or std.mem.findAny(u8, m, "\r\n\x00") != null) return error.InvalidSnapshot;
         if (!std.unicode.utf8ValidateSlice(t.draft)) return error.InvalidSnapshot;
         if (t.message_minutes.len > t.messages.len) return error.InvalidSnapshot;
         for (t.message_minutes) |minute| if (minute != null and minute.? >= 1440) return error.InvalidSnapshot;
@@ -99,18 +114,65 @@ pub fn restore(s: *Store, app: anytype) !void {
             previous = r.end;
         }
     }
+    var projects: Projects = .{};
+    errdefer projects.deinit(s.a);
+    if (data.projects) |items| for (items) |item| {
+        try projects.add(s.a, item);
+    };
     for (data.threads) |t| {
-        try app.start(.{ .allocator = s.a, .io = s.io, .config = app.settings.catalog.active.provider(), .origin = t.origin, .chat_dir_id = t.chat_dir_id });
+        const has_multi = @hasDecl(@TypeOf(app.settings.catalog), "findByOrigin");
+        const matched_idx: ?usize = if (has_multi) blk: {
+            if (t.origin) |origin| break :blk app.settings.catalog.findByOrigin(origin);
+            if (t.provider_origin) |origin| {
+                if (app.settings.catalog.findByOrigin(origin)) |idx| {
+                    if (app.settings.catalog.get(idx).isReady()) break :blk idx;
+                }
+            }
+            if (t.provider_origin != null) break :blk null;
+            break :blk app.settings.catalog.firstReady();
+        } else null;
+        const init_cfg = if (has_multi)
+            (if (matched_idx) |idx| app.settings.catalog.get(idx).provider() else app.settings.catalog.active.provider())
+        else
+            app.settings.catalog.active.provider();
+        try app.start(.{ .allocator = s.a, .io = s.io, .config = init_cfg, .origin = t.origin, .chat_dir_id = t.chat_dir_id });
         const current = app.threads.items[app.active];
-        current.chat.project = try s.a.dupe(u8, t.project);
+        if (@hasField(@TypeOf(current.*), "selected_model")) {
+            if (t.model) |m| {
+                current.selected_model.set(m);
+            } else if (t.requests.len > 0) {
+                current.selected_model.set(t.requests[t.requests.len - 1].model);
+            }
+            if (has_multi) {
+                if (matched_idx == null and t.origin == null and t.provider_origin != null) {
+                    current.pending_provider = t.provider_origin;
+                    current.provider_endpoint.clear();
+                    current.chat.config = .{ .endpoint = "", .key = "" };
+                }
+                if (matched_idx) |idx| {
+                    const prof = app.settings.catalog.get(idx);
+                    current.provider_endpoint.set(prof.endpoint);
+                    current.provider_protocol = prof.protocol;
+                    if (current.selected_model.text().len > 0) {
+                        current.chat.config = prof.providerForModel(current.selected_model.text(), null, false);
+                    }
+                }
+            }
+        }
+        // Older desktop snapshots used a remote path as a local chat root.
+        const detached = !data.local_roots_only and projects.findLocal(t.project) == null and projects.find(t.project) != null;
+        if (detached) {
+            if (@hasField(@TypeOf(app.*), "storage_warning")) app.storage_warning = .remote_detached;
+        } else current.chat.project = try s.a.dupe(u8, t.project);
         current.runtime.syncProject(&current.chat);
         current.visited = t.visited;
+        if (@hasField(@TypeOf(current.*), "archived")) current.archived = t.archived;
         if (t.role) |name| current.runtime.role = try s.a.dupe(u8, name);
         if (t.brief) |entries| {
             for (entries) |entry| try current.runtime.brief.add(s.a, entry, false);
         }
         if (t.changes) |base| {
-            current.runtime.tracking.base = try cloneBaseline(current.runtime.tracking.arena.allocator(), base);
+            if (!detached) current.runtime.tracking.base = try cloneBaseline(current.runtime.tracking.arena.allocator(), base);
         }
         current.draft.set(t.draft);
         if (current.draft.text().len != t.draft.len) return error.OutOfMemory;
@@ -131,6 +193,7 @@ pub fn restore(s: *Store, app: anytype) !void {
             }
         }
     }
+    app.projects = projects;
     app.active = data.active;
     app.appearance = data.dark;
     app.settings.follow = data.follow;
@@ -139,6 +202,7 @@ pub fn restore(s: *Store, app: anytype) !void {
         else => 15,
     };
     app.send_modified = data.send_modified;
+    app.language = @import("../i18n.zig").Language.parse(data.language);
     s.last = revision(app);
 }
 
@@ -162,9 +226,13 @@ fn revision(app: anytype) u64 {
     std.hash.autoHash(&hash, app.settings.follow);
     std.hash.autoHash(&hash, app.reading_size);
     std.hash.autoHash(&hash, app.send_modified);
+    std.hash.autoHash(&hash, app.language);
+    // Named groups are append-only; existing root sets are immutable.
+    std.hash.autoHash(&hash, app.projects.items.items.len);
     for (app.threads.items) |t| {
         std.hash.autoHash(&hash, t.id);
         std.hash.autoHash(&hash, t.visited);
+        if (@hasField(@TypeOf(t.*), "archived")) std.hash.autoHash(&hash, t.archived);
         hash.update(t.chat.project);
         if (t.runtime.role) |r| hash.update(r);
         std.hash.autoHash(&hash, t.runtime.brief.entries.items.len);
@@ -175,6 +243,16 @@ fn revision(app: anytype) u64 {
         if (t.chat.sent_requests.last()) |request| std.hash.autoHash(&hash, request.usage);
         std.hash.autoHash(&hash, t.chat.outcomes.items.len);
         std.hash.autoHash(&hash, t.runtime.isRunning(&t.chat));
+        if (@hasField(@TypeOf(t.*), "selected_model")) {
+            std.hash.autoHash(&hash, t.selected_model.text().len);
+            hash.update(t.selected_model.text());
+        }
+        if (@hasField(@TypeOf(t.*), "provider_endpoint")) {
+            if (@hasField(@TypeOf(t.*), "pending_provider")) std.hash.autoHash(&hash, t.pending_provider);
+            std.hash.autoHash(&hash, t.provider_protocol);
+            std.hash.autoHash(&hash, t.provider_endpoint.text().len);
+            hash.update(t.provider_endpoint.text());
+        }
         std.hash.autoHash(&hash, t.draft.text().len);
         hash.update(t.draft.text());
     }
@@ -226,6 +304,8 @@ pub fn flush(s: *Store, app: anytype) !void {
 }
 
 fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
+    const projects = try a.alloc(Projects.Entry, app.projects.items.items.len);
+    for (projects, app.projects.items.items) |*dest, entry| dest.* = try entry.clone(a);
     const threads = try a.alloc(Thread, app.threads.items.len);
     for (threads, app.threads.items) |*dest, t| {
         const chat = &t.chat;
@@ -249,20 +329,33 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
             .brief = brief_copy,
             .changes = if (t.runtime.tracking.base) |b| try cloneBaseline(a, b) else null,
             .draft = try a.dupe(u8, t.draft.text()),
+            .model = if (@hasField(@TypeOf(t.*), "selected_model") and t.selected_model.text().len > 0) try a.dupe(u8, t.selected_model.text()) else null,
+            .provider_origin = if (@hasField(@TypeOf(t.*), "pending_provider") and t.pending_provider != null) t.pending_provider else if (@hasField(@TypeOf(t.*), "provider_endpoint") and chat.origin == null and t.provider_endpoint.text().len > 0) blk: {
+                const probe: @import("../core/chat.zig") = .{
+                    .allocator = a,
+                    .io = app.threads.items[0].chat.io,
+                    .config = .{ .protocol = t.provider_protocol, .endpoint = t.provider_endpoint.text(), .key = "" },
+                };
+                break :blk probe.destination();
+            } else null,
             .messages = messages,
             .message_minutes = if (@hasField(@TypeOf(t.*), "message_minutes")) try a.dupe(?u16, t.message_minutes.items) else &.{},
             .requests = requests,
             .outcomes = try a.dupe(Outcome, chat.outcomes.items),
+            .archived = if (@hasField(@TypeOf(t.*), "archived")) t.archived else false,
             .interrupted = t.runtime.isRunning(chat) or (chat.failure != null and chat.failure.? == error.Canceled),
         };
     }
     return .{
         .threads = threads,
+        .local_roots_only = true,
+        .projects = if (projects.len > 0) projects else null,
         .active = app.active,
         .dark = app.appearance,
         .follow = app.settings.follow,
         .reading_size = app.reading_size,
         .send_modified = app.send_modified,
+        .language = app.language.name(),
     };
 }
 
@@ -303,6 +396,7 @@ test "store restores legacy snapshots and persists role, brief and baseline with
         draft: FakeDraft = .{},
     };
     const FakeApp = struct {
+        projects: Projects = .{},
         a: std.mem.Allocator,
         io: std.Io,
         threads: std.ArrayList(*FakeThread) = .empty,
@@ -310,6 +404,7 @@ test "store restores legacy snapshots and persists role, brief and baseline with
         appearance: ?bool = null,
         reading_size: u8 = 15,
         send_modified: bool = false,
+        language: @import("../i18n.zig").Language = .auto,
         settings: struct {
             follow: bool = true,
             catalog: struct {
@@ -329,6 +424,7 @@ test "store restores legacy snapshots and persists role, brief and baseline with
         }
 
         fn deinit(self: *@This()) void {
+            self.projects.deinit(self.a);
             for (self.threads.items) |t| {
                 t.runtime.deinit(&t.chat);
                 t.chat.deinit();
@@ -360,9 +456,12 @@ test "store restores legacy snapshots and persists role, brief and baseline with
     try store.restore(&app1);
     try std.testing.expectEqualStrings("旧草稿", app1.threads.items[0].draft.text());
     try std.testing.expect(app1.threads.items[0].runtime.role == null);
+    try std.testing.expect(app1.language == .auto);
+    app1.language = .en;
 
     const t = app1.threads.items[0];
     t.chat.project = try a.dupe(u8, root);
+    try app1.projects.add(a, .{ .name = "Work", .roots = &.{root} });
     t.runtime.syncProject(&t.chat);
     try t.runtime.setRole(&t.chat, "review");
     try t.runtime.brief.add(a, .{ .kind = .fact, .text = "关键事实" }, false);
@@ -377,6 +476,8 @@ test "store restores legacy snapshots and persists role, brief and baseline with
     defer app2.deinit();
     try store.restore(&app2);
     const r = app2.threads.items[0];
+    try std.testing.expect(app2.language == .en);
+    try std.testing.expectEqualStrings("Work", app2.projects.find(root).?.name);
     try std.testing.expectEqualStrings("review", r.runtime.role.?);
     try std.testing.expectEqual(@as(usize, 1), r.runtime.brief.entries.items.len);
     try std.testing.expectEqualStrings("关键事实", r.runtime.brief.entries.items[0].text);

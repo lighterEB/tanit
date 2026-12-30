@@ -1,9 +1,15 @@
+const std = @import("std");
 const ui = @import("nanoui").ui;
 const Palette = @import("theme.zig").Palette;
 
 pub const Tone = enum { neutral, success, warning, danger };
 
 pub fn escape(c: *ui.Context) bool {
+    if (c.edits.getPtr(c.focus)) |edit| if (edit.marked != null) return false;
+    for (c.input.opsFor(c.focus)) |op| switch (op) {
+        .set_marked, .unmark => return false,
+        else => {},
+    };
     return c.shortcut(.{ .key = ui.Shortcut.escape }) or c.input.key == .escape;
 }
 
@@ -45,10 +51,10 @@ pub fn iconButton(c: *ui.Context, p: Palette, icon: []const u8, label: []const u
     const it = c.interact(button.index, .{ .focusable = true });
     if (active or it.hovered or it.focus_visible) _ = button.bg(p.hover);
     if (it.clicked) c.changed = true;
-    ui.icon(c, icon, .{
-        .size = 14,
-        .color = if (active or it.hovered) c.theme.text else c.theme.muted,
-    });
+    const Icon = @import("composer_icons.zig").Icon;
+    const fg = if (active or it.hovered) c.theme.text else c.theme.muted;
+    const glyph: ?Icon = if (std.mem.eql(u8, icon, "sidebar.left")) .sidebar else if (std.mem.eql(u8, icon, "sidebar.right")) .panelRight else if (std.mem.eql(u8, icon, "xmark")) .x else if (std.mem.eql(u8, icon, "plus")) .plus else if (std.mem.eql(u8, icon, "gearshape")) .settings else null;
+    if (glyph) |g| g.draw(c, if (g == .x or g == .plus) 13 else 15, fg) else ui.icon(c, icon, .{ .size = 14, .color = fg });
     return it.clicked;
 }
 
@@ -61,6 +67,7 @@ pub fn segmentItemCompact(c: *ui.Context, p: Palette, label: []const u8, active:
     defer item.end();
     c.addA11y(item.index, .button, label, "", active, !disabled);
     const it = c.interact(item.index, .{ .focusable = !disabled });
+    if (!disabled and it.focus_visible) _ = item.border(p.ring);
     if (active) {
         _ = item.bg(p.active).shadow(.{
             .color = c.theme.shadow.alpha(if (c.theme.dark) 0.8 else 0.75),
@@ -139,3 +146,70 @@ pub fn banner(c: *ui.Context, p: Palette, text: []const u8, tone: Tone) void {
     defer wrap.end();
     ui.text(c, text, .{ .size = 12.5, .color = c.theme.text, .wrap = true, .leading = 1.4 });
 }
+
+pub const Picker = struct {
+    open: bool = false,
+    cursor: usize = 0,
+    pointer: ui.Point = .{ .x = 0, .y = 0 },
+
+    pub fn draw(self: *Picker, c: *ui.Context, p: Palette, current: anytype, comptime id: []const u8, title: []const u8, accessible: []const u8, comptime label: fn (@TypeOf(current)) []const u8) ?@TypeOf(current) {
+        const options = std.meta.tags(@TypeOf(current));
+        const row = ui.div(c).row().wFull().wrapRows(2).gap(8).itemsCenter().justifyBetween().py(6);
+        defer row.end();
+        ui.text(c, title, .{ .size = 13, .weight = .medium });
+        const trigger = ui.div(c).row().control().w(214).h(32).px(10).gap(8).itemsCenter().rounded(7);
+        // The focused trigger otherwise consumes Return before the list can.
+        const accept = self.open and c.shortcut(.{ .key = ui.Shortcut.enter });
+        const it = c.interact(trigger.index, .{ .focusable = true });
+        c.addA11y(trigger.index, .button, accessible, label(current), self.open, true);
+        _ = trigger.bg(if (it.hovered) p.hover else c.theme.surface).border(if (self.open or it.focus_visible) p.focused else c.theme.border);
+        ui.text(c, label(current), .{ .size = 13, .truncate = .ellipsis });
+        ui.spacer(c);
+        ui.icon(c, "chevron.down", .{ .size = 11, .color = c.theme.muted });
+        trigger.end();
+        if (accept) {
+            self.open = false;
+            return options[self.cursor];
+        }
+        if (it.clicked) {
+            self.open = !self.open;
+            self.cursor = std.mem.findScalar(@TypeOf(current), options, current) orelse 0;
+            c.changed = true;
+        }
+        if (!self.open) return null;
+        const shield = ui.div(c).fixed().sizeFull().layer(19).occlude();
+        const outside = shield.clicked();
+        shield.end();
+        if (outside) {
+            self.open = false;
+            c.changed = true;
+            return null;
+        }
+        const popup = @import("nanoui").kit.popover(c, id, &self.open, c.rects.get(trigger.id()), .{ .width = 214, .placement = .bottom_end, .padding = 5, .gap = 4 }) orelse return null;
+        defer popup.end();
+        if (!self.open) return null;
+        _ = popup.div.bg(p.elevated).border(p.outline);
+        const moved = !std.meta.eql(self.pointer, c.input.mouse);
+        self.pointer = c.input.mouse;
+        if (c.shortcut(.{ .key = ui.Shortcut.down })) self.cursor = (self.cursor + 1) % options.len;
+        if (c.shortcut(.{ .key = ui.Shortcut.up })) self.cursor = (self.cursor + options.len - 1) % options.len;
+        for (options, 0..) |kind, i| {
+            ui.keyInt(c, i);
+            const option = ui.div(c).row().control().wFull().h(30).px(8).itemsCenter().rounded(5);
+            defer option.end();
+            c.addA11y(option.index, .button, label(kind), "", current == kind, true);
+            const item = option.interaction();
+            if (moved and item.hovered) self.cursor = i;
+            if (self.cursor == i) _ = option.bg(p.hover);
+            ui.text(c, label(kind), .{ .size = 13, .truncate = .ellipsis });
+            ui.spacer(c);
+            if (current == kind) ui.icon(c, "checkmark", .{ .size = 12, .color = c.theme.accent });
+            if (item.clicked) {
+                self.open = false;
+                c.changed = true;
+                return kind;
+            }
+        }
+        return null;
+    }
+};

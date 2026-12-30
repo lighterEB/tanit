@@ -1,124 +1,61 @@
 const std = @import("std");
+const i18n = @import("../i18n.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const Chat = @import("../core/chat.zig");
 const Palette = @import("theme.zig").Palette;
 const controls = @import("controls.zig");
 const Composer = @This();
+const menu = @import("composer_menu.zig");
+const queue = @import("composer_queue.zig");
+pub const Extras = queue.Extras;
+
+extras: ?*Extras = null,
+catalog: ?*const @import("../config.zig").Catalog = null,
+request_new: bool = false,
+request_git: bool = false,
+request_settings: bool = false,
+load: ?*queue.Load = null,
+cursor: usize = 0,
+owner: ?*Chat = null,
 
 model: ui.TextBuffer = .{},
+local_command: bool = false,
+fast: ?*bool = null,
+needs_choice: bool = false,
+provider_endpoint: []const u8 = "",
+provider_protocol: @import("../config.zig").Protocol = .chat,
+selected_choice: ?struct { provider_idx: ?usize, model: []const u8 } = null,
+model_params_dirty: bool = false,
 models: []const []const u8 = &.{},
 send_modified: bool = false,
-editing: ui.TextBuffer = .{},
+filter: ui.TextBuffer = .{},
+triggered: bool = false,
 open: bool = false,
-popup_kind: enum { model, access } = .model,
+popup_kind: enum { model, actions, access } = .model,
 confirm_full: bool = false,
-show_workflow: bool = false,
+requested_tab: ?@import("runtime_panel.zig").Tab = null,
+request_files: bool = false,
 configure: bool = false,
 
 pub fn deinit(s: *Composer) void {
+    if (s.load) |load| load.destroy();
     s.model.deinit();
-    s.editing.deinit();
+    s.filter.deinit();
 }
 
-fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) void {
-    const active = s.open and s.popup_kind == .model;
-    const label = if (s.model.text().len == 0) "选择模型" else s.model.text();
-    const trigger = ui.div(c).row().itemsCenter().gap(5).maxW(@max(64, width - 218)).px(8).h(28).rounded(7).control();
-    const it = c.interact(trigger.index, .{ .focusable = true });
-    c.addA11y(trigger.index, .button, label, "", active, true);
-    if (it.hovered or active or it.focus_visible) _ = trigger.bg(p.hover);
-    if (it.clicked) {
-        s.open = !active;
-        s.popup_kind = .model;
-        if (s.open) {
-            s.editing.set(s.model.text());
-            s.editing.focus();
-        }
-        c.changed = true;
-    }
-    const fg = if (it.hovered or active) c.theme.text else c.theme.muted;
-    if (width >= 410) ui.icon(c, "cpu", .{ .size = 13, .color = fg });
-    ui.text(c, label, .{ .size = 12.5, .weight = .medium, .color = fg, .truncate = .middle });
-    ui.icon(c, "chevron.down", .{ .size = 9, .color = p.hint });
-    trigger.end();
-    if (!s.open or s.popup_kind != .model) return;
-    if (s.open) {
-        // Consume the outside press before it can activate the workbench.
-        const shield = ui.div(c).fixed().sizeFull().layer(19).occlude();
-        if (shield.clicked() or controls.escape(c)) {
-            s.open = false;
-            c.changed = true;
-        }
-        shield.end();
-    }
-    if (nanoui.kit.popover(c, "model-picker", &s.open, c.rects.get(trigger.id()), .{ .placement = if (empty) .bottom_start else .top_start, .width = 280 })) |popup| {
-        defer popup.end();
-        _ = popup.div.bg(p.elevated).border(p.outline).gap(8);
-        if (s.models.len != 0) {
-            const height = @as(f32, @floatFromInt(@min(s.models.len, 4))) * 28;
-            _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = height } }, "saved-models");
-            defer ui.end(c);
-            for (s.models) |model| {
-                const row = ui.div(c).row().control().wFull().h(28).px(8).gap(6).itemsCenter().rounded(7);
-                defer row.end();
-                const item = c.interact(row.index, .{ .focusable = true });
-                const selected = std.mem.eql(u8, model, s.model.text());
-                c.addA11y(row.index, .button, model, "", selected, true);
-                if (item.hovered or item.focus_visible or selected) _ = row.bg(p.hover);
-                if (selected) ui.icon(c, "checkmark", .{ .size = 11, .color = c.theme.accent });
-                ui.text(c, model, .{ .size = 12.5, .truncate = .middle });
-                if (item.clicked) {
-                    s.model.set(model);
-                    s.open = false;
-                    c.changed = true;
-                }
-            }
-        }
-        ui.text(c, "自定义模型 ID", .{ .size = 11.5, .weight = .semibold, .color = p.hint });
-        const field = ui.textField(c, &s.editing, .{
-            .placeholder = "输入模型名称",
-            .width = .fill,
-            .mono = true,
-            .size = 12.5,
-            .select_all_on_focus = true,
-        });
-        const name = std.mem.trim(u8, s.editing.text(), " \t\r\n");
-        {
-            const buttons = ui.div(c).row().wFull().justifyEnd().gap(6);
-            defer buttons.end();
-            if (ui.button(c, "取消", .{ .variant = .ghost, .size = 12 }).clicked) s.open = false;
-            if ((ui.button(c, "应用", .{ .variant = .primary, .size = 12, .disabled = name.len == 0 }).clicked or field.submitted) and name.len > 0) {
-                s.model.set(name);
-                s.open = false;
-                c.changed = true;
-            }
-        }
-        controls.divider(c, p);
-        const settings_row = ui.div(c).row().control().wFull().h(30).px(8).gap(8).itemsCenter().rounded(7);
-        defer settings_row.end();
-        const sit = c.interact(settings_row.index, .{ .focusable = true });
-        c.addA11y(settings_row.index, .button, "供应商与模型", "", false, true);
-        if (sit.hovered or sit.focus_visible) _ = settings_row.bg(p.hover);
-        ui.icon(c, "gearshape", .{ .size = 13, .color = if (sit.hovered) c.theme.text else c.theme.muted });
-        ui.text(c, "供应商与模型", .{ .size = 12.5, .weight = .medium, .color = if (sit.hovered) c.theme.text else c.theme.muted });
-        ui.div(c).grow().end();
-        ui.icon(c, "chevron.right", .{ .size = 10, .color = p.hint });
-        if (sit.clicked) {
-            s.configure = true;
-            s.open = false;
-            c.changed = true;
-        }
-    }
+fn isTrigger(text: []const u8) bool {
+    return text.len == 1 and (text[0] == '/' or text[0] == '@');
 }
 
-fn sendButton(c: *ui.Context, enabled: bool) bool {
-    const button = ui.div(c).size(32, 32).center().control().roundedFull().opacity(if (enabled) 1 else 0.32).tooltip("发送", .{});
+fn sendButton(c: *ui.Context, enabled: bool, modified: bool) bool {
+    const hint = c.print("{s} · {s}", .{ i18n.tr(.send), if (modified) i18n.tr(.enter_newline) else i18n.tr(.shift_newline) });
+    const button = ui.div(c).size(29, 29).center().control().roundedFull().opacity(if (enabled) 1 else 0.28).tooltip(hint, .{});
     defer button.end();
     const it = c.interact(button.index, .{ .focusable = enabled });
-    c.addA11y(button.index, .button, "发送", "", false, enabled);
+    c.addA11y(button.index, .button, i18n.tr(.send), "", false, enabled);
     _ = button.bg(if (enabled and it.hovered) c.theme.accent_hover else c.theme.accent);
-    ui.icon(c, "arrow.up", .{ .size = 15, .weight = .semibold, .color = c.theme.accent_text });
+    @import("composer_icons.zig").Icon.arrowUp.draw(c, 15, c.theme.accent_text);
     return enabled and it.clicked;
 }
 
@@ -153,14 +90,32 @@ fn includeLineBreak(c: *ui.Context, draft: *ui.TextBuffer) void {
 // NanoUI borrows the slice until paint, after draw has returned.
 fn shellShadows(comptime dark: bool, focused: bool) []const ui.Shadow {
     const active = comptime &[_]ui.Shadow{
-        .{ .color = .{ .a = if (dark) 0.42 else 0.08 }, .blur = 28, .y = 8 },
-        .{ .color = .{ .a = if (dark) 0.28 else 0.045 }, .blur = 4, .y = 1 },
+        .{ .color = .{ .a = if (dark) 0.32 else 0.065 }, .blur = 22, .y = 6 },
+        .{ .color = .{ .a = if (dark) 0.22 else 0.04 }, .blur = 3, .y = 1 },
     };
     const idle = comptime &[_]ui.Shadow{
-        .{ .color = .{ .a = if (dark) 0.32 else 0.055 }, .blur = 22, .y = 6 },
-        .{ .color = .{ .a = if (dark) 0.22 else 0.035 }, .blur = 3, .y = 1 },
+        .{ .color = .{ .a = if (dark) 0.28 else 0.05 }, .blur = if (dark) 22 else 18, .y = if (dark) 6 else 4 },
+        .{ .color = .{ .a = if (dark) 0.2 else 0.03 }, .blur = 2, .y = 1 },
     };
     return if (focused) active else idle;
+}
+
+// Only the outer edges of an empty launcher are exposed beside the project dialog.
+pub fn underlay(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, width: f32) void {
+    const Icon = @import("composer_icons.zig").Icon;
+    const shell = ui.div(c).column().w(width).h(82).px(11).pb(7).rounded(20).bg(p.elevated).border(p.outline.mix(p.divider, 0.75)).shadows(if (c.theme.dark) shellShadows(true, false) else shellShadows(false, false));
+    defer shell.end();
+    ui.div(c).grow().end();
+    const bar = ui.div(c).row().wFull().h(29).itemsCenter().gap(5);
+    defer bar.end();
+    Icon.plus.draw(c, 15, c.theme.muted);
+    ui.div(c).grow().end();
+    if (!@import("providers.zig").brand(c, chat.config.endpoint)) Icon.cpu.draw(c, 13, c.theme.muted);
+    ui.text(c, if (s.model.text().len != 0) s.model.text() else i18n.tr(.choose_model), .{ .mono = true, .size = 12, .color = c.theme.muted, .truncate = .middle });
+    Icon.chevDown.draw(c, 11, p.hint);
+    const send = ui.div(c).size(29, 29).roundedFull().center().bg(c.theme.text.alpha(0.28));
+    defer send.end();
+    Icon.arrowUp.draw(c, 14, c.theme.surface);
 }
 
 pub fn draw(
@@ -172,7 +127,29 @@ pub fn draw(
     draft: *ui.TextBuffer,
     width: f32,
 ) void {
-    const shell = ui.div(c).column().w(width).pt(12).pb(7).px(11).rounded(20).bg(p.elevated).gap(6);
+    if (s.owner != chat) {
+        s.owner = chat;
+        s.open = false;
+    }
+    if (!s.open and s.load != null) {
+        s.load.?.destroy();
+        s.load = null;
+    }
+    const running = controller.isRunning(chat);
+    const approval = controller.pendingApproval() != null;
+    var local: Extras = .{};
+    const extras = s.extras orelse &local;
+    if (!approval) extras.expanded = false;
+    const compact = c.size.h < 560 and approval and !extras.expanded and !s.open;
+    const follow_up = chat.history.items.len > 0;
+    const size: f32 = 13.5;
+    defer if (follow_up) metadata(c, p, chat, width);
+    const shell = ui.div(c).w(width).bg(p.elevated);
+    if (compact) {
+        _ = shell.row().itemsCenter().gap(8).py(5).pl(11).pr(7).rounded(11);
+    } else {
+        _ = shell.column().pt(12).pb(7).px(11).rounded(20).gap(6);
+    }
     defer shell.end();
     // Committing a candidate clears the marked range before textArea returns.
     // A Return delivered in that same input batch belongs to the IME.
@@ -183,6 +160,14 @@ pub fn draw(
         if (op == .set_marked or op == .unmark) composing = true;
         if (op == .command and op.command == .insert_newline) has_return = true;
     }
+    if (!compact) extras.chips(c, p, chat, controller, width);
+    const popup_was_open = s.open;
+    // Show budget notices outside the horizontal control strip.
+    var preview_error: ?i18n.Key = null;
+    defer if (preview_error) |key| controls.banner(c, p, i18n.tr(key), .danger);
+    ui.key(c, "composer-line");
+    const line_row = ui.div(c).row().itemsCenter().gap(7);
+    if (compact) _ = line_row.grow() else _ = line_row.wFull();
     includeLineBreak(c, draft);
     const modified = c.input.cmd or c.input.ctrl;
     const input = blk: {
@@ -190,64 +175,74 @@ pub fn draw(
         const shift = c.input.shift;
         defer c.input.shift = shift;
         if (s.send_modified and !modified and has_return and !composing) c.input.shift = true;
-        const area = ui.div(c).column().wFull().pb(@max(0, 25 - c.text.font(.{ .size = p.reading_size }).lineHeight()));
+        ui.key(c, "draft-area");
+        const area = ui.div(c).column().pt(1).px(2);
         defer area.end();
-        const editor = ui.textArea(c, draft, .{ .placeholder = "输入消息", .size = p.reading_size, .min_lines = 1, .max_lines = if (c.size.h < 540) 3 else 7, .caret_color = p.ring });
+        if (compact) _ = area.grow().h(24) else _ = area.wFull();
+        const line = c.text.font(.{ .size = size }).lineHeight();
+        if (!compact) _ = area.pb(@max(0, 27 - line));
+        const hint = if (compact) i18n.tr(.composer_expand) else if (follow_up) i18n.tr(.follow_up_hint) else if (width >= 490) i18n.tr(.compose_hint) else i18n.tr(.message_placeholder);
+        // NanoUI draws the placeholder at the caret origin. Inset only the hint.
+        const editor = ui.textArea(c, draft, .{
+            .placeholder = c.print("\u{2002}{s}", .{hint}),
+            .size = size,
+            .min_lines = 1,
+            .max_lines = if (compact) 1 else if (c.size.h < 560) 3 else @intFromFloat(@max(2, @floor(220 / line))),
+            .caret_color = p.ring,
+        });
+        // The bare editor has no inset. Its rounded clip cuts through the
+        // first-column caret, so only the surrounding shell should be rounded.
         c.node(c.node(area.index).first_child).style.radius = 0;
         break :blk editor;
     };
-    _ = shell.border(p.outline.mix(p.divider, 0.75));
-    _ = shell.shadows(if (c.theme.dark) shellShadows(true, input.focused) else shellShadows(false, input.focused));
-    const running = controller.isRunning(chat);
-    if (!running and draft.text().len > 0) {
-        const preview = c.state(struct {
-            hash: u64 = 0,
-            count: usize = 0,
-            budget: usize = 0,
-            omitted: ?usize = null,
-        }, "context-preview");
-        const hash = std.hash.Wyhash.hash(0, draft.text());
-        const budget = chat.config.budget();
-        if (preview.hash != hash or preview.count != chat.history.items.len or preview.budget != budget) {
-            preview.hash = hash;
-            preview.count = chat.history.items.len;
-            preview.budget = budget;
-            preview.omitted = @import("../core/context.zig").preview(chat.history.items, draft.text(), budget) catch null;
-        }
-        if (preview.omitted) |count| {
-            if (count > 0) {
-                const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.inset);
-                defer warn.end();
-                ui.icon(c, "info.circle", .{ .size = 12, .color = c.theme.muted });
-                ui.text(c, c.print("将省略最早 {d} 条消息，本地历史不变。", .{count}), .{ .size = 12, .color = c.theme.muted, .wrap = true });
-            }
-        } else {
-            const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.danger_bg);
-            defer warn.end();
-            ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
-            ui.text(c, c.print("草稿超过 {d} KiB 发送上限。", .{chat.config.context_kib}), .{ .size = 12, .color = c.theme.danger, .wrap = true });
-        }
-    }
-    const bar = ui.div(c).row().wFull().itemsCenter().gap(6).h(32);
-    defer bar.end();
-    const workflow = ui.div(c).control().size(26, 26).center().roundedFull();
-    const hit = c.interact(workflow.index, .{ .focusable = true });
-    c.addA11y(workflow.index, .button, @import("../i18n.zig").tr(.workflow), "", false, true);
-    if (hit.hovered or hit.focus_visible) _ = workflow.bg(p.hover);
-    @import("composer_icons.zig").Icon.plus.draw(c, 16, c.theme.text);
-    workflow.end();
-    if (hit.clicked) {
-        s.show_workflow = true;
+    line_row.end();
+    if (!s.open and !composing and input.changed and isTrigger(draft.text())) {
+        s.cursor = 0;
+        s.triggered = true;
+        s.popup_kind = .actions;
+        s.open = true;
+        s.filter.set(draft.text());
+        s.filter.want_selection = .{ 0, 1 };
+        s.filter.focus();
         c.changed = true;
     }
-    @import("composer_menu.zig").access(s, c, p, draft, controller, chat.history.items.len == 0);
-    ui.div(c).grow().end();
-    s.picker(c, p, chat.history.items.len == 0, width);
+    _ = shell.border(p.outline.mix(p.divider, 0.75));
+    _ = shell.shadows(if (c.theme.dark) shellShadows(true, input.focused) else shellShadows(false, input.focused));
+    const has_text = std.mem.trim(u8, draft.text(), " \t\r\n").len != 0;
+    const queued = controller.skills.queue.items.len != 0 and !running;
+    const prompt = if (!has_text and queued) i18n.tr(.composer_apply_skills) else draft.text();
+    const message = extras.message(c.alloc(), prompt, chat) catch |err| blk: {
+        if (err != error.NotReady) preview_error = if (err == error.ContextTooLarge) .draft_too_long else .draft_memory;
+        break :blk "";
+    };
+    // Menu actions can replace the draft buffer. Read it before drawing
+    // those actions in the stacked layout.
+    if (!running) previewBudget(c, p, chat, message);
+    const separate_mode = width < 410;
+    if (!compact and separate_mode) _ = menu.modeChip(c, p, draft);
+    const bar = ui.div(c).row().itemsCenter().gap(4).h(29);
+    if (!compact) _ = bar.wFull();
+    defer bar.end();
+    if (compact) {
+        if (controls.iconButton(c, p, "chevron.up", i18n.tr(.composer_expand), false) or input.changed or (input.focused and c.input.pressed)) {
+            extras.expanded = true;
+            draft.focus();
+            c.changed = true;
+        }
+    } else {
+        menu.actions(s, c, p, draft, chat, controller);
+        menu.access(s, c, p, draft, controller, !follow_up);
+        const mode = !separate_mode and menu.modeChip(c, p, draft);
+        ui.div(c).grow().end();
+        const access_width = c.text.width(menu.accessLabel(controller.permissions.mode), .{ .size = 12.5 }) + 20;
+        const reserved = access_width + @as(f32, if (running) 148 else 112) + @as(f32, if (mode) 78 else 0);
+        menu.picker(s, c, p, draft, width - reserved, chat, running);
+    }
     if (running) {
         const enabled = !chat.stopping();
-        const stop = ui.div(c).row().control().h(32).px(13).gap(6).center().roundedFull().opacity(if (enabled) 1 else 0.55);
+        const stop = ui.div(c).row().control().h(28).px(10).gap(6).center().roundedFull().opacity(if (enabled) 1 else 0.55);
         defer stop.end();
-        c.addA11y(stop.index, .button, "停止", "", false, enabled);
+        c.addA11y(stop.index, .button, i18n.tr(if (enabled) .stop else .stopping), "", false, enabled);
         const it = c.interact(stop.index, .{ .focusable = enabled });
         _ = stop.bg(if (enabled and it.hovered) c.theme.danger.mix(.black, 0.1) else c.theme.danger);
         if (enabled and it.clicked) {
@@ -255,24 +250,102 @@ pub fn draw(
             c.changed = true;
         }
         const fg = c.theme.danger_text orelse c.theme.accent_text;
-        ui.div(c).size(9, 9).rounded(2).bg(fg).end();
-        ui.text(c, "停止", .{ .size = 12.5, .weight = .medium, .color = fg });
+        ui.div(c).size(8, 8).rounded(2).bg(fg).end();
+        ui.text(c, i18n.tr(if (enabled) .stop else .stopping), .{ .size = 12.5, .weight = .medium, .color = fg });
         return;
     }
-    const enabled = std.mem.trim(u8, draft.text(), " \t\r\n").len != 0;
-    const submit = input.submitted and (!s.send_modified or modified) and !s.open and !composing;
-    if (sendButton(c, enabled) or (enabled and submit)) {
+    const enabled = message.len != 0 and (has_text or queued);
+    const submit = input.submitted and (!s.send_modified or modified) and !popup_was_open and !s.open and !composing;
+    if (sendButton(c, enabled, s.send_modified) or (enabled and submit)) {
         c.changed = true;
+        if (s.needs_choice and s.catalog != null and s.catalog.?.firstReady() != null) {
+            s.open = true;
+            s.popup_kind = .model;
+            s.cursor = 0;
+            s.filter.clear();
+            s.filter.focus();
+            return;
+        }
         if (chat.config.endpoint.len == 0 or s.model.text().len == 0) {
             s.configure = true;
             return;
         }
-        controller.startTurn(chat, s.model.text(), draft.text(), .normal) catch |err| {
+        controller.startTurn(chat, s.model.text(), message, .normal) catch |err| {
             chat.failure = err;
             return;
         };
+        extras.deinit(chat.allocator);
         draft.clear();
         draft.focus();
         c.frameIn(0.033);
     }
+}
+
+fn previewBudget(c: *ui.Context, p: Palette, chat: *Chat, message: []const u8) void {
+    if (message.len > 0) {
+        const preview = c.state(struct {
+            hash: u64 = 0,
+            count: usize = 0,
+            budget: usize = 0,
+            omitted: ?usize = null,
+        }, "context-preview");
+        const hash = std.hash.Wyhash.hash(@intFromPtr(chat), message);
+        const budget = chat.config.budget();
+        if (preview.hash != hash or preview.count != chat.history.items.len or preview.budget != budget) {
+            preview.hash = hash;
+            preview.count = chat.history.items.len;
+            preview.budget = budget;
+            preview.omitted = @import("../core/context.zig").preview(chat.history.items, message, budget) catch null;
+        }
+        if (preview.omitted) |count| {
+            if (count > 0) {
+                const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.inset);
+                defer warn.end();
+                ui.icon(c, "info.circle", .{ .size = 12, .color = c.theme.muted });
+                ui.text(c, i18n.fmt(c, .omit_messages, .{count}), .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            }
+        } else {
+            const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.danger_bg);
+            defer warn.end();
+            ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
+            ui.text(c, i18n.fmt(c, .draft_limit, .{chat.config.context_kib}), .{ .size = 12, .color = c.theme.danger, .wrap = true });
+        }
+    }
+}
+
+fn metadata(c: *ui.Context, p: Palette, chat: *Chat, width: f32) void {
+    const row = ui.div(c).row().w(width).h(21).px(10).gap(6).itemsCenter();
+    defer row.end();
+    if (chat.project.len > 0 and width >= 400) {
+        @import("composer_icons.zig").Icon.folder.draw(c, 13, p.hint);
+        const root = ui.div(c).row().maxW(width - 160).clip().tooltip(chat.project, .{});
+        ui.text(c, std.fs.path.basename(chat.project), .{ .size = 11.5, .color = c.theme.muted, .truncate = .middle });
+        root.end();
+        ui.text(c, i18n.tr(.project_local), .{ .size = 11.5, .color = p.hint });
+    }
+    ui.div(c).grow().end();
+    contextRing(c, p, chat, true);
+}
+
+fn contextRing(c: *ui.Context, p: Palette, chat: *Chat, percent: bool) void {
+    const budget = chat.config.budget();
+    const cache = c.state(struct { owner: ?*Chat = null, count: usize = 0, budget: usize = 0, used: usize = 0 }, "composer-ring");
+    if (cache.owner != chat or cache.count != chat.history.items.len or cache.budget != budget) {
+        const window = @import("../core/context.zig").Window.init(chat.history.items, budget) catch null;
+        cache.* = .{ .owner = chat, .count = chat.history.items.len, .budget = budget, .used = if (window) |w| w.bytes else budget };
+    }
+    const label = i18n.fmt(c, .composer_context, .{ (cache.used + 1023) / 1024, chat.config.context_kib });
+    const box = ui.div(c).row().h(20).gap(5).itemsCenter().tooltip(label, .{});
+    defer box.end();
+    c.addA11y(box.index, .progress_indicator, label, "", false, true);
+    const cv = ui.canvas(c, .{ .width = .{ .px = 15 }, .height = .{ .px = 15 } });
+    cv.ring(.{ .x = 7.5, .y = 7.5 }, 6.67, 1.67, c.theme.track);
+    const fraction = @as(f32, @floatFromInt(cache.used)) / @as(f32, @floatFromInt(@max(1, budget)));
+    var arc: [25]ui.Point = undefined;
+    for (&arc, 0..) |*point, i| {
+        const angle = fraction * std.math.tau * @as(f32, @floatFromInt(i)) / 24;
+        point.* = .{ .x = 7.5 + 5.83 * @sin(angle), .y = 7.5 - 5.83 * @cos(angle) };
+    }
+    cv.polyline(&arc, .{ .width = 1.67, .color = p.ring });
+    if (percent) ui.text(c, c.print("{d}%", .{(cache.used * 100 + budget / 2) / @max(1, budget)}), .{ .size = 11.5, .color = p.hint });
 }
