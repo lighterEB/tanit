@@ -38,11 +38,17 @@ Shared user-configuration directory names relative to `HOME` live in `src/core/p
 | `runtime/turn.zig` | Turn execution loop offering both non-blocking `Runner` (`start`/`poll`/`decide`/`cancel`/`checkpointSaved`) and blocking `run`, emitting structured `Event` values and delegating approvals through `Host`/`EventSink`. |
 | `runtime/controller.zig` | Per-thread runtime facade owning permissions, skills, tracking, brief, optional background `Manager`, MCP connection jobs, async workspace baselines and `Turn.Runner`. |
 | `runtime/store.zig` | Desktop multi-thread session store (`sessions.json`) sharing `core/session.zig` validation, persisting optional `role`/`brief`/`changes` without restoring grants, and flushing urgent tool-pair/turn-end checkpoints immediately. |
-| `runtime/workflow.zig` | Load user instructions, role constraints, directory guidance, model policy and literal templates; map timeout phases and shared runtime errors to canonical Simplified Chinese text. |
+| `runtime/workflow.zig` | Load user instructions, role constraints, directory guidance, model policy and literal templates; map shared errors to stable translation keys. The CLI renders these in Simplified Chinese regardless of desktop preferences. |
 | `runtime/session.zig` | Persistent snapshot locking, create-only/atomic publication and incremental `.pending` checkpoints. |
 | `runtime/brief.zig`, `runtime/handoff.zig` | User-authored task brief entries/excerpts and bounded wire-only continuation handoffs. |
 | `runtime/skills.zig`, `runtime/agents.zig`, `runtime/mcp.zig` | Session skill switches/queues, user role CRUD without symlink traversal, and MCP config/connection lifecycle. |
 | `runtime/recovery.zig`, `runtime/changes.zig` | Structured paused-task write inspection, disk comparison and workspace baseline drift analysis. |
+
+### Desktop language
+
+`src/i18n.zig` derives keys from paired static entries in `src/i18n/strings.zig`. A missing or empty translation fails compilation. `fmt` selects a language branch with a compile-time format string for NanoUI. The workbench selects its resolved locale on the UI thread at frame entry. Cached notices and tool status labels retain keys, not rendered strings. Background jobs expose typed states and separate output streams; the UI does not parse translated text.
+
+`runtime.Store` saves the preference (`auto`, `en`, `zh-CN`) alongside appearance in `sessions.json`. Missing or unknown values select `auto`. The host resolves the first macOS preferred language or Windows UI language at startup, then tries `LC_ALL`, `LC_MESSAGES`, `LANG` if the OS query is unavailable. Chinese maps to Simplified Chinese; other languages fall back to English. Explicit selection takes precedence. A language change does not save provider drafts or change model, tool or CLI payloads.
 
 ### Headless host
 
@@ -158,7 +164,7 @@ Desktop approval mode belongs to the current chat and project. Ask each time is 
 
 The desktop uses the same tool catalog for project and ordinary chats. An ordinary chat stores a random directory ID in the session. The host resolves it under the local Tanit data directory. Workers create that directory for approved filesystem and command operations or a local MCP connection. The local clock tool needs no directory. Binding a project changes the tool root and resets grants.
 
-`src/core/context.zig` counts serialized message bytes and selects the latest contiguous suffix starting at a user message for each inference step. No tool pair is split. Each profile carries a 32, 128 (default) or 512 KiB byte limit on encoded messages, not the full request or token count. The composer reserves space for the draft and previews omissions. The worker takes a snapshot of the budget and applies it again after each tool result. An oversized current turn stops before the next network write. After a complete request body write, the worker publishes a half-open message range, byte count, model ID, host/port and tool flag. This records a local send, not server acceptance. The UI resolves the original URL only while the current profile matches the thread fingerprint. Session records refer to immutable messages rather than duplicating prompt text, credentials or URL paths.
+`src/core/context.zig` counts serialized message bytes and selects the latest contiguous suffix starting at a user message for each inference step. No tool pair is split. Each profile carries a configurable byte limit (512 KiB by default) on encoded messages, not the full request or token count. The composer reserves space for the draft and previews omissions. The worker takes a snapshot of the budget and applies it again after each tool result. An oversized current turn stops before the next network write. After a complete request body write, the worker publishes a half-open message range, byte count, model ID, host/port and tool flag. This records a local send, not server acceptance. The UI resolves the original URL only while the current profile matches the thread fingerprint. Session records refer to immutable messages rather than duplicating prompt text, credentials or URL paths.
 
 The worker accepts one function call at a time. Each send snapshots its operation budget (desktop four, CLI zero to
 sixteen). Zero disables declaration and execution. Repeating an operation within a streak of failures stops before

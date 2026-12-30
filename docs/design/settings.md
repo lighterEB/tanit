@@ -1,10 +1,10 @@
 # Tanit settings inventory
 
-The [offline prototype](workbench-prototype.html) is the 0.1.0 interaction checkpoint, not a shipping checklist. The [native architecture](../architecture.md) describes the running app. No prototype action reads system proxy settings, contacts a provider, runs tools or writes configuration. Reload resets all demo state.
+The native V6 navigation includes General, Shortcuts, Network & Proxy, Providers & Models, Agents, Skills, MCP Servers, Plugins, Permissions & Security, Data Management and About. Some sections expose read-only information or unavailable controls. The [native architecture](../architecture.md) describes the running app. No prototype action reads system proxy settings, contacts a provider, runs tools or writes configuration.
 
 ## Seven earlier pages → twelve long-term owners
 
-Only the three **Review** rows appear in navigation or search. The other nine are ownership boundaries, not empty management pages. This mapping uses the [release WBS](../superpowers/plans/2026-12-28-release-wbs.md) names. The old 工具与扩展 umbrella splits into four owners; 智能体 is new. Network policy leaves the provider editor.
+Only the three **Review** rows appeared in the [earlier prototype](workbench-prototype.html). The following table records that historical scope, not the native navigation. It uses the [release WBS](../superpowers/plans/2026-12-28-release-wbs.md) names.
 
 | Owner | Earlier page | Scope | Responsibility |
 | --- | --- | --- | --- |

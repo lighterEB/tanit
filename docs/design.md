@@ -1,12 +1,14 @@
 # Desktop UI Design (Moonstone Minimal)
 
-The [v4 interaction prototype](design/workbench-prototype.html) is the review baseline for the launcher, grouped sidebar, settings and provider management. New Chat returns to one draft; only sending adds a history row. Saving a provider does not activate it. Explicit activation selects its default model for the launcher without redirecting existing conversations. All data, credentials, discovery, approvals and replies are simulated in memory and reset on reload.
+The V6 workbench is the native layout target. Use Moonstone and Obsidian colors when the prototype differs. It has edge-to-edge panes, a 242 px sidebar with workspace groups and a brand footer, a 44 px header with the project selector, and a logo-free launcher with a 688 px composer. The sidebar becomes a drawer below 820 px. The 480 px workspace has a 5 px splitter, a 320–680 px range and a full-width view on small windows. Settings use a centered modal and switch to a full window below 820 px or 560 px high. Preserve real project and provider boundaries rather than copying simulated data. The detailed earlier concepts below remain references where V6 does not supersede them.
+
+The [v4 interaction prototype](design/workbench-prototype.html) is the earlier baseline for the launcher, grouped sidebar, settings and provider management. New Chat returns to one draft; only sending adds a history row. Saving a provider does not activate it. Explicit activation selects its default model for the launcher without redirecting existing conversations. All data, credentials, discovery, approvals and replies are simulated in memory and reset on reload.
 
 The [v3 concept](design/workbench-v3.html) retains the full workspace and M1 comparison, including the right rail, slash commands and tabbed panels described below. Neither prototype is part of the Zig build.
 
-> **Implementation status:** The native workbench has a responsive sidebar, launcher, model picker, conversation timeline and project file/Git review. Settings include preferences, named connections, Chat Completions, Responses, Anthropic Messages, model lists, isolated probes and a separate network form. Native security, storage and about information remains accessible. The catalog sits beside the editor at 1080 px and above and collapses on smaller windows. The offline prototype reviews only the three first-release workflows. Reasoning controls, work modes and the full tabbed workspace remain design targets. See the [verification log](progress.md) for acceptance gaps.
+> **Implementation status:** The native workbench groups local folders without combining their grants. The composer queues file contents and skills per conversation. Plan and Goal insert editable prompts. The workspace exposes review, files, Git, background jobs, external browser links and workflow tools. Settings use an 880 × 640 surface with 206 px navigation at desktop sizes and a page selector in compact windows. Providers use a list, a separate detail view and a staged model editor. The [verification log](progress.md) distinguishes implemented controls, unavailable capabilities and remaining visual differences.
 
-The product interface uses Simplified Chinese. Labels and examples below are kept verbatim.
+The native desktop supports English and Simplified Chinese. Labels and examples below use the Chinese wording. In General, keep the language selector identifiable in both languages, show each language in its own name, and apply changes without replacing drafts or resetting the current task. Search matches labels and keywords in either language.
 
 ## Design principles and guardrails
 
@@ -40,7 +42,7 @@ Palette pairs cold white moonstone paper with graphite actions in light mode, an
 
 | Semantic Role | Light (Moonstone) | Dark (Obsidian) | NanoUI `ui.Theme` / Usage |
 | --- | --- | --- | --- |
-| Window shell / sidebars / rail | `#F2F3F5` | `#0E1014` | `background` (subtle backdrop material under `Backdrop.auto`) |
+| Window shell / sidebars / rail | `#F2F3F5` | `#0E1014` | `background` (native `Backdrop.blur` with 84% theme tint; opaque fallback) |
 | Primary paper (center, inspector, settings) | `#FFFFFF` | `#15181E` | `surface` (`12px` radius, `1px` border) |
 | Paper border | `#E3E5EA` | `#232731` | `border` |
 | Elevated surface (composer, popovers) | `#FFFFFF` | `#1B1F27` | Opaque solid fill only; no translucent blur behind text. Border `#D8DCE3` / `#2D323E` |
@@ -60,11 +62,13 @@ Palette pairs cold white moonstone paper with graphite actions in light mode, an
   - Search the full first nonempty line, not just its preview. Preserve both ends of long titles and model IDs when space is limited.
 - **Center conversation paper:**
   - **`44px` clean header:** Displays only the thread title (plus traffic lights and expand toggle when the sidebar is collapsed) and a restrained workspace/branch pill. No `ⓘ` info button or horizontal panel switcher buttons.
-  - **Timeline:** Centered content column (`max-width: 740px`) with collapsible vertical tool-execution timeline and non-blocking inline approval cards (**允许一次** / **本会话允许同类** / **拒绝**).
+  - **Timeline:** Centered content column (`max-width: 740px`) with collapsible vertical tool-execution timeline and non-blocking inline approval cards with explicit approval and denial actions.
 - **Right tabbed workspace panel (collapsed by default):** `470px` wide, resizable from `360px` to `720px`, with one-click wide toggle (`680px`). Top bar holds closable rounded pill tabs on the left and **`+`** (launcher), **`⤢`** (expand), and **`◧`** (collapse) on the right.
 - **Rightmost vertical icon rail (`40px`, hidden in M1-minimal mode):** Five linear icon buttons for **审阅** (with change-count badge), **文件管理器**, **终端**, **Git**, and **浏览器**.
 
 ## Launcher and Composer
+
+The composer places the editor above the toolbar. The text-only permission picker next to the plus button works in chats with or without a project. Choosing an approval mode does not enable additional tools. Full access requires a separate confirmation that describes unsandboxed commands and external data sharing.
 
 ### Empty-state centered launcher
 
