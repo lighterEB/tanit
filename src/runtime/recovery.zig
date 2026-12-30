@@ -52,6 +52,10 @@ pub fn recordedWrite(a: Allocator, assistant: Message, result: Message) !?tools.
 // Rebuild only the last saved write, never from a model-supplied diff alone.
 pub fn expected(a: Allocator, earlier: []const Message, req: tools.Request) ![]const u8 {
     if (req.kind == .create) return req.after;
+    return req.updated(a, try previousContent(a, earlier, req));
+}
+
+fn previousContent(a: Allocator, earlier: []const Message, req: tools.Request) ![]const u8 {
     var i = earlier.len;
     while (i >= 2) {
         i -= 1;
@@ -87,7 +91,24 @@ pub fn expected(a: Allocator, earlier: []const Message, req: tools.Request) ![]c
             break :blk matched orelse return error.UnknownBaseline;
         } else output.text;
         if (original.len > 65536) return error.InvalidRecord;
-        return req.updated(a, original);
+        return original;
+    }
+    return error.UnknownBaseline;
+}
+
+/// Offer a draft only for an edit backed by a complete read and a confirmed
+/// write. Saving still compares the editor baseline to the current file.
+pub fn undoDraft(a: Allocator, history: []const Message, path: []const u8, current: []const u8) ![]const u8 {
+    var end = history.len;
+    while (end >= 2) : (end -= 1) {
+        const result = history[end - 1];
+        if (result.role != .tool) continue;
+        const request = (try recordedWrite(a, history[end - 2], result)) orelse continue;
+        if (!std.mem.eql(u8, request.path, path)) continue;
+        if (request.kind != .edit) return error.UnknownBaseline;
+        const before = try previousContent(a, history[0 .. end - 2], request);
+        if (!std.mem.eql(u8, try request.updated(a, before), current)) return error.FileChanged;
+        return before;
     }
     return error.UnknownBaseline;
 }

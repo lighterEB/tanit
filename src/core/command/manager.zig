@@ -112,17 +112,29 @@ pub fn access(m: *Manager, task: ?usize, id: usize, action: Action, a: Allocator
     if (action != .output) return a.print("后台进程 {d}：{s}", .{ id, state });
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
-    job.transcript.mutex.lockUncancelable(m.io);
-    defer job.transcript.mutex.unlock(m.io);
+    const pipes = try m.readPipes(job, arena.allocator());
     return a.print("后台进程 {d}：{s}\n标准输出：\n{s}\n标准错误：\n{s}", .{
-        id, state, try job.transcript.pipes[0].finish(arena.allocator()), try job.transcript.pipes[1].finish(arena.allocator()),
+        id, state, pipes[0], pipes[1],
     });
 }
+
+/// Unformatted streams for local display only. Model access still goes through access().
+pub fn localOutput(m: *Manager, id: usize, arena: Allocator) ![2][]const u8 {
+    return m.readPipes(try m.lookup(null, id), arena);
+}
+
+fn readPipes(m: *Manager, job: *Job, arena: Allocator) ![2][]const u8 {
+    job.transcript.mutex.lockUncancelable(m.io);
+    defer job.transcript.mutex.unlock(m.io);
+    return .{ try job.transcript.pipes[0].finish(arena), try job.transcript.pipes[1].finish(arena) };
+}
+
+pub const State = union(enum) { running, uncertain, stopped, timeout, failure, unknown, exited: u8, signal: std.posix.SIG, abnormal };
 
 pub const Summary = struct {
     id: usize,
     running: bool,
-    state: []const u8,
+    state: State,
     script: []const u8,
 };
 
@@ -133,12 +145,10 @@ pub fn snapshot(m: *Manager, a: Allocator) ![]Summary {
     const items = try a.alloc(Summary, m.count);
     for (m.jobs[0..m.count], 0..) |job, i| {
         const finished = job.done.isSet();
-        var buf: [128]u8 = undefined;
-        const state = if (finished) try job.status(&buf) else "运行中";
         items[i] = .{
             .id = i + 1,
             .running = !finished,
-            .state = try a.dupe(u8, state),
+            .state = if (finished) job.finishedState() else .running,
             .script = try a.dupe(u8, job.script),
         };
         if (finished) job.worker.await(m.io);
@@ -197,18 +207,32 @@ const Job = struct {
         if (job.reason.cmpxchgStrong(.running, reason, .acq_rel, .acquire) == null) job.wake.set(job.io);
     }
 
-    fn status(job: *Job, buf: []u8) ![]const u8 {
-        if (job.cleanup_uncertain) return "无法确认所有子进程已停止，请检查";
+    fn finishedState(job: *Job) State {
+        if (job.cleanup_uncertain) return .uncertain;
         return switch (job.reason.load(.acquire)) {
             .running => unreachable,
-            .stop => "已停止",
+            .stop => .stopped,
+            .timeout => .timeout,
+            .failure => .failure,
+            .exit => switch (job.term orelse return .unknown) {
+                .exited => |code| .{ .exited = code },
+                .signal => |sig| .{ .signal = sig },
+                else => .abnormal,
+            },
+        };
+    }
+
+    fn status(job: *Job, buf: []u8) ![]const u8 {
+        return switch (job.finishedState()) {
+            .running => unreachable,
+            .uncertain => "无法确认所有子进程已停止，请检查",
+            .stopped => "已停止",
             .timeout => "运行超时，已停止",
             .failure => "进程监控失败",
-            .exit => switch (job.term orelse return "无法获取退出状态") {
-                .exited => |code| try std.fmt.bufPrint(buf, "已退出（退出码 {d}）", .{code}),
-                .signal => |sig| try std.fmt.bufPrint(buf, "已终止（信号 {t}）", .{sig}),
-                else => "异常结束",
-            },
+            .unknown => "无法获取退出状态",
+            .exited => |code| try std.fmt.bufPrint(buf, "已退出（退出码 {d}）", .{code}),
+            .signal => |sig| try std.fmt.bufPrint(buf, "已终止（信号 {t}）", .{sig}),
+            .abnormal => "异常结束",
         };
     }
 
