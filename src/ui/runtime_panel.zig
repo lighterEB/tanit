@@ -513,7 +513,7 @@ fn mcpTab(
 
 fn jobsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Controller) void {
     var enabled = controller.background;
-    if (controls.toggleRow(c, p, "允许后台任务", "开启后模型可申请启动受限后台命令，每次操作仍需单独确认。", &enabled, controller.isRunning(chat) or chat.toolRoot().len == 0)) {
+    if (controls.toggleRow(c, p, "允许后台任务", @import("../i18n.zig").tr(.jobs_info), &enabled, controller.isRunning(chat) or chat.toolRoot().len == 0)) {
         controller.setBackground(chat, enabled) catch |err| {
             s.setNotice(runtime.Workflow.describeError(err) orelse "无法切换后台任务。", true);
         };

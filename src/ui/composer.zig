@@ -11,6 +11,9 @@ models: []const []const u8 = &.{},
 send_modified: bool = false,
 editing: ui.TextBuffer = .{},
 open: bool = false,
+popup_kind: enum { model, access } = .model,
+confirm_full: bool = false,
+show_workflow: bool = false,
 configure: bool = false,
 
 pub fn deinit(s: *Composer) void {
@@ -19,24 +22,27 @@ pub fn deinit(s: *Composer) void {
 }
 
 fn picker(s: *Composer, c: *ui.Context, p: Palette, empty: bool, width: f32) void {
+    const active = s.open and s.popup_kind == .model;
     const label = if (s.model.text().len == 0) "选择模型" else s.model.text();
-    const trigger = ui.div(c).row().itemsCenter().gap(5).maxW(@max(120, width - 110)).px(8).h(28).rounded(7).control();
+    const trigger = ui.div(c).row().itemsCenter().gap(5).maxW(@max(64, width - 218)).px(8).h(28).rounded(7).control();
     const it = c.interact(trigger.index, .{ .focusable = true });
-    c.addA11y(trigger.index, .button, label, "", s.open, true);
-    if (it.hovered or s.open or it.focus_visible) _ = trigger.bg(p.hover);
+    c.addA11y(trigger.index, .button, label, "", active, true);
+    if (it.hovered or active or it.focus_visible) _ = trigger.bg(p.hover);
     if (it.clicked) {
-        s.open = !s.open;
+        s.open = !active;
+        s.popup_kind = .model;
         if (s.open) {
             s.editing.set(s.model.text());
             s.editing.focus();
         }
         c.changed = true;
     }
-    const fg = if (it.hovered or s.open) c.theme.text else c.theme.muted;
-    ui.icon(c, "cpu", .{ .size = 13, .color = fg });
+    const fg = if (it.hovered or active) c.theme.text else c.theme.muted;
+    if (width >= 410) ui.icon(c, "cpu", .{ .size = 13, .color = fg });
     ui.text(c, label, .{ .size = 12.5, .weight = .medium, .color = fg, .truncate = .middle });
     ui.icon(c, "chevron.down", .{ .size = 9, .color = p.hint });
     trigger.end();
+    if (!s.open or s.popup_kind != .model) return;
     if (s.open) {
         // Consume the outside press before it can activate the workbench.
         const shield = ui.div(c).fixed().sizeFull().layer(19).occlude();
@@ -220,8 +226,19 @@ pub fn draw(
     }
     const bar = ui.div(c).row().wFull().itemsCenter().gap(6).h(32);
     defer bar.end();
-    s.picker(c, p, chat.history.items.len == 0, width);
+    const workflow = ui.div(c).control().size(26, 26).center().roundedFull();
+    const hit = c.interact(workflow.index, .{ .focusable = true });
+    c.addA11y(workflow.index, .button, @import("../i18n.zig").tr(.workflow), "", false, true);
+    if (hit.hovered or hit.focus_visible) _ = workflow.bg(p.hover);
+    @import("composer_icons.zig").Icon.plus.draw(c, 16, c.theme.text);
+    workflow.end();
+    if (hit.clicked) {
+        s.show_workflow = true;
+        c.changed = true;
+    }
+    @import("composer_menu.zig").access(s, c, p, draft, controller, chat.history.items.len == 0);
     ui.div(c).grow().end();
+    s.picker(c, p, chat.history.items.len == 0, width);
     if (running) {
         const enabled = !chat.stopping();
         const stop = ui.div(c).row().control().h(32).px(13).gap(6).center().roundedFull().opacity(if (enabled) 1 else 0.55);

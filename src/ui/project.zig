@@ -229,11 +229,6 @@ pub fn approval(
     if (ui.button(c, "拒绝", .{ .variant = .secondary, .size = 12.5, .focusable = true }).clicked) {
         controller.decide(chat, request.round, false) catch {};
     }
-    if (op.kind == .read and op.batch == null and op.range == null) {
-        if (ui.button(c, "本任务允许", .{ .variant = .secondary, .size = 12.5, .focusable = true }).clicked) {
-            controller.grantReadAndApprove(chat, request.round, .task) catch {};
-        }
-    }
     const label: []const u8 = if (is_mcp)
         "确认调用"
     else if (is_process)

@@ -6,7 +6,8 @@ const Allocator = std.mem.Allocator;
 
 pub const Scope = enum { task, session };
 pub const Target = enum { file, directory, check };
-pub const Source = enum { manual, once, task, session };
+pub const Mode = enum { ask, automatic, full };
+pub const Source = enum { manual, once, task, session, automatic, full };
 pub const Grant = struct {
     id: usize,
     scope: Scope,
@@ -17,12 +18,18 @@ pub const Grant = struct {
 
 allocator: Allocator,
 root: []const u8,
+mode: Mode = .ask,
 entries: std.ArrayList(Grant) = .empty,
 next: usize = 1,
 
 pub fn deinit(self: *Permissions) void {
     self.clear();
     self.entries.deinit(self.allocator);
+}
+
+pub fn setMode(self: *Permissions, mode: Mode) void {
+    self.clear();
+    self.mode = mode;
 }
 
 pub fn clear(self: *Permissions) void {
@@ -68,8 +75,17 @@ pub fn add(self: *Permissions, scope: Scope, task: usize, target: Target, value:
 }
 
 pub fn match(self: *const Permissions, root: []const u8, task: usize, req: @import("tools.zig").Request, check: ?[]const u8) ?Source {
-    if (!std.mem.eql(u8, self.root, root) or req.batch != null or req.process != null or req.external != null) return null;
+    if (!std.mem.eql(u8, self.root, root)) return null;
+    if (req.kind == .clock) return switch (self.mode) {
+        .ask => null,
+        .automatic => .automatic,
+        .full => .full,
+    };
+    if (root.len == 0) return null;
+    if (self.mode == .full) return .full;
+    if (req.batch != null or req.process != null or req.external != null) return null;
     if (req.kind == .read) workspace.validate(req.path) catch return null;
+    if (self.mode == .automatic and (req.kind == .read or req.kind == .search)) return .automatic;
     for (self.entries.items) |g| {
         if (g.scope == .task and g.task != task) continue;
         const allowed = switch (g.target) {

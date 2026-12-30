@@ -171,6 +171,7 @@ pub fn syncProject(self: *Controller, chat: *Chat) void {
     self.permissions.root = chat.toolRoot();
     self.skills.roots.project = chat.project;
     if (!changed) return;
+    self.permissions.setMode(.ask);
     self.tracking.deinit();
     self.tracking = .{ .arena = .init(self.allocator) };
     if (self.manager) |m| {

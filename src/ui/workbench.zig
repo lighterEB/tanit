@@ -441,6 +441,12 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
     s.palette.reading_size = @floatFromInt(s.reading_size);
     const p = s.palette;
+    if (s.composer.show_workflow) {
+        s.composer.show_workflow = false;
+        const selected = s.threads.items[s.active];
+        s.files.owner = null;
+        s.runtime_panel.toggle(c, selected.id, &selected.chat, &selected.runtime);
+    }
     s.settings.poll(s, c);
     s.composer.models = s.settings.catalog.active.models;
     s.composer.send_modified = s.send_modified;

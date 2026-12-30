@@ -638,7 +638,7 @@ fn authentication(s: *Settings, c: *ui.Context, p: Palette, running: bool) void 
 fn advancedOptions(s: *Settings, c: *ui.Context, p: Palette, running: bool) void {
     const sec = ui.div(c).column().wFull().gap(0);
     defer sec.end();
-    _ = controls.toggleRow(c, p, "模型支持工具调用", "声明模型具备函数调用能力，具体操作仍需逐次审批。", &s.tools, running);
+    _ = controls.toggleRow(c, p, "模型支持工具调用", @import("../i18n.zig").tr(.tools_info), &s.tools, running);
     controls.divider(c, p);
     if (s.protocol == .chat) {
         if (controls.toggleRow(c, p, "请求 Token 用量", "向兼容端点请求流式用量，并在发送详情中展示。", &s.include_usage, running)) s.notice = "";
@@ -918,9 +918,9 @@ pub fn view(s: *Settings, c: *ui.Context, app: anytype) void {
                 const sec = ui.div(c).column().wFull().gap(0);
                 defer sec.end();
                 controls.sectionHead(c, p, "工具审批边界");
-                infoRow(c, "文件读写与搜索", "在项目对话中，每次读取、精确修改、创建文件或项目搜索均需单独确认。仅支持不超过 64 KiB 的 UTF-8 文本，修改前须先读取，新建不会覆盖已有文件。", .{ .text = "逐次确认", .bg = p.inset, .fg = c.theme.muted, .border = c.theme.border });
+                infoRow(c, @import("../i18n.zig").tr(.current_chat), @import("../i18n.zig").tr(.file_policy), .{ .text = @import("composer_menu.zig").accessLabel(app.threads.items[app.active].runtime.permissions.mode), .bg = p.inset, .fg = c.theme.muted, .border = c.theme.border });
                 controls.divider(c, p);
-                infoRow(c, "项目命令执行", "命令以当前用户权限直接运行，不是沙箱。执行前请核对命令、工作目录与接收端点。限时 60 秒，标准输出和错误输出各限 6 KiB；停止不会撤销已发生的修改。", .{ .text = "非沙箱", .bg = p.warning_bg, .fg = c.theme.text });
+                infoRow(c, "项目命令执行", @import("../i18n.zig").tr(.command_policy), .{ .text = "非沙箱", .bg = p.warning_bg, .fg = c.theme.text });
             }
             {
                 const sec = ui.div(c).column().wFull().gap(0);
