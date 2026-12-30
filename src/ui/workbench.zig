@@ -5,6 +5,7 @@ const runtime = @import("../runtime.zig");
 const Palette = @import("theme.zig").Palette;
 const controls = @import("controls.zig");
 const Workbench = @This();
+const i18n = @import("../i18n.zig");
 
 allocator: std.mem.Allocator,
 threads: std.ArrayList(*Thread) = .empty,
@@ -36,6 +37,7 @@ const Thread = struct {
     visited: i64 = 0,
     page_end: ?usize = null,
     jump_to_latest: bool = false,
+    descent: ?struct { id: u64, offset: f32, speed: f32, last_time: f64 } = null,
 
     fn title(t: *Thread) []const u8 {
         if (t.chat.history.items.len == 0) return "新对话";
@@ -323,6 +325,74 @@ fn promptsRow(t: *Thread, c: *ui.Context, p: Palette, first: usize, end: usize) 
     }
 }
 
+fn advanceDescent(c: *ui.Context, t: *Thread, scroll: u64) void {
+    const motion = t.descent orelse return;
+    const offset = ui.scrollOffset(c, scroll, .y);
+    // Wheel and scrollbar input update the offset before the view is built.
+    if (motion.id != scroll or offset != motion.offset or c.input.scroll.y != 0 or c.scrollbar_drag != null) {
+        t.descent = null;
+        return;
+    }
+    // NanoUI can rebuild the view several times at the same frame timestamp.
+    const elapsed: f32 = @floatCast(@max(0, c.time - motion.last_time));
+    const next = offset + motion.speed * elapsed;
+    if (c.reduce_motion or c.reduced_motion or next >= ui.scrollMax(c, scroll) - 1) {
+        ui.scrollToEnd(c, scroll);
+        t.descent = null;
+    } else {
+        ui.setScrollOffset(c, scroll, .y, next);
+        t.descent.?.offset = next;
+        t.descent.?.last_time = c.time;
+        c.animating = true;
+    }
+}
+
+fn timelineFade(c: *ui.Context, width: f32, height: f32, overlap: f32) void {
+    const fade = ui.div(c).absolute().offset(0, -height).size(width, height + overlap);
+    defer fade.end();
+    // Frost has a uniform radius. Blend low-opacity layers under a continuous fade.
+    for ([_]f32{ 0.2, 0.44, 0.68 }, 0..) |fraction, index| {
+        const y = height * fraction;
+        const level: f32 = @floatFromInt(index + 1);
+        ui.div(c).absolute().offset(0, y).size(width, height + overlap - y)
+            .glass(.{ .style = .frost, .blur = level * 1.5 }).opacity(level * 0.12).end();
+    }
+    const surface = c.theme.surface;
+    const stops = c.alloc().dupe(ui.GradientStop, &.{
+        .{ .at = 0, .color = surface.alpha(0) },
+        .{ .at = 0.18, .color = surface.alpha(0.09) },
+        .{ .at = 0.5, .color = surface.alpha(0.62) },
+        .{ .at = 0.8, .color = surface.alpha(0.96) },
+        .{ .at = 1, .color = surface },
+    }) catch return;
+    ui.div(c).absolute().size(width, height + overlap).bg(surface).gradientStops(stops, null).end();
+}
+
+fn replyParagraphs(c: *ui.Context, p: Palette, content: []const u8) void {
+    const style: ui.TextStyle = .{ .wrap = true, .size = p.reading_size, .line_height = p.reading_size * 1.6 };
+    const options: ui.markdown.Options = .{ .code_background = p.inset };
+    // Use the column gap for paragraph breaks. Keep hard line breaks and fenced code intact.
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    var fenced = false;
+    var paragraph: ?usize = null;
+    while (lines.index) |offset| {
+        const line = lines.next().?;
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "```")) fenced = !fenced;
+        if (!fenced and std.mem.trim(u8, line, " \r\t").len == 0) {
+            if (paragraph) |from| ui.markdown.view(c, content[from .. offset - 1], style, options);
+            paragraph = null;
+        } else if (paragraph == null) paragraph = offset;
+    }
+    if (paragraph) |from| ui.markdown.view(c, content[from..], style, options);
+}
+
+fn replyBody(c: *ui.Context, p: Palette, content: []const u8) void {
+    const body = ui.div(c).column().wFull().gap(11);
+    defer body.end();
+    c.node(body.index).style.selectable = true;
+    replyParagraphs(c, p, content);
+}
+
 fn message(s: *Workbench, c: *ui.Context, user: bool, content: []const u8, max_width: f32) void {
     if (user) {
         const row = ui.div(c).column().wFull().itemsEnd().pl(48);
@@ -334,10 +404,7 @@ fn message(s: *Workbench, c: *ui.Context, user: bool, content: []const u8, max_w
     } else {
         const block = ui.div(c).column().wFull().gap(8);
         defer block.end();
-        const body = ui.div(c).column().wFull();
-        c.node(body.index).style.selectable = true;
-        ui.markdown.view(c, content, .{ .wrap = true, .size = @floatFromInt(s.reading_size), .leading = 1.55 }, .{ .code_background = s.palette.inset });
-        body.end();
+        replyBody(c, s.palette, content);
         const footer = ui.div(c).row().itemsCenter().gap(8);
         defer footer.end();
         ui.text(c, "Tanit", .{ .size = 11.5, .weight = .medium, .color = s.palette.hint });
@@ -360,7 +427,7 @@ fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const 
     if (chat.stopping()) return "正在停止…";
     if (controller.pendingApproval() != null) return "等待工具审批";
     if (chat.running_command) return "正在执行项目命令…";
-    if (chat.history.items.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and !controller.isRunning(chat)) return @import("../i18n.zig").tr(.tools_off);
+    if (chat.history.items.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and !controller.isRunning(chat)) return i18n.tr(.tools_off);
     if (controller.isRunning(chat)) return "正在生成…";
     const err = chat.failure orelse return "";
     if (@import("network_form.zig").failure(err)) |text| return text;
@@ -618,11 +685,39 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         btns.end();
         if (width > 460) ui.text(c, c.print("第 {d}–{d} 条，共 {d} 条", .{ first_visible + 1, end, history.len }), .{ .size = 11.5, .color = p.hint });
     }
-    const scroll = ui.scrollBox(c, .{ .width = .{ .px = width }, .height = .fill, .grow = 1, .gap = 20, .follow_end = s.settings.follow and end == history.len, .padding = .xy(0, 18) }, c.print("timeline-{d}-{d}", .{ t.id, if (end == history.len) 0 else end }));
+    const timeline_width = available - file_width - @as(f32, if (file_width > 0) 8 else 0);
+    const follow = s.settings.follow and end == history.len;
+    const gutter = @max(0, (timeline_width - width) / 2);
+    const fade_height: f32 = if (c.size.h < 560) 48 else 64;
+    const overlap = 12;
+    const conversation = ui.div(c).column().wFull().grow().itemsCenter().gap(-overlap);
+    defer conversation.end();
+    const scroll = ui.scrollBox(c, .{
+        .width = .fill,
+        .height = .fill,
+        .grow = 1,
+        .gap = if (c.size.h < 560) 9 else 14,
+        .follow_end = follow,
+        .padding = .{ .left = gutter, .right = gutter, .top = 18, .bottom = fade_height + overlap },
+    }, c.print("timeline-{d}-{d}", .{ t.id, if (end == history.len) 0 else end }));
+    const following = follow and (c.scroll_follow.get(scroll) orelse false);
     // Navigation changes the scroll box ID. Target the new page, not the one being left.
     if (t.jump_to_latest and end == history.len) {
         ui.scrollToEnd(c, scroll);
         t.jump_to_latest = false;
+        t.descent = null;
+    } else if (t.descent != null) {
+        advanceDescent(c, t, scroll);
+    } else if (following and !c.reduce_motion and !c.reduced_motion) {
+        // Cap only automatic movement. NanoUI still owns wheel input and detaches on scroll-up.
+        const offset = ui.scrollOffset(c, scroll, .y);
+        const remaining = ui.scrollMax(c, scroll) - offset;
+        if (t.chat.reply.items.len != 0 or remaining > 0) {
+            // Layout discovers new lines after this frame's view. Allow a small first step
+            // so the new offset schedules another frame, then ease toward the measured end.
+            const scroll_step = @max(1, remaining * (1 - @exp(-22 * c.dt)));
+            c.capScroll(scroll, offset + scroll_step);
+        }
     }
     var request_index: usize = 0;
     while (request_index < t.chat.sent_requests.items.len and t.chat.sent_requests.items[request_index].end <= first_visible) request_index += 1;
@@ -657,24 +752,29 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             ui.text(c, reason, .{ .size = 12, .color = if (outcome.kind == .failed) c.theme.danger else c.theme.muted, .wrap = true });
         }
     }
-    if (end == history.len and t.chat.reply.items.len > 0) s.message(c, false, t.chat.reply.items, width);
+    if (end == history.len and t.chat.reply.items.len > 0) replyBody(c, p, t.chat.reply.items);
     ui.end(c);
     ui.key(c, c.print("composer-{d}", .{t.id}));
     const dock = ui.div(c).column().w(width).gap(8);
     defer dock.end();
-    if (!ui.scrollAtEnd(c, scroll)) {
+    const above_end = !ui.scrollAtEnd(c, scroll);
+    if (above_end) timelineFade(c, width, fade_height, overlap);
+    if (!following and above_end and t.descent == null) {
         const jump = ui.div(c).absolute().offset(0, -38).w(width).row().justifyCenter().layer(2);
         defer jump.end();
-        const pill = ui.div(c).row().control().itemsCenter().gap(5).h(28).px(12).roundedFull().bg(p.elevated).border(p.outline).shadowMd();
+        const pill = ui.div(c).control().size(30, 30).center().roundedFull().bg(p.elevated).border(p.outline).shadowMd().tooltip(i18n.tr(.to_bottom), .{});
         defer pill.end();
-        c.addA11y(pill.index, .button, "回到底部", "", false, true);
+        c.addA11y(pill.index, .button, i18n.tr(.to_bottom), "", false, true);
         const it = c.interact(pill.index, .{ .focusable = true });
         if (it.hovered or it.focus_visible) _ = pill.bg(p.inset);
         ui.icon(c, "chevron.down", .{ .size = 11, .weight = .semibold, .color = c.theme.text });
-        ui.text(c, "回到底部", .{ .size = 12, .weight = .medium, .color = c.theme.text });
         if (it.clicked) {
-            ui.scrollToEnd(c, scroll);
+            const offset = ui.scrollOffset(c, scroll, .y);
+            const distance = ui.scrollMax(c, scroll) - offset;
+            const duration = std.math.clamp(distance / 3200, 0.18, 0.55);
+            t.descent = .{ .id = scroll, .offset = offset, .speed = distance / duration, .last_time = c.time };
             c.changed = true;
+            c.animating = true;
         }
     }
     if (t.runtime.canResume(&t.chat)) {

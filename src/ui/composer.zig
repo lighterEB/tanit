@@ -172,7 +172,7 @@ pub fn draw(
     draft: *ui.TextBuffer,
     width: f32,
 ) void {
-    const shell = ui.div(c).column().w(width).pt(13).pb(10).px(14).rounded(18).bg(p.elevated).gap(10);
+    const shell = ui.div(c).column().w(width).pt(12).pb(7).px(11).rounded(20).bg(p.elevated).gap(6);
     defer shell.end();
     // Committing a candidate clears the marked range before textArea returns.
     // A Return delivered in that same input batch belongs to the IME.
@@ -190,10 +190,14 @@ pub fn draw(
         const shift = c.input.shift;
         defer c.input.shift = shift;
         if (s.send_modified and !modified and has_return and !composing) c.input.shift = true;
-        break :blk ui.textArea(c, draft, .{ .placeholder = "输入消息", .size = p.reading_size, .min_lines = 2, .max_lines = if (c.size.h < 540) 3 else 7, .caret_color = p.ring });
+        const area = ui.div(c).column().wFull().pb(@max(0, 25 - c.text.font(.{ .size = p.reading_size }).lineHeight()));
+        defer area.end();
+        const editor = ui.textArea(c, draft, .{ .placeholder = "输入消息", .size = p.reading_size, .min_lines = 1, .max_lines = if (c.size.h < 540) 3 else 7, .caret_color = p.ring });
+        c.node(c.node(area.index).first_child).style.radius = 0;
+        break :blk editor;
     };
-    const border = if (!input.focused) p.outline else if (c.focus_indicated) p.ring else p.focused;
-    _ = shell.border(border).shadows(if (c.theme.dark) shellShadows(true, input.focused) else shellShadows(false, input.focused));
+    _ = shell.border(p.outline.mix(p.divider, 0.75));
+    _ = shell.shadows(if (c.theme.dark) shellShadows(true, input.focused) else shellShadows(false, input.focused));
     const running = controller.isRunning(chat);
     if (!running and draft.text().len > 0) {
         const preview = c.state(struct {

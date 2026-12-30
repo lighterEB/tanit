@@ -22,4 +22,5 @@ pub const strings = .{
     .approve_each = Pair{ .zh_cn = "每次询问", .en = "Ask each time" },
     .command_policy = Pair{ .zh_cn = "命令以当前系统用户权限运行，可访问项目外的文件。", .en = "Commands run with your user permissions and can access files outside the project." },
     .workflow = Pair{ .zh_cn = "工作流", .en = "Workflow" },
+    .to_bottom = Pair{ .zh_cn = "回到底部", .en = "Scroll to bottom" },
 };
