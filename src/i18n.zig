@@ -1,6 +1,6 @@
 //! Desktop language preference and static, paired translations. No UI dependency.
 const std = @import("std");
-const catalogs = .{@import("i18n/strings.zig").strings};
+const catalogs = .{ @import("i18n/strings.zig").strings, @import("i18n/composer.zig").strings, @import("i18n/workspace.zig").strings, @import("i18n/shell.zig").strings };
 pub const Key = blk: {
     @setEvalBranchQuota(100000);
     var count = 0;
