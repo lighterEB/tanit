@@ -477,7 +477,7 @@ fn mcpTab(
             for (cfg.argv) |arg| ui.text(c, arg, .{ .size = 12, .mono = true, .wrap = true });
         }
         ui.text(c, c.print("白名单工具：{d} 个", .{cfg.tools.len}), .{ .size = 12, .color = c.theme.muted });
-        const can_connect = chat.project.len != 0 and !controller.isRunning(chat) and model.len != 0;
+        const can_connect = chat.toolRoot().len != 0 and !controller.isRunning(chat) and model.len != 0;
         if (ui.button(c, "连接服务", .{ .variant = .primary, .size = 12, .disabled = !can_connect }).clicked) {
             const token = if (cfg.token_env) |ref|
                 if (environ) |env| env.get(ref) orelse "" else ""
@@ -488,7 +488,7 @@ fn mcpTab(
             };
             c.frameIn(0.033);
         }
-        if (chat.project.len == 0) ui.text(c, "请先为当前对话选择项目目录。", .{ .size = 11.5, .color = p.hint });
+        if (chat.toolRoot().len == 0) ui.text(c, "请先为当前对话选择项目目录。", .{ .size = 11.5, .color = p.hint });
         box.end();
         return;
     }
@@ -513,12 +513,12 @@ fn mcpTab(
 
 fn jobsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Controller) void {
     var enabled = controller.background;
-    if (controls.toggleRow(c, p, "允许后台任务", "开启后模型可申请启动受限后台命令，每次操作仍需单独确认。", &enabled, controller.isRunning(chat) or chat.project.len == 0)) {
+    if (controls.toggleRow(c, p, "允许后台任务", "开启后模型可申请启动受限后台命令，每次操作仍需单独确认。", &enabled, controller.isRunning(chat) or chat.toolRoot().len == 0)) {
         controller.setBackground(chat, enabled) catch |err| {
             s.setNotice(runtime.Workflow.describeError(err) orelse "无法切换后台任务。", true);
         };
     }
-    if (chat.project.len == 0) {
+    if (chat.toolRoot().len == 0) {
         controls.banner(c, p, "请先为当前对话选择项目目录。", .neutral);
         return;
     }

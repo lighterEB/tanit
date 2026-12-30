@@ -10,6 +10,8 @@ io: std.Io,
 config: provider.Config,
 origin: ?[32]u8 = null,
 project: []const u8 = "",
+chat_dir_id: ?[16]u8 = null,
+chat_dir: []const u8 = "",
 command_env: @import("command.zig").Environment = .{},
 read_once: ?[]const u8 = null,
 enabled: @import("tools.zig").Enabled = .full,
@@ -95,6 +97,10 @@ pub fn changedEndpoint(self: *const Chat) bool {
     return !std.mem.eql(u8, &origin, &self.destination());
 }
 
+pub fn toolRoot(self: *const Chat) []const u8 {
+    return if (self.project.len != 0) self.project else self.chat_dir;
+}
+
 pub fn deinit(self: *Chat) void {
     if (self.job) |j| {
         self.cancel();
@@ -105,6 +111,7 @@ pub fn deinit(self: *Chat) void {
     for (self.history.items[self.restored_count..]) |message| message.deinit(self.allocator);
     if (self.restored) |*arena| arena.deinit();
     self.allocator.free(self.project);
+    self.allocator.free(self.chat_dir);
     self.history.deinit(self.allocator);
     for (self.sent_requests.items) |r| r.deinit(self.allocator);
     self.sent_requests.deinit(self.allocator);
@@ -124,7 +131,7 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     if (name.len == 0) return error.MissingModel;
     if (std.mem.trim(u8, text, " \t\r\n").len == 0) return error.EmptyMessage;
     const a = self.allocator;
-    const tools = self.max_tool_calls != 0 and self.project.len != 0 and std.mem.eql(u8, name, self.config.tool_model);
+    const tools = self.max_tool_calls != 0 and (self.toolRoot().len != 0 or self.enabled.contains(.clock)) and std.mem.eql(u8, name, self.config.tool_model);
     const calls = if (tools) self.max_tool_calls else 0;
     try self.history.ensureUnusedCapacity(a, 2 + calls * 2);
     try self.outcomes.ensureUnusedCapacity(a, 1);

@@ -185,7 +185,7 @@ pub fn approval(
         } else if (op.process) |action| {
             if (action == .start) {
                 ui.text(c, op.script, .{ .mono = true, .wrap = true, .size = 13.5, .color = c.theme.text });
-                ui.text(c, c.print("工作目录：{s}\n命令可访问其他文件和网络。仅批准你理解并信任的命令。", .{chat.project}), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.danger });
+                ui.text(c, c.print("工作目录：{s}\n命令可访问其他文件和网络。仅批准你理解并信任的命令。", .{chat.toolRoot()}), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.danger });
             } else {
                 const verb: []const u8 = switch (action) {
                     .output => "查看输出",
@@ -199,19 +199,19 @@ pub fn approval(
         } else if (op.lookup) |q| {
             const filter_dir = q.directory orelse "（整个项目）";
             const filter_ext = q.extension orelse "（全部）";
-            ui.text(c, c.print("搜索：{s}\n目录：{s} · 扩展名：{s}\n项目：{s}\n发送至：{s}\n跳过隐藏项、链接和常见依赖目录。不应用 .gitignore，结果可能包含敏感信息。", .{ q.query, filter_dir, filter_ext, chat.project, chat.config.endpoint }), .{ .wrap = true, .size = 12.5, .leading = 1.4, .color = c.theme.muted });
+            ui.text(c, c.print("搜索：{s}\n目录：{s} · 扩展名：{s}\n项目：{s}\n发送至：{s}\n跳过隐藏项、链接和常见依赖目录。不应用 .gitignore，结果可能包含敏感信息。", .{ q.query, filter_dir, filter_ext, chat.toolRoot(), chat.config.endpoint }), .{ .wrap = true, .size = 12.5, .leading = 1.4, .color = c.theme.muted });
         } else if (op.kind == .command) {
             ui.text(c, op.script, .{ .mono = true, .wrap = true, .size = 13.5, .color = c.theme.text });
-            ui.text(c, c.print("工作目录：{s}\n输出发送至：{s}\n命令可访问其他文件和网络。仅批准你理解并信任的命令。", .{ chat.project, chat.config.endpoint }), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.danger });
+            ui.text(c, c.print("工作目录：{s}\n输出发送至：{s}\n命令可访问其他文件和网络。仅批准你理解并信任的命令。", .{ chat.toolRoot(), chat.config.endpoint }), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.danger });
         } else if (op.batch) |batch| {
-            ui.text(c, c.print("项目：{s}\n发送至：{s}\n文件列表（{d} 份）：", .{ chat.project, chat.config.endpoint, batch.count }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
+            ui.text(c, c.print("项目：{s}\n发送至：{s}\n文件列表（{d} 份）：", .{ chat.toolRoot(), chat.config.endpoint, batch.count }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
             for (batch.paths[0..batch.count]) |path| {
                 ui.text(c, c.print("• {s}", .{path}), .{ .mono = true, .wrap = true, .size = 12, .color = c.theme.text });
             }
         } else if (op.range) |range| {
-            ui.text(c, c.print("项目：{s}\n文件：{s}（第 {d}–{d} 行）\n发送至：{s}", .{ chat.project, op.path, range.start_line, range.end_line, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
+            ui.text(c, c.print("项目：{s}\n文件：{s}（第 {d}–{d} 行）\n发送至：{s}", .{ chat.toolRoot(), op.path, range.start_line, range.end_line, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
         } else {
-            ui.text(c, c.print("项目：{s}\n文件：{s}\n发送至：{s}", .{ chat.project, op.path, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
+            ui.text(c, c.print("项目：{s}\n文件：{s}\n发送至：{s}", .{ chat.toolRoot(), op.path, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .leading = 1.4, .color = c.theme.muted });
         }
         if (op.edits) |edits| {
             for (edits, 1..) |item, i| {

@@ -62,6 +62,16 @@ pub fn start(s: *Workbench, chat: Chat) !void {
         .runtime = runtime.Controller.init(s.allocator, chat.io, chat.project, s.command_env.home, s.command_env),
         .id = s.next_id,
     };
+    if (chat.project.len == 0) {
+        if (std.fs.path.dirname(s.settings.path)) |base| {
+            var id: [16]u8 = undefined;
+            if (chat.chat_dir_id) |saved| id = saved else chat.io.random(&id);
+            t.chat.chat_dir_id = id;
+            t.chat.chat_dir = try std.fs.path.join(s.allocator, &.{ base, "Chats", &std.fmt.bytesToHex(id, .lower) });
+            t.runtime.permissions.root = t.chat.chat_dir;
+        }
+    }
+    errdefer s.allocator.free(t.chat.chat_dir);
     t.chat.command_env = s.command_env;
     s.next_id += 1;
     s.confirm_delete = null;
@@ -350,7 +360,7 @@ fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const 
     if (chat.stopping()) return "正在停止…";
     if (controller.pendingApproval() != null) return "等待工具审批";
     if (chat.running_command) return "正在执行项目命令…";
-    if (chat.project.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and !controller.isRunning(chat)) return "当前模型未启用工具调用，请在供应商与模型中配置。";
+    if (chat.history.items.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and !controller.isRunning(chat)) return @import("../i18n.zig").tr(.tools_off);
     if (controller.isRunning(chat)) return "正在生成…";
     const err = chat.failure orelse return "";
     if (@import("network_form.zig").failure(err)) |text| return text;

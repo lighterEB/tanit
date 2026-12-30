@@ -2,6 +2,11 @@ const std = @import("std");
 const Dir = std.Io.Dir;
 const Allocator = std.mem.Allocator;
 
+pub fn ensureChatDir(io: std.Io, path: []const u8) !void {
+    const dir = try Dir.cwd().createDirPathOpen(io, path, .{ .open_options = .{ .follow_symlinks = false } });
+    dir.close(io);
+}
+
 pub fn validate(path: []const u8) !void {
     if (path.len == 0 or path.len > 1024 or !std.unicode.utf8ValidateSlice(path)) return error.InvalidPath;
     for (path) |ch| if (ch < 32 or ch == 127 or ch == '\\' or ch == ':') return error.InvalidPath;

@@ -48,6 +48,7 @@ const McpConnectJob = struct {
     io: Io,
     arena: std.heap.ArenaAllocator,
     project: []const u8,
+    create_chat_dir: bool,
     name: []const u8,
     cfg: Mcp.Config,
     network: Network,
@@ -61,6 +62,12 @@ const McpConnectJob = struct {
     fn run(job: *McpConnectJob) void {
         defer job.done.set(job.io);
         defer std.crypto.secureZero(u8, job.token);
+        if (job.create_chat_dir and job.cfg.url == null) {
+            @import("../core/workspace.zig").ensureChatDir(job.io, job.project) catch |err| {
+                job.failure = err;
+                return;
+            };
+        }
         job.client = (if (job.cfg.url != null)
             McpClient.connectHttp(job.allocator, job.io, job.cfg, job.network, job.token)
         else
@@ -160,8 +167,8 @@ pub fn deinit(self: *Controller, chat: *Chat) void {
 }
 
 pub fn syncProject(self: *Controller, chat: *Chat) void {
-    const changed = !std.mem.eql(u8, self.permissions.root, chat.project);
-    self.permissions.root = chat.project;
+    const changed = !std.mem.eql(u8, self.permissions.root, chat.toolRoot());
+    self.permissions.root = chat.toolRoot();
     self.skills.roots.project = chat.project;
     if (!changed) return;
     self.tracking.deinit();
@@ -191,10 +198,10 @@ pub fn setRole(self: *Controller, chat: *const Chat, name: ?[]const u8) !void {
 
 fn ensureManager(self: *Controller, chat: *Chat) !void {
     if (self.manager != null) return;
-    if (chat.project.len == 0) return error.MissingProject;
+    if (chat.toolRoot().len == 0) return error.MissingProject;
     const m = try self.allocator.create(Manager);
     errdefer self.allocator.destroy(m);
-    m.* = Manager.init(self.allocator, self.io, chat.project, self.env);
+    m.* = Manager.init(self.allocator, self.io, chat.toolRoot(), self.env);
     self.manager = m;
     chat.manager = m;
 }
@@ -231,7 +238,7 @@ pub fn startMcpConnect(
     model: []const u8,
 ) !void {
     if (self.isRunning(chat) or self.mcp_job != null) return error.Busy;
-    if (chat.project.len == 0) return error.MissingProject;
+    if (chat.toolRoot().len == 0) return error.MissingProject;
     if (cfg.token_env != null and (token.len == 0 or token.len > 4096 or std.mem.eql(u8, token, chat.config.key)))
         return error.MissingServiceToken;
     self.disconnectMcp(chat);
@@ -243,6 +250,7 @@ pub fn startMcpConnect(
         .io = self.io,
         .arena = .init(self.allocator),
         .project = undefined,
+        .create_chat_dir = chat.project.len == 0,
         .name = undefined,
         .cfg = undefined,
         .network = .{},
@@ -251,7 +259,7 @@ pub fn startMcpConnect(
     };
     errdefer job.arena.deinit();
     const a = job.arena.allocator();
-    job.project = try a.dupe(u8, chat.project);
+    job.project = try a.dupe(u8, chat.toolRoot());
     job.name = try a.dupe(u8, name);
     job.model = try a.dupe(u8, model);
     job.token = try a.dupe(u8, token);
@@ -380,8 +388,9 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
     _ = self.workflow_arena.reset(.retain_capacity);
     const wa = self.workflow_arena.allocator();
     const has_mcp = if (chat.mcp) |client| client.connected() else false;
-    const provider_tools = chat.project.len != 0 and !self.mcp_owns_tool_model and std.mem.eql(u8, trimmed_model, chat.config.tool_model);
-    var effective_ask: ?tools.Enabled = if (provider_tools) .full else null;
+    const provider_tools = !self.mcp_owns_tool_model and std.mem.eql(u8, trimmed_model, chat.config.tool_model);
+    const available: tools.Enabled = if (chat.toolRoot().len == 0) .initOne(.clock) else .full;
+    var effective_ask: ?tools.Enabled = if (provider_tools) available else null;
     var prepared: Workflow.Prepared = .{};
     if (self.role) |role_name| {
         const role = profiles.load(self.io, wa, self.home, role_name, trimmed_model) catch |err| {
@@ -390,8 +399,8 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
             return mapped;
         };
         if (provider_tools) {
-            chat.enabled = role.tools;
-            effective_ask = if (role.tools.count() != 0) role.tools else null;
+            chat.enabled = role.tools.intersectWith(available);
+            effective_ask = if (chat.enabled.count() != 0) chat.enabled else null;
         } else {
             chat.enabled = .empty;
             effective_ask = null;
@@ -418,7 +427,7 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
         };
         self.skills.allowed = prepared.role_skills;
     } else {
-        chat.enabled = if (provider_tools) .full else .empty;
+        chat.enabled = if (provider_tools) available else .empty;
         self.skills.allowed = null;
     }
     chat.compact_results = self.compact_results;
@@ -439,7 +448,7 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
             .sync_baseline = false,
             .role_limits = prepared.role_limits,
         },
-        .project = chat.project,
+        .project = chat.toolRoot(),
         .model = trimmed_model,
         .session = null,
         .permissions = &self.permissions,

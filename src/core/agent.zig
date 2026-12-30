@@ -94,6 +94,10 @@ pub fn run(j: anytype) !void {
             std.mem.eql(u8, req.script, check) else false;
         const concurrent_write = checking and j.manager != null and j.manager.?.active();
         if (approved) j.phase.store(.tool_execution, .monotonic);
+        if (approved and j.create_chat_dir and req.kind != .clock and req.external == null) {
+            try @import("workspace.zig").ensureChatDir(j.io, j.project);
+            j.create_chat_dir = false;
+        }
         const output = if (approved) context.execute(req, j.io, arena, j.project) catch |err| switch (err) {
             error.Canceled => tools.Result{ .status = .canceled, .text = "操作已中断，请检查项目中的实际变更。" },
             else => return err,

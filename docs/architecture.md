@@ -154,6 +154,8 @@ An optional turn output budget consumes each completed request's reported output
 
 ### Tool loop
 
+The desktop uses the same tool catalog for project and ordinary chats. An ordinary chat stores a random directory ID in the session. The host resolves it under the local Tanit data directory. Workers create that directory for approved filesystem and command operations or a local MCP connection. The local clock tool needs no directory. Binding a project changes the tool root and resets grants.
+
 `src/core/context.zig` counts serialized message bytes and selects the latest contiguous suffix starting at a user message for each inference step. No tool pair is split. Each profile carries a 32, 128 (default) or 512 KiB byte limit on encoded messages, not the full request or token count. The composer reserves space for the draft and previews omissions. The worker takes a snapshot of the budget and applies it again after each tool result. An oversized current turn stops before the next network write. After a complete request body write, the worker publishes a half-open message range, byte count, model ID, host/port and tool flag. This records a local send, not server acceptance. The UI resolves the original URL only while the current profile matches the thread fingerprint. Session records refer to immutable messages rather than duplicating prompt text, credentials or URL paths.
 
 The worker accepts one function call at a time. Each send snapshots its operation budget (desktop four, CLI zero to

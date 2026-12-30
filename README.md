@@ -240,7 +240,7 @@ Messages and drafts are saved **in plaintext** in `sessions.json` beside the set
 
 ## Working with a project
 
-In a new conversation, click **选择项目** before the first send and select a trusted directory. **最近项目** offers up to six distinct directories from retained threads; it copies the directory, not chat history. Local browsing and editing do not require a model. To use agent tools, enable **高级选项 → 模型支持工具调用** for a model that supports function calls. Ask about a specific relative path, for example `请读取 README.md 并总结构建步骤`. Without a project or when using another model ID, no tools are advertised.
+In a new conversation, click **选择项目** before the first send and select a trusted directory. **最近项目** offers up to six distinct directories from retained threads; it copies the directory, not chat history. Local browsing and editing do not require a model. To use agent tools, enable **高级选项 → 模型支持工具调用** for a model that supports function calls. Ask about a specific relative path, for example `请读取 README.md 并总结构建步骤`. Ordinary chats and project chats share the same tool and approval options. A project chat uses its selected folder. Each ordinary chat uses a separate folder under `Chats` beside `settings.json`, created on demand. Deleting a chat leaves files in place. Commands run with your account permissions and can access other directories.
 
 Choose **文件** to browse one directory at a time, filter filenames, preview UTF-8 text with line numbers or find lines in the current file. **引用路径** appends only a relative path to the draft. The panel does not send files to a model. With Git on PATH, **Git 状态**, **未暂存** and **已暂存** show local changes. Use **刷新** after an edit. Untracked files appear in status, not in a tracked diff.
 

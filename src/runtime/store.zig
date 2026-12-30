@@ -13,6 +13,7 @@ pub const max_bytes = session.max_bytes;
 const Thread = struct {
     origin: ?[32]u8 = null,
     project: []const u8 = "",
+    chat_dir_id: ?[16]u8 = null,
     visited: i64 = 0,
     role: ?[]const u8 = null,
     brief: ?[]const Brief.Entry = null,
@@ -96,7 +97,7 @@ pub fn restore(s: *Store, app: anytype) !void {
         }
     }
     for (data.threads) |t| {
-        try app.start(.{ .allocator = s.a, .io = s.io, .config = app.settings.catalog.active.provider(), .origin = t.origin });
+        try app.start(.{ .allocator = s.a, .io = s.io, .config = app.settings.catalog.active.provider(), .origin = t.origin, .chat_dir_id = t.chat_dir_id });
         const current = app.threads.items[app.active];
         current.chat.project = try s.a.dupe(u8, t.project);
         current.runtime.syncProject(&current.chat);
@@ -234,6 +235,7 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
         dest.* = .{
             .origin = chat.origin,
             .project = try a.dupe(u8, chat.project),
+            .chat_dir_id = if (chat.project.len == 0) chat.chat_dir_id else null,
             .visited = t.visited,
             .role = if (t.runtime.role) |r| try a.dupe(u8, r) else null,
             .brief = brief_copy,
