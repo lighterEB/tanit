@@ -19,6 +19,7 @@ const Thread = struct {
     brief: ?[]const Brief.Entry = null,
     changes: ?changes.Baseline = null,
     messages: []const Message,
+    message_minutes: []const ?u16 = &.{},
     requests: []const Sent = &.{},
     outcomes: []const Outcome = &.{},
     draft: []const u8,
@@ -88,6 +89,8 @@ pub fn restore(s: *Store, app: anytype) !void {
         }
         if (t.messages.len != 0 and (t.origin == null or t.messages[0].role != .user)) return error.InvalidSnapshot;
         if (!std.unicode.utf8ValidateSlice(t.draft)) return error.InvalidSnapshot;
+        if (t.message_minutes.len > t.messages.len) return error.InvalidSnapshot;
+        for (t.message_minutes) |minute| if (minute != null and minute.? >= 1440) return error.InvalidSnapshot;
         try session.validate(t.messages, t.outcomes, 0, .legacy_or_active);
         var previous: usize = 0;
         for (t.requests) |r| {
@@ -113,6 +116,11 @@ pub fn restore(s: *Store, app: anytype) !void {
         if (current.draft.text().len != t.draft.len) return error.OutOfMemory;
         try current.chat.history.ensureTotalCapacity(s.a, t.messages.len);
         for (t.messages) |m| current.chat.history.appendAssumeCapacity(try m.clone(s.a));
+        if (@hasField(@TypeOf(current.*), "message_minutes")) {
+            try current.message_minutes.resize(s.a, t.messages.len);
+            @memcpy(current.message_minutes.items[0..t.message_minutes.len], t.message_minutes);
+            @memset(current.message_minutes.items[t.message_minutes.len..], null);
+        }
         try current.chat.sent_requests.ensureTotalCapacity(s.a, t.requests.len);
         for (t.requests) |r| current.chat.sent_requests.appendAssumeCapacity(try r.clone(s.a));
         try current.chat.outcomes.appendSlice(s.a, t.outcomes);
@@ -242,6 +250,7 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
             .changes = if (t.runtime.tracking.base) |b| try cloneBaseline(a, b) else null,
             .draft = try a.dupe(u8, t.draft.text()),
             .messages = messages,
+            .message_minutes = if (@hasField(@TypeOf(t.*), "message_minutes")) try a.dupe(?u16, t.message_minutes.items) else &.{},
             .requests = requests,
             .outcomes = try a.dupe(Outcome, chat.outcomes.items),
             .interrupted = t.runtime.isRunning(chat) or (chat.failure != null and chat.failure.? == error.Canceled),

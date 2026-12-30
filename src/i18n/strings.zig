@@ -23,4 +23,8 @@ pub const strings = .{
     .command_policy = Pair{ .zh_cn = "命令以当前系统用户权限运行，可访问项目外的文件。", .en = "Commands run with your user permissions and can access files outside the project." },
     .workflow = Pair{ .zh_cn = "工作流", .en = "Workflow" },
     .to_bottom = Pair{ .zh_cn = "回到底部", .en = "Scroll to bottom" },
+    .copy_message = Pair{ .zh_cn = "复制消息", .en = "Copy message" },
+    .message_copied = Pair{ .zh_cn = "已复制", .en = "Copied" },
+    .branch_from_reply = Pair{ .zh_cn = "从此回复分支到新对话", .en = "Branch into a new chat from this response" },
+    .copy_reply = Pair{ .zh_cn = "复制回复", .en = "Copy response" },
 };

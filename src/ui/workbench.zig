@@ -5,8 +5,11 @@ const runtime = @import("../runtime.zig");
 const Palette = @import("theme.zig").Palette;
 const controls = @import("controls.zig");
 const Workbench = @This();
+const message_actions = @import("message_actions.zig");
+const Fork = struct { id: usize, end: usize };
 const i18n = @import("../i18n.zig");
 
+pending_fork: ?Fork = null,
 allocator: std.mem.Allocator,
 threads: std.ArrayList(*Thread) = .empty,
 active: usize = 0,
@@ -37,6 +40,8 @@ const Thread = struct {
     visited: i64 = 0,
     page_end: ?usize = null,
     jump_to_latest: bool = false,
+    message_minutes: std.ArrayList(?u16) = .empty,
+    copied: ?message_actions.Feedback = null,
     descent: ?struct { id: u64, offset: f32, speed: f32, last_time: f64 } = null,
 
     fn title(t: *Thread) []const u8 {
@@ -110,13 +115,71 @@ fn removeActive(s: *Workbench) !void {
     s.restoreModel();
     s.confirm_delete = null;
     s.search.clear();
+    s.destroyThread(t);
+}
+
+fn findThreadById(s: *Workbench, id: usize) ?usize {
+    for (s.threads.items, 0..) |t, i| if (t.id == id) return i;
+    return null;
+}
+
+fn destroyThread(s: *Workbench, t: *Thread) void {
+    t.message_minutes.deinit(s.allocator);
     t.runtime.deinit(&t.chat);
     t.chat.deinit();
     t.draft.deinit();
     s.allocator.destroy(t);
 }
 
+fn forkThreadById(s: *Workbench, fork: Fork) !void {
+    const index = s.findThreadById(fork.id) orelse return;
+    const src = s.threads.items[index];
+    const end = fork.end;
+    const a = s.allocator;
+    const project_copy = try a.dupe(u8, src.chat.project);
+    s.start(.{
+        .allocator = a,
+        .io = src.chat.io,
+        .config = src.chat.config,
+        .project = project_copy,
+        .origin = src.chat.origin,
+    }) catch |err| {
+        a.free(project_copy);
+        return err;
+    };
+    const dst = s.threads.items[s.active];
+    errdefer {
+        _ = s.threads.pop();
+        s.active = @min(index, s.threads.items.len - 1);
+        s.destroyThread(dst);
+    }
+    dst.visited = std.Io.Timestamp.now(src.chat.io, .real).toMilliseconds();
+    if (src.runtime.role) |role| dst.runtime.role = try a.dupe(u8, role);
+    for (src.runtime.brief.entries.items) |entry| try dst.runtime.brief.add(a, entry, false);
+    try dst.chat.history.ensureTotalCapacity(a, end);
+    for (src.chat.history.items[0..end]) |m| dst.chat.history.appendAssumeCapacity(try m.clone(a));
+    try dst.message_minutes.appendSlice(a, src.message_minutes.items[0..@min(end, src.message_minutes.items.len)]);
+    for (src.chat.sent_requests.items) |r| {
+        if (r.end > end) break;
+        try dst.chat.sent_requests.ensureUnusedCapacity(a, 1);
+        dst.chat.sent_requests.appendAssumeCapacity(try r.clone(a));
+    }
+    for (src.chat.outcomes.items) |outcome| {
+        if (outcome.end > end) break;
+        try dst.chat.outcomes.append(a, outcome);
+    }
+    dst.jump_to_latest = true;
+    dst.draft.focus();
+    dst.runtime.syncProject(&dst.chat);
+    s.restoreModel();
+}
+
 fn checkpoint(s: *Workbench, c: *ui.Context) void {
+    for (s.threads.items) |t| {
+        message_actions.record(&t.message_minutes, s.allocator, t.chat.history.items.len) catch |err| {
+            t.chat.failure = err;
+        };
+    }
     const store = if (s.store) |*store| store else return;
     const pending = store.tick(s) catch {
         store.failed = true;
@@ -131,10 +194,7 @@ pub fn deinit(s: *Workbench) void {
     s.files.deinit();
     if (s.store) |*store| store.close();
     for (s.threads.items) |t| {
-        t.runtime.deinit(&t.chat);
-        t.chat.deinit();
-        t.draft.deinit();
-        s.allocator.destroy(t);
+        s.destroyThread(t);
     }
     s.threads.deinit(s.allocator);
     s.search.deinit();
@@ -393,33 +453,24 @@ fn replyBody(c: *ui.Context, p: Palette, content: []const u8) void {
     replyParagraphs(c, p, content);
 }
 
-fn message(s: *Workbench, c: *ui.Context, user: bool, content: []const u8, max_width: f32) void {
+fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, model: ?[]const u8) void {
+    const m = t.chat.history.items[index];
+    const user = m.role == .user;
+    const block = ui.div(c).column().wFull().gap(3);
+    defer block.end();
     if (user) {
-        const row = ui.div(c).column().wFull().itemsEnd().pl(48);
-        defer row.end();
-        const bubble = ui.div(c).column().maxW(@max(180, max_width * 0.85)).rounded(16).px(14).py(10).bg(s.palette.bubble);
+        _ = block.itemsEnd();
+        const bubble = ui.div(c).column().maxW(width * 0.84).rounded(14).px(14).py(9).bg(s.palette.bubble);
         c.node(bubble.index).style.selectable = true;
         defer bubble.end();
-        ui.text(c, content, .{ .wrap = true, .size = @floatFromInt(s.reading_size), .leading = 1.4 });
+        ui.text(c, m.content, .{ .wrap = true, .size = s.palette.reading_size, .line_height = s.palette.reading_size * 1.54 });
     } else {
-        const block = ui.div(c).column().wFull().gap(8);
-        defer block.end();
-        replyBody(c, s.palette, content);
-        const footer = ui.div(c).row().itemsCenter().gap(8);
-        defer footer.end();
-        ui.text(c, "Tanit", .{ .size = 11.5, .weight = .medium, .color = s.palette.hint });
-        const copy = ui.div(c).row().control().itemsCenter().gap(4).h(24).px(7).rounded(6);
-        defer copy.end();
-        c.addA11y(copy.index, .button, "复制回复", "", false, true);
-        const it = c.interact(copy.index, .{ .focusable = true });
-        if (it.hovered or it.focus_visible) _ = copy.bg(s.palette.hover);
-        const fg = if (it.hovered) c.theme.text else c.theme.muted;
-        ui.icon(c, "doc.on.doc", .{ .size = 11, .color = fg });
-        ui.text(c, "复制回复", .{ .size = 11.5, .color = fg });
-        if (it.clicked) {
-            c.clipboard.write(c.clipboard.ctx, content);
-            c.changed = true;
-        }
+        replyBody(c, s.palette, m.content);
+    }
+    const minute = if (index < t.message_minutes.items.len) t.message_minutes.items[index] else null;
+    if (message_actions.draw(c, s.palette, block, &t.copied, m.content, user, minute, model, !user and m.tool_calls == null)) {
+        s.pending_fork = .{ .id = t.id, .end = index + 1 };
+        c.changed = true;
     }
 }
 
@@ -490,6 +541,12 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     if (s.delete_pending) s.removeActive() catch |err| {
         s.threads.items[s.active].chat.failure = err;
     };
+    if (s.pending_fork) |fork| {
+        s.pending_fork = null;
+        s.forkThreadById(fork) catch |err| {
+            s.threads.items[s.active].chat.failure = err;
+        };
+    }
     defer s.checkpoint(c);
     // NanoUI 0.16.3 on macOS recomputes cursor_text from selectable lines
     // between frames, excluding editors. An explicit cursor lasts until the next frame.
@@ -725,7 +782,11 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     while (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end <= first_visible) outcome_index += 1;
     for (history[first_visible..end], first_visible..) |m, index| {
         ui.keyInt(c, index);
-        if (m.role != .tool and m.content.len != 0) s.message(c, m.role == .user, m.content, width);
+        if (m.role != .tool and m.content.len != 0) {
+            const request = if (request_index > 0) t.chat.sent_requests.items[request_index - 1] else null;
+            const model = if (m.role == .assistant and request != null and request.?.end == index) request.?.model else null;
+            s.message(c, t, index, width, model);
+        }
         if (m.role == .tool or m.tool_calls != null) @import("project.zig").activity(c, p, m);
         if (request_index < t.chat.sent_requests.items.len and t.chat.sent_requests.items[request_index].end == index + 1) {
             sentDetails(c, p, &t.chat, request_index);
@@ -826,7 +887,7 @@ fn sentDetails(c: *ui.Context, p: Palette, chat: *Chat, index: usize) void {
     const box = ui.div(c).column().wFull().gap(6);
     defer box.end();
     const state = c.state(struct { open: bool = false }, "sent");
-    const label = if (record.first == 0) c.print("发送详情 · {s} · {d} 条消息", .{ record.model, record.end }) else c.print("发送详情 · 已省略最早 {d} 条消息", .{record.first});
+    const label = if (record.first == 0) c.print("发送详情 · {d} 条消息", .{record.end}) else c.print("发送详情 · 已省略最早 {d} 条消息", .{record.first});
     {
         const trigger = ui.div(c).row().control().itemsCenter().gap(5).h(24).px(7).rounded(6);
         defer trigger.end();
