@@ -142,8 +142,7 @@ fn setValue(o: *Options, opt: []const u8, value: []const u8) !void {
     } else if (eq(u8, opt, "--context-kib")) {
         if (o.budget != null) return error.InvalidArguments;
         const kib = std.fmt.parseInt(u16, value, 10) catch return error.InvalidArguments;
-        const choices = @import("../core/context.zig").choices;
-        if (std.mem.findScalar(u16, &choices, kib) == null) return error.InvalidArguments;
+        if (!@import("../core/context.zig").isValidKib(kib)) return error.InvalidArguments;
         o.budget = kib;
     } else if (eq(u8, opt, "--ask-tools")) {
         if (o.ask != null) return error.InvalidArguments;

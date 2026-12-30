@@ -11,6 +11,9 @@ pub fn encode(
     tools: ?@import("tools.zig").Catalog,
     max_output_tokens: ?u32,
     reasoning: ?provider.Reasoning,
+    reasoning_mode: provider.ReasoningMode,
+    reasoning_value: []const u8,
+    fast: bool,
 ) ![]u8 {
     const anthropic = protocol == .anthropic;
     var out: std.Io.Writer.Allocating = .init(a);
@@ -22,12 +25,25 @@ pub fn encode(
     try json.objectField("stream");
     try json.write(true);
     if (anthropic) {
+        const budget: ?u32 = if (reasoning != null and reasoning_mode == .budget) blk: {
+            const parsed = std.fmt.parseInt(u32, reasoning_value, 10) catch break :blk null;
+            break :blk if (parsed >= 1024) parsed else null;
+        } else null;
+        const base_max = max_output_tokens orelse provider.Protocol.anthropic.metadata().default_output_tokens.?;
         try json.objectField("max_tokens");
-        try json.write(max_output_tokens orelse provider.Protocol.anthropic.metadata().default_output_tokens.?);
+        try json.write(if (budget) |b| @max(base_max, b +| 1024) else base_max);
+        if (budget) |b| {
+            try json.objectField("thinking");
+            try json.write(.{ .type = "enabled", .budget_tokens = b });
+        }
     } else {
-        if (reasoning) |effort| {
+        if (reasoning) |effort| if (reasoning_mode == .effort) {
             try json.objectField("reasoning");
-            try json.write(.{ .effort = effort });
+            try json.write(.{ .effort = if (reasoning_value.len != 0) reasoning_value else @tagName(effort) });
+        };
+        if (fast) {
+            try json.objectField("service_tier");
+            try json.write("priority");
         }
         if (max_output_tokens) |limit| {
             try json.objectField("max_output_tokens");
@@ -177,4 +193,26 @@ test "native calls reject mixed identities, parallel use and unfinished streams"
         defer sink.builder.deinit(std.testing.allocator);
         try std.testing.expectError(case[2], consume(case[0], std.testing.io, std.testing.allocator, &reader, &sink));
     }
+}
+
+test "native encoding supports custom effort, fast tier and anthropic thinking budget" {
+    const a = std.testing.allocator;
+    const msgs = [_]provider.Message{.{ .role = .user, .content = "hi" }};
+    const resp_plain = try encode(a, .responses, "m", &msgs, null, null, null, .effort, "", false);
+    defer a.free(resp_plain);
+    try std.testing.expect(std.mem.find(u8, resp_plain, "service_tier") == null);
+    try std.testing.expect(std.mem.find(u8, resp_plain, "reasoning") == null);
+    const resp_fast = try encode(a, .responses, "m", &msgs, null, 16384, .xhigh, .effort, "max", true);
+    defer a.free(resp_fast);
+    try std.testing.expect(std.mem.find(u8, resp_fast, "\"effort\":\"max\"") != null);
+    try std.testing.expect(std.mem.find(u8, resp_fast, "\"service_tier\":\"priority\"") != null);
+    try std.testing.expect(std.mem.find(u8, resp_fast, "\"max_output_tokens\":16384") != null);
+    const anth_plain = try encode(a, .anthropic, "m", &msgs, null, null, .high, .effort, "high", false);
+    defer a.free(anth_plain);
+    try std.testing.expect(std.mem.find(u8, anth_plain, "thinking") == null);
+    try std.testing.expect(std.mem.find(u8, anth_plain, "\"max_tokens\":4096") != null);
+    const anth_budget = try encode(a, .anthropic, "m", &msgs, null, 4096, .high, .budget, "8192", false);
+    defer a.free(anth_budget);
+    try std.testing.expect(std.mem.find(u8, anth_budget, "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192}") != null);
+    try std.testing.expect(std.mem.find(u8, anth_budget, "\"max_tokens\":9216") != null);
 }

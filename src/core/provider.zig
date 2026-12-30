@@ -85,7 +85,8 @@ pub fn httpFailure(status: u16) HttpFailure {
     };
 }
 
-pub const Reasoning = enum { low, medium, high };
+pub const Reasoning = enum { low, medium, high, xhigh, max };
+pub const ReasoningMode = enum { effort, budget };
 
 pub const Config = struct {
     protocol: Protocol = .chat,
@@ -98,6 +99,9 @@ pub const Config = struct {
     max_output_tokens: ?u32 = null,
     max_request_bytes: ?u32 = null,
     reasoning: ?Reasoning = null,
+    reasoning_mode: ReasoningMode = .effort,
+    reasoning_value: []const u8 = "",
+    fast: bool = false,
     network: @import("network.zig").Settings = .{},
 
     pub fn budget(self: Config) usize {
@@ -253,6 +257,37 @@ fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, read
     return task.await(io);
 }
 
+pub fn encodeChat(
+    allocator: std.mem.Allocator,
+    model: []const u8,
+    messages: []const Message,
+    catalog: ?@import("tools.zig").Catalog,
+    include_usage: bool,
+    tools: bool,
+    max_output_tokens: ?u32,
+    reasoning: ?Reasoning,
+    reasoning_mode: ReasoningMode,
+    reasoning_value: []const u8,
+    fast: bool,
+) ![]u8 {
+    const effort: ?[]const u8 = if (reasoning) |level|
+        (if (reasoning_mode == .effort) (if (reasoning_value.len != 0) reasoning_value else @tagName(level)) else null)
+    else
+        null;
+    return std.json.Stringify.valueAlloc(allocator, .{
+        .model = model,
+        .messages = messages,
+        .stream = true,
+        .reasoning_effort = effort,
+        .service_tier = if (fast) @as(?[]const u8, "priority") else null,
+        .max_tokens = if (effort == null) max_output_tokens else null,
+        .max_completion_tokens = if (effort != null) max_output_tokens else null,
+        .stream_options = if (include_usage) .{ .include_usage = true } else null,
+        .tools = catalog,
+        .parallel_tool_calls = if (tools) @as(?bool, false) else null,
+    }, .{ .emit_null_optional_fields = false });
+}
+
 pub fn stream(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -267,19 +302,9 @@ pub fn stream(
     sink.phase.store(.request_setup, .monotonic);
     const catalog = @import("tools.zig").Catalog.fromSink(sink);
     const body = if (sink.protocol != .chat)
-        try native.encode(allocator, sink.protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning)
+        try native.encode(allocator, sink.protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning, sink.reasoning_mode, sink.reasoning_value, sink.fast)
     else
-        try std.json.Stringify.valueAlloc(allocator, .{
-            .model = model,
-            .messages = messages,
-            .stream = true,
-            .reasoning_effort = sink.reasoning,
-            .max_tokens = if (sink.reasoning == null) sink.max_output_tokens else null,
-            .max_completion_tokens = if (sink.reasoning != null) sink.max_output_tokens else null,
-            .stream_options = if (sink.include_usage) .{ .include_usage = true } else null,
-            .tools = catalog,
-            .parallel_tool_calls = if (sink.tools) @as(?bool, false) else null,
-        }, .{ .emit_null_optional_fields = false });
+        try encodeChat(allocator, model, messages, catalog, sink.include_usage, sink.tools, sink.max_output_tokens, sink.reasoning, sink.reasoning_mode, sink.reasoning_value, sink.fast);
     defer allocator.free(body);
     if (sink.max_request_bytes) |limit| if (body.len > limit) return error.ModelRequestTooLarge;
     // Request.send includes routing, connection setup and flushing the POST.
@@ -375,4 +400,22 @@ test "reject cleartext remote endpoints and header injection before connecting" 
     try std.testing.expectError(error.InsecureEndpoint, remote.validate());
     const injected: Config = .{ .endpoint = "https://example.com/v1/chat/completions", .key = "a\r\nX: b" };
     try std.testing.expectError(error.InvalidConfig, injected.validate());
+}
+
+test "chat encoding maps xhigh, custom effort and fast tier without extra defaults" {
+    const a = std.testing.allocator;
+    const msgs = [_]Message{.{ .role = .user, .content = "hi" }};
+    const plain = try encodeChat(a, "m", &msgs, null, false, false, null, null, .effort, "", false);
+    defer a.free(plain);
+    try std.testing.expect(std.mem.find(u8, plain, "reasoning_effort") == null);
+    try std.testing.expect(std.mem.find(u8, plain, "service_tier") == null);
+    try std.testing.expect(std.mem.find(u8, plain, "max_tokens") == null);
+    const custom = try encodeChat(a, "m", &msgs, null, false, false, 8192, .xhigh, .effort, "ultra", true);
+    defer a.free(custom);
+    try std.testing.expect(std.mem.find(u8, custom, "\"reasoning_effort\":\"ultra\"") != null);
+    try std.testing.expect(std.mem.find(u8, custom, "\"service_tier\":\"priority\"") != null);
+    try std.testing.expect(std.mem.find(u8, custom, "\"max_completion_tokens\":8192") != null);
+    const tag_default = try encodeChat(a, "m", &msgs, null, false, false, null, .xhigh, .effort, "", false);
+    defer a.free(tag_default);
+    try std.testing.expect(std.mem.find(u8, tag_default, "\"reasoning_effort\":\"xhigh\"") != null);
 }

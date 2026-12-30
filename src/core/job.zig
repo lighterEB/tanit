@@ -55,6 +55,9 @@ include_usage: bool,
 max_output_tokens: ?u32,
 max_request_bytes: ?u32,
 reasoning: ?provider.Reasoning,
+reasoning_mode: provider.ReasoningMode,
+reasoning_value: []const u8,
+fast: bool,
 remaining_output: ?u32,
 required_check: ?[]const u8,
 require_repro: bool,
@@ -133,6 +136,9 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
         .max_output_tokens = chat.config.max_output_tokens,
         .max_request_bytes = chat.config.max_request_bytes,
         .reasoning = chat.config.reasoning,
+        .reasoning_mode = chat.config.reasoning_mode,
+        .reasoning_value = "",
+        .fast = chat.config.fast,
         .remaining_output = if (chat.task) |t| t.outputCap(chat.turn_output_tokens) else chat.turn_output_tokens,
         .required_check = chat.required_check,
         .require_repro = chat.require_repro,
@@ -142,6 +148,7 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
     errdefer a.free(j.model);
     errdefer j.arena.deinit();
     const arena = j.arena.allocator();
+    j.reasoning_value = try arena.dupe(u8, chat.config.reasoning_value);
     j.network = try chat.config.network.snapshot(arena);
     errdefer j.network.wipeSnapshot();
     j.messages = try @import("context/builder.zig").overlay(arena, j.messages, brief, j.budget);

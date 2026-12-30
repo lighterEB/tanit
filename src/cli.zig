@@ -18,7 +18,7 @@ test {
 }
 
 const help =
-    \\tanit [chat] [消息] [--json | --jsonl] [--timeout 秒] [--context-kib 32|128|512]
+    \\tanit [chat] [消息] [--json | --jsonl] [--timeout 秒] [--context-kib 32..16384]
     \\  [--max-tool-calls 0..16] [--compact-results] [--include-usage]
     \\  [--max-requests 1..17] 限制每轮模型请求次数。暂停后可在交互终端用 /continue 继续。
     \\  [--task-requests 次数] [--task-operations 次数] [--task-output-tokens 数量] 跨续做轮次累计。

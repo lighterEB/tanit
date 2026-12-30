@@ -3,8 +3,12 @@ const Message = @import("provider.zig").Message;
 const Allocator = std.mem.Allocator;
 
 // A byte bound on encoded messages, not a provider-specific token count.
-pub const default_kib = 128;
-pub const choices = [_]u16{ 32, default_kib, 512 };
+pub const default_kib = 512;
+pub const choices = [_]u16{ 128, default_kib, 2048, 8192 };
+
+pub fn isValidKib(kib: u16) bool {
+    return kib >= 32 and kib <= 16384;
+}
 
 // Extra bytes for a JSON string: short escapes add one, \u00XX adds five.
 const escape_cost = blk: {
@@ -257,6 +261,9 @@ test "context omits whole turns and counts escaped JSON including delimiters" {
     }
     try std.testing.expectError(error.ContextTooLarge, first(&messages, bytes.len - 1));
     try std.testing.expectEqual(0, try first(&messages, default_kib * 1024));
+    const large_draft: [250 * 1024]u8 = @splat('a');
+    try std.testing.expect(fitsUser(&large_draft, default_kib * 1024));
+    try std.testing.expect(isValidKib(128) and isValidKib(8192) and !isValidKib(16) and !isValidKib(20000));
 
     const draft = Message{ .role = .user, .content = "继续\n检查" };
     const combined = try std.json.Stringify.valueAlloc(std.testing.allocator, messages[2..].* ++ .{draft}, .{ .emit_null_optional_fields = false });

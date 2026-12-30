@@ -1,11 +1,48 @@
 const std = @import("std");
-const Config = @import("core/provider.zig").Config;
-pub const Protocol = @import("core/provider.zig").Protocol;
+const provider_mod = @import("core/provider.zig");
+const Config = provider_mod.Config;
+pub const Protocol = provider_mod.Protocol;
+pub const Reasoning = provider_mod.Reasoning;
+pub const effort_names = @typeInfo(Reasoning).@"enum".field_names;
+pub const ReasoningMode = provider_mod.ReasoningMode;
 const Network = @import("core/network.zig").Settings;
 const Allocator = std.mem.Allocator;
 const storage = @import("config/storage.zig");
 const Record = storage.Record;
+pub const ModelSpec = storage.ModelSpec;
+pub const ThinkMap = storage.ThinkMap;
 const context = @import("core/context.zig");
+
+pub fn cloneModelSpec(a: Allocator, spec: ModelSpec) !ModelSpec {
+    var copy = spec;
+    copy.id = try a.dupe(u8, spec.id);
+    errdefer a.free(copy.id);
+    copy.think_map = .{ .mode = spec.think_map.mode };
+    errdefer freeMapping(a, copy.think_map);
+    inline for (effort_names) |name| {
+        @field(copy.think_map, name) = try a.dupe(u8, @field(spec.think_map, name));
+    }
+    return copy;
+}
+
+fn freeMapping(a: Allocator, map: ThinkMap) void {
+    inline for (effort_names) |name| a.free(@field(map, name));
+}
+
+pub fn freeModelSpec(a: Allocator, spec: ModelSpec) void {
+    a.free(spec.id);
+    freeMapping(a, spec.think_map);
+}
+
+fn validateModelSpec(spec: ModelSpec) !void {
+    if (spec.id.len == 0 or spec.id.len > 512 or std.mem.findAny(u8, spec.id, "\r\n\x00") != null) return error.InvalidConfig;
+    if (spec.context_k == 0 or spec.context_k > ModelSpec.max_context_k) return error.InvalidConfig;
+    if (spec.max_out_k) |out_k| if (out_k == 0 or out_k > ModelSpec.max_output_k) return error.InvalidConfig;
+    inline for (effort_names) |name| {
+        const val = @field(spec.think_map, name);
+        if (val.len > 64 or std.mem.findAny(u8, val, "\r\n\x00") != null) return error.InvalidConfig;
+    }
+}
 
 pub const Profile = struct {
     endpoint: []u8,
@@ -13,6 +50,7 @@ pub const Profile = struct {
     protocol: Protocol = .chat,
     name: []const u8 = "",
     models: []const []const u8 = &.{},
+    model_specs: []ModelSpec = &.{},
     key: []u8,
     bearer: bool,
     tools: bool = false,
@@ -26,17 +64,40 @@ pub const Profile = struct {
         errdefer a.free(url);
         const name = try a.dupe(u8, model);
         errdefer a.free(name);
-        return .{ .endpoint = url, .model = name, .key = try a.dupe(u8, key), .bearer = key.len != 0 };
+        const secret = try a.dupe(u8, key);
+        errdefer {
+            std.crypto.secureZero(u8, secret);
+            a.free(secret);
+        }
+        var p: Profile = .{ .endpoint = url, .model = name, .key = secret, .bearer = key.len != 0 };
+        errdefer {
+            for (p.model_specs) |spec| freeModelSpec(a, spec);
+            a.free(p.model_specs);
+        }
+        if (model.len != 0) {
+            const list = try a.alloc(ModelSpec, 1);
+            errdefer a.free(list);
+            list[0] = try cloneModelSpec(a, .{ .id = model });
+            p.model_specs = list;
+        }
+        return p;
     }
 
     pub fn deinit(p: Profile, a: Allocator) void {
         std.crypto.secureZero(u8, p.key);
         a.free(p.key);
+        for (p.model_specs) |spec| freeModelSpec(a, spec);
+        a.free(p.model_specs);
         for (p.models) |id| a.free(id);
         a.free(p.models);
         a.free(p.model);
         a.free(p.name);
         a.free(p.endpoint);
+    }
+
+    pub fn findModel(p: Profile, id: []const u8) ?ModelSpec {
+        for (p.model_specs) |spec| if (std.mem.eql(u8, spec.id, id)) return spec;
+        return null;
     }
 
     pub fn provider(p: Profile) Config {
@@ -52,23 +113,115 @@ pub const Profile = struct {
         };
     }
 
+    pub fn providerForModel(p: Profile, model_id: []const u8, reasoning: ?Reasoning, fast: bool) Config {
+        var cfg = p.provider();
+        if (p.findModel(model_id)) |spec| {
+            cfg.tool_model = if (spec.tools) spec.id else "";
+            cfg.max_output_tokens = if (spec.max_out_k) |k| k * @as(u32, if (spec.decimal_output) 1000 else 1024) else null;
+            cfg.reasoning = if (spec.thinking) reasoning else null;
+            cfg.reasoning_mode = spec.think_map.mode;
+            cfg.reasoning_value = if (spec.thinking) spec.think_map.valueFor(reasoning) else "";
+            cfg.fast = spec.fast and fast;
+            const model_kib: u16 = @intCast(@min(@as(u64, spec.context_k) * 4, 16384));
+            cfg.context_kib = @max(p.context_kib, model_kib);
+        } else {
+            cfg.tool_model = if (p.tools and std.mem.eql(u8, model_id, p.model)) p.model else "";
+            cfg.reasoning = reasoning;
+            cfg.fast = false;
+        }
+        return cfg;
+    }
+
+    pub fn isReady(p: Profile) bool {
+        if (p.endpoint.len == 0) return false;
+        if (p.model_specs.len == 0 and p.model.len == 0) return false;
+        if (p.bearer and p.key.len == 0) return false;
+        _ = p.provider().validate() catch return false;
+        return true;
+    }
+
+    pub fn checkSaved(p: Profile) !void {
+        var cfg = p.provider();
+        cfg.requires_key = false;
+        _ = try cfg.validate();
+        if (p.model_specs.len == 0 and p.model.len == 0) return error.MissingModel;
+        if (p.name.len > 128 or std.mem.findAny(u8, p.name, "\r\n\x00") != null) return error.InvalidConfig;
+        if (!context.isValidKib(p.context_kib)) return error.InvalidConfig;
+        if (p.endpoint.len > 4096 or p.model.len > 512) return error.InvalidConfig;
+        if (p.model.len != 0 and std.mem.findAny(u8, p.model, "\r\n") != null) return error.InvalidConfig;
+        for (p.model_specs) |spec| try validateModelSpec(spec);
+    }
+
     pub fn check(p: Profile) !void {
         _ = try p.provider().validate();
-        if (p.model.len == 0) return error.MissingModel;
+        if (p.model.len == 0 and p.model_specs.len == 0) return error.MissingModel;
         if (p.name.len > 128 or std.mem.findAny(u8, p.name, "\r\n\x00") != null) return error.InvalidConfig;
-        if (std.mem.findScalar(u16, &context.choices, p.context_kib) == null) return error.InvalidConfig;
+        if (!context.isValidKib(p.context_kib)) return error.InvalidConfig;
         if (p.endpoint.len > 4096 or p.model.len > 512) return error.InvalidConfig;
-        if (std.mem.findAny(u8, p.model, "\r\n") != null) return error.InvalidConfig;
+        if (p.model.len != 0 and std.mem.findAny(u8, p.model, "\r\n") != null) return error.InvalidConfig;
+        for (p.model_specs) |spec| try validateModelSpec(spec);
+    }
+
+    pub fn setModelSpecs(p: *Profile, a: Allocator, specs: []const ModelSpec) !void {
+        if (specs.len > 256) return error.TooManyModels;
+        for (specs, 0..) |spec, i| {
+            try validateModelSpec(spec);
+            for (specs[0..i]) |prev| if (std.mem.eql(u8, prev.id, spec.id)) return error.InvalidConfig;
+        }
+        const next_specs = try a.alloc(ModelSpec, specs.len);
+        var specs_built: usize = 0;
+        errdefer {
+            for (next_specs[0..specs_built]) |s| freeModelSpec(a, s);
+            a.free(next_specs);
+        }
+        for (specs, next_specs) |src, *dst| {
+            dst.* = try cloneModelSpec(a, src);
+            specs_built += 1;
+        }
+        const next_ids = try a.alloc([]const u8, specs.len);
+        var ids_built: usize = 0;
+        errdefer {
+            for (next_ids[0..ids_built]) |id| a.free(id);
+            a.free(next_ids);
+        }
+        for (specs, next_ids) |src, *dst| {
+            dst.* = try a.dupe(u8, src.id);
+            ids_built += 1;
+        }
+        const next_model = try a.dupe(u8, if (specs.len > 0) specs[0].id else "");
+        for (p.model_specs) |old| freeModelSpec(a, old);
+        a.free(p.model_specs);
+        for (p.models) |id| a.free(id);
+        a.free(p.models);
+        a.free(p.model);
+        p.model_specs = next_specs;
+        p.models = next_ids;
+        p.model = next_model;
+        p.tools = if (specs.len > 0) specs[0].tools else false;
     }
 
     pub fn addModel(p: *Profile, a: Allocator, id: []const u8) !void {
-        if (id.len == 0 or id.len > 512 or std.mem.findAny(u8, id, "\r\n") != null) return error.InvalidConfig;
-        for (p.models) |item| if (std.mem.eql(u8, item, id)) return;
+        try p.addModelSpec(a, .{ .id = id });
+    }
+
+    pub fn addModelSpec(p: *Profile, a: Allocator, spec: ModelSpec) !void {
+        try validateModelSpec(spec);
+        for (p.models) |item| if (std.mem.eql(u8, item, spec.id)) return;
         if (p.models.len >= 256) return error.TooManyModels;
         const list = try a.alloc([]const u8, p.models.len + 1);
         errdefer a.free(list);
         @memcpy(list[0..p.models.len], p.models);
-        list[p.models.len] = try a.dupe(u8, id);
+        list[p.models.len] = try a.dupe(u8, spec.id);
+        errdefer a.free(list[p.models.len]);
+        // Only append to model_specs if not already present (e.g. from Profile.init).
+        if (p.findModel(spec.id) == null) {
+            const spec_list = try a.alloc(ModelSpec, p.model_specs.len + 1);
+            errdefer a.free(spec_list);
+            @memcpy(spec_list[0..p.model_specs.len], p.model_specs);
+            spec_list[p.model_specs.len] = try cloneModelSpec(a, spec);
+            a.free(p.model_specs);
+            p.model_specs = spec_list;
+        }
         a.free(p.models);
         p.models = list;
     }
@@ -76,17 +229,32 @@ pub const Profile = struct {
     fn fromRecord(a: Allocator, r: Record, key: []const u8) !Profile {
         var p = try init(a, r.endpoint, r.model, key);
         errdefer p.deinit(a);
+        // Rebuild model_specs explicitly from record fields.
+        for (p.model_specs) |old| freeModelSpec(a, old);
+        a.free(p.model_specs);
+        p.model_specs = &.{};
         p.context_kib = r.context_kib;
         p.protocol = r.protocol;
         p.name = try a.dupe(u8, r.name);
         p.include_usage = r.include_usage;
-        if (p.endpoint.len != 0) {
-            try p.check();
-            try p.addModel(a, p.model);
-            for (r.models) |id| try p.addModel(a, id);
-        }
         p.bearer = r.bearer;
         p.tools = r.tools;
+        if (r.model_specs.len > 0) {
+            for (r.model_specs) |spec| try p.addModelSpec(a, spec);
+            if (p.model.len != 0 and p.findModel(p.model) == null) try p.addModelSpec(a, .{ .id = p.model, .tools = r.tools });
+            for (r.models) |id| if (p.findModel(id) == null) try p.addModelSpec(a, .{ .id = id });
+        } else if (p.endpoint.len != 0) {
+            if (p.model.len != 0) try p.addModelSpec(a, .{ .id = p.model, .tools = r.tools });
+            for (r.models) |id| try p.addModelSpec(a, .{ .id = id, .tools = r.tools and std.mem.eql(u8, id, p.model) });
+        }
+        if (p.endpoint.len != 0) {
+            if (p.model.len == 0 and p.model_specs.len > 0) {
+                const first_id = try a.dupe(u8, p.model_specs[0].id);
+                a.free(p.model);
+                p.model = first_id;
+            }
+            try p.checkSaved();
+        }
         return p;
     }
 
@@ -97,6 +265,7 @@ pub const Profile = struct {
             .endpoint = p.endpoint,
             .model = p.model,
             .models = p.models,
+            .model_specs = p.model_specs,
             .bearer = p.bearer,
             .tools = p.tools,
             .context_kib = p.context_kib,
@@ -123,8 +292,65 @@ pub const Catalog = struct {
         arena.deinit();
     }
 
+    pub fn slotCount(self: Catalog) usize {
+        return 1 + self.others.items.len;
+    }
+
     pub fn get(self: Catalog, i: usize) Profile {
         return if (i == 0) self.active else self.others.items[i - 1];
+    }
+
+    pub fn findByEndpoint(self: Catalog, protocol: Protocol, endpoint: []const u8) ?usize {
+        var fallback: ?usize = null;
+        for (0..self.slotCount()) |i| {
+            const p = self.get(i);
+            if (p.endpoint.len == 0 or p.protocol != protocol or !std.mem.eql(u8, p.endpoint, endpoint)) continue;
+            if (p.isReady()) return i;
+            if (fallback == null) fallback = i;
+        }
+        return fallback;
+    }
+
+    pub fn findByOrigin(self: Catalog, origin: [32]u8) ?usize {
+        var fallback: ?usize = null;
+        for (0..self.slotCount()) |i| {
+            const p = self.get(i);
+            if (p.endpoint.len == 0) continue;
+            var digest: [32]u8 = undefined;
+            var hash = std.crypto.hash.sha2.Sha256.init(.{});
+            if (p.protocol != .chat) {
+                hash.update(@tagName(p.protocol));
+                hash.update("\x00");
+            }
+            hash.update(p.endpoint);
+            hash.final(&digest);
+            if (!std.mem.eql(u8, &origin, &digest)) continue;
+            if (p.isReady()) return i;
+            if (fallback == null) fallback = i;
+        }
+        return fallback;
+    }
+
+    pub fn firstReady(self: Catalog) ?usize {
+        for (0..self.slotCount()) |i| {
+            if (self.get(i).isReady()) return i;
+        }
+        return null;
+    }
+
+    pub fn loadKeychain(self: *Catalog, a: Allocator) void {
+        const credentials = @import("core/credentials.zig");
+        if (!credentials.Credential.isSupported()) return;
+        for (0..self.slotCount()) |i| {
+            if (i == 0 and self.temporary) continue;
+            const p = if (i == 0) &self.active else &self.others.items[i - 1];
+            if (p.endpoint.len == 0 or !p.bearer or p.key.len != 0) continue;
+            const cred = credentials.Credential.initProvider(p.endpoint, p.protocol) catch continue;
+            const secret = cred.read(a) catch continue;
+            std.crypto.secureZero(u8, p.key);
+            a.free(p.key);
+            p.key = secret;
+        }
     }
 
     fn setNetwork(self: *Catalog, a: Allocator, value: Network) !void {
@@ -135,8 +361,8 @@ pub const Catalog = struct {
         for (self.others.items) |*p| p.network = net;
     }
 
-    // Always return an independent candidate. Saving a new provider never
-    // changes the active slot; activation swaps only explicitly selected records.
+    // Always return an independent candidate. Saving a new provider keeps
+    // existing slots stable; the first saved provider fills an empty active slot.
     pub fn candidate(
         self: Catalog,
         a: Allocator,
@@ -146,18 +372,11 @@ pub const Catalog = struct {
         route: Network,
     ) !Catalog {
         var next: Catalog = .{
-            .active = try Profile.init(a, self.active.endpoint, self.active.model, self.active.key),
+            .active = try Profile.fromRecord(a, self.active.record(), self.active.key),
             .temporary = self.temporary,
             .saved_active = self.saved_active,
         };
         errdefer next.deinit(a);
-        next.active.bearer = self.active.bearer;
-        next.active.protocol = self.active.protocol;
-        next.active.name = try a.dupe(u8, self.active.name);
-        next.active.tools = self.active.tools;
-        next.active.context_kib = self.active.context_kib;
-        next.active.include_usage = self.active.include_usage;
-        for (self.active.models) |id| try next.active.addModel(a, id);
         if (self.legacy) |data| next.legacy = try a.dupe(u8, data);
         try next.others.ensureTotalCapacity(a, self.others.items.len + 1);
         for (self.others.items) |p| next.others.appendAssumeCapacity(try Profile.fromRecord(a, p.record(), p.key));
@@ -167,7 +386,12 @@ pub const Catalog = struct {
                 const dest = if (idx == 0) &next.active else &next.others.items[idx - 1];
                 dest.deinit(a);
                 dest.* = copy;
-            } else next.others.appendAssumeCapacity(copy);
+            } else if (!next.temporary and next.active.endpoint.len == 0) {
+                next.active.deinit(a);
+                next.active = copy;
+            } else {
+                next.others.appendAssumeCapacity(copy);
+            }
         }
         if (activate) {
             const idx = edited orelse return error.InvalidConfig;
@@ -180,6 +404,45 @@ pub const Catalog = struct {
             next.active = selected;
             next.temporary = false;
             next.saved_active = false;
+        }
+        try next.setNetwork(a, route);
+        return next;
+    }
+
+    pub fn hasEndpoint(self: Catalog, protocol: Protocol, endpoint: []const u8) bool {
+        for (0..self.slotCount()) |i| {
+            if (i == 0 and self.temporary) continue;
+            const p = self.get(i);
+            if (p.endpoint.len != 0 and p.protocol == protocol and std.mem.eql(u8, p.endpoint, endpoint)) return true;
+        }
+        return false;
+    }
+
+    pub fn remove(self: Catalog, a: Allocator, index: usize, route: Network) !Catalog {
+        if (index == 0 and self.temporary) return error.InvalidConfig;
+        if (index >= self.slotCount()) return error.InvalidConfig;
+        var next: Catalog = .{
+            .active = try Profile.fromRecord(a, self.active.record(), self.active.key),
+            .temporary = self.temporary,
+            .saved_active = self.saved_active,
+        };
+        errdefer next.deinit(a);
+        if (self.legacy) |data| next.legacy = try a.dupe(u8, data);
+        try next.others.ensureTotalCapacity(a, self.others.items.len);
+        for (self.others.items) |p| next.others.appendAssumeCapacity(try Profile.fromRecord(a, p.record(), p.key));
+        if (index == 0) {
+            next.active.deinit(a);
+            if (next.others.items.len > 0) {
+                next.active = next.others.orderedRemove(0);
+            } else {
+                next.active = try Profile.init(a, "", "", "");
+            }
+        } else {
+            const removed = next.others.orderedRemove(index - 1);
+            removed.deinit(a);
+            if (next.temporary and next.saved_active and index == 1) {
+                next.saved_active = next.others.items.len > 0;
+            }
         }
         try next.setNetwork(a, route);
         return next;
@@ -258,4 +521,98 @@ pub fn load(a: Allocator, io: std.Io, path: []const u8, env: *const std.process.
         .username = n.username,
     });
     return catalog;
+}
+
+test "profile model specs round-trip, handle missing keys and map capabilities" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const path = try std.fs.path.join(a, &.{ root, "settings.json" });
+    defer a.free(path);
+
+    var p = try Profile.init(a, "https://api.example.com/v1/chat/completions", "m-full", "");
+    defer p.deinit(a);
+    p.bearer = true;
+    try p.setModelSpecs(a, &.{
+        .{
+            .id = "m-full",
+            .tools = true,
+            .web_search = true,
+            .fast = true,
+            .thinking = true,
+            .context_k = 200,
+            .max_out_k = 32,
+            .think_map = .{ .mode = .effort, .low = "low", .medium = "medium", .high = "high", .xhigh = "ultra" },
+        },
+        .{ .id = "m-lite", .context_k = 64 },
+    });
+    try p.checkSaved();
+    try std.testing.expect(!p.isReady());
+    const cfg_full = p.providerForModel("m-full", .xhigh, true);
+    try std.testing.expectEqualStrings("m-full", cfg_full.tool_model);
+    try std.testing.expectEqual(@as(?u32, 32 * 1024), cfg_full.max_output_tokens);
+    try std.testing.expectEqualStrings("ultra", cfg_full.reasoning_value);
+    try std.testing.expect(cfg_full.fast);
+    const cfg_lite = p.providerForModel("m-lite", .high, true);
+    try std.testing.expectEqualStrings("", cfg_lite.tool_model);
+    try std.testing.expect(cfg_lite.reasoning == null);
+    try std.testing.expect(!cfg_lite.fast);
+
+    var empty: Catalog = .{ .active = try Profile.init(a, "", "", "") };
+    defer empty.deinit(a);
+    var saved = try empty.candidate(a, null, p, false, .{});
+    defer saved.deinit(a);
+    try saved.save(a, io, path);
+
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var reloaded = try load(a, io, path, &env);
+    defer reloaded.deinit(a);
+    const r = reloaded.get(0);
+    try std.testing.expect(!r.isReady());
+    const spec = r.findModel("m-full").?;
+    try std.testing.expect(spec.tools and spec.web_search and spec.fast and spec.thinking);
+    try std.testing.expectEqual(@as(u32, 200), spec.context_k);
+    try std.testing.expectEqual(@as(?u32, 32), spec.max_out_k);
+    try std.testing.expectEqualStrings("ultra", spec.think_map.xhigh);
+    try std.testing.expect(r.findModel("m-lite") != null);
+
+    // Providing a session key makes the profile ready.
+    a.free(reloaded.active.key);
+    reloaded.active.key = try a.dupe(u8, "sk-test");
+    try std.testing.expect(reloaded.active.isReady());
+    try std.testing.expectEqual(@as(?usize, 0), reloaded.firstReady());
+
+    // Legacy v1 file without model_specs loads cleanly.
+    const v1 = "{\"endpoint\":\"https://legacy.example.com/v1/chat/completions\",\"model\":\"legacy-m\",\"tools\":true}";
+    try tmp.dir.writeFile(io, .{ .sub_path = "settings.json", .data = v1 });
+    var legacy_cat = try load(a, io, path, &env);
+    defer legacy_cat.deinit(a);
+    try std.testing.expect(legacy_cat.active.isReady());
+    try std.testing.expect(legacy_cat.active.findModel("legacy-m").?.tools);
+
+    // Removing a provider promotes the next slot and empties cleanly.
+    var p1 = try Profile.init(a, "https://one.example.com/v1/chat/completions", "m1", "k1");
+    defer p1.deinit(a);
+    var p2 = try Profile.init(a, "https://two.example.com/v1/chat/completions", "m2", "k2");
+    defer p2.deinit(a);
+    var cat0: Catalog = .{ .active = try Profile.init(a, "", "", "") };
+    defer cat0.deinit(a);
+    var cat1 = try cat0.candidate(a, null, p1, false, .{});
+    defer cat1.deinit(a);
+    var cat2 = try cat1.candidate(a, null, p2, false, .{});
+    defer cat2.deinit(a);
+    try std.testing.expectEqual(@as(usize, 2), cat2.slotCount());
+    try std.testing.expect(cat2.hasEndpoint(.chat, "https://one.example.com/v1/chat/completions"));
+    var cat_rem1 = try cat2.remove(a, 0, .{});
+    defer cat_rem1.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), cat_rem1.slotCount());
+    try std.testing.expectEqualStrings("https://two.example.com/v1/chat/completions", cat_rem1.active.endpoint);
+    try std.testing.expect(!cat_rem1.hasEndpoint(.chat, "https://one.example.com/v1/chat/completions"));
+    var cat_rem0 = try cat_rem1.remove(a, 0, .{});
+    defer cat_rem0.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), cat_rem0.active.endpoint.len);
 }
