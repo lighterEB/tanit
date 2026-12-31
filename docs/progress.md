@@ -2,6 +2,112 @@
 
 Use the [release and feature WBS](superpowers/plans/2026-12-28-release-wbs.md) for proposed version scope, dependencies and acceptance checklists. Keep observed results and remaining platform gaps in this log.
 
+## Current engineering baseline
+
+**2026-12-29 · `0.1.0-dev` · [862f796](https://github.com/lighterEB/tanit/commit/862f796c87a64e316a1e596d4ce2699a6145699f) · Zig 0.17.1 / NanoUI 0.16.3.** Both native CI jobs passed at this revision. Later local observations below cover different working trees. No release has been approved.
+
+**Next P0 — remote MCP qualification (2.7 / 3.2).** With an independently authorized HTTPS MCP test service and service-specific credentials, verify TLS, allowlisting, call approval, denial and disconnect. Never forward the model key to a service. No such remote service was supplied for the runs below.
+
+### V6 native workbench — 2026-12-30
+
+The second native pass implements a grouped 242 px sidebar, 44 px header, launcher, conversation steps and recorded writes, composer queues and model picker, a resizable tabbed workspace, and eleven settings destinations. Local project names can group multiple folders; a chat and its grants still belong to a single root. Provider cards open a separate detail surface and staged model editor. Configured means local validation passed, not a successful network probe. The window requests native blur with an 84% theme tint; reading surfaces are opaque. No prototype sessions or model capabilities are seeded into the product.
+
+**Visual comparison.** Captured independent V6 and native frames at 1440×900, 1160×760, 1040×760 and 600×480, in English and Simplified Chinese, light and dark. Each combination covered the launcher, action and model menus, project and model dialogs, workspace, General, Network, Providers and About. All 160 pairs, their 50% overlays and amplified differences decoded. Browser chrome was excluded; macOS offscreen frames were reduced from 2× to logical pixels. A ±12 px luminance search around one primary rectangle per scene estimated 562 matching edges, 70 within one pixel and eight within two pixels. This includes fixed viewport boundaries and is not a whole-screen similarity score. Cropped comparisons informed compact launcher placement, message line heights, file rows, modal backgrounds and icon sizes. The light launcher input's top/bottom border rows matched at every tested size and language, including 227/321 (Chinese) and 223/317 (English) at 600×480.
+
+**Regressions and retests.** Switching chats discarded an unsent model choice, and a changed provider appeared as the accessible value of a previous chat's picker. Per-chat selection and a disabled picker for mismatched origins corrected both. An earlier modal underlay conflicted with controls when a chat was named after a proxy mode; the modal is now registered first, with background input, focus and accessibility isolated. With the Mac locked and display asleep, display-linked updates stalled partial replies, interrupted snapshots and workspace menu transitions. Window-owned wakeups during outstanding work fixed all three playback scenarios under those conditions. Older playback paths for settings, Git, file search, model selection and package return also failed and were updated to exercise the new controls.
+
+**Local checks.** Zig 0.17.1 on Apple Silicon: `zig build test --summary all` succeeded (109 passed, four skipped across executed targets, including desktop 62 passed and two skipped; one cached target). Headless `test-core` succeeded with cached tests. Native build, package, strict signature verification, format and diff checks passed. One final sequential run passed package, desktop_languages, settings, discovery, sessions, proxy, protocols, agent, files, editor, instructions, outcomes and stream_chat. The last stream playback observed two sends, two requests and 0.659 s from the partial accessibility dump to socket close, not click latency. Model and proxy endpoints were local fixtures. Intel macOS and Windows x64 packages cross-built; Intel signature and Windows GUI subsystem, manifest, icon and notices were checked statically. No native Intel or Windows run, hosted CI, hands-on IME, screen-reader or OS material validation in this pass.
+
+**Not pixel-identical or feature-equivalent.** Native fonts, inline code, focus outlines, title truncation, scrollbars, system button clearance, shadows and some labels differ. The timeline reports actual writes rather than invented descriptions, line counts or durations. The editor uses a dedicated view. Plan and Goal are editable prompts. Git and remote provisioning, inline review comments and rollback, direct commits, embedded browsing, an interactive shell, plugin management, and per-model token and custom thinking mappings are not implemented by the prototype comparison. Git inspection, background jobs and links to the default browser are available instead. The matrix does not establish every hover, transition, approval, error or provider capability.
+
+### Desktop language — 2026-12-30
+
+English and Simplified Chinese are selectable in General, with system detection and an English fallback. A static paired catalog covers desktop labels, prompts, approvals, recovery and shared error keys. The preference travels with local appearance settings; the CLI, model protocols, stored transcripts and raw tool output are unchanged. HTML design prototypes and brand assets are separate work.
+
+- Apple Silicon, Zig 0.17.1: native build, package, strict signature check, Zig tests (133 passed, 6 skipped across targets including imported tests), headless checks, 11 desktop scripts, nine CLI/transport scripts and standard replay 11/11 passed. The expanded desktop test target passed 59 with two skips. Tests exercise language changes at 380 and 1160 px, bilingual search, approval scope, recovery text and provider layout at 380, 600 and 1160 px.
+- The former packaged language playback passed both themes and languages, restart, draft retention, unknown-language fallback and provider-file isolation. On a Chinese macOS host, an English `LANG` did not override the system UI language. See [current UI checks](development.md#ui-checks) for the current procedure.
+- Intel macOS and Windows x64 packages cross-built. No native Intel or Windows run of this change, hosted CI, or hands-on IME, keyboard and screen-reader review yet. Offscreen playback is not manual acceptance.
+
+### Edit order and checkpoint costs
+
+A local experiment on Apple Silicon ran 39/39 **scripted** cases (264 loopback POSTs): two and three modules, read-first, per-file and unspecified prompts, 32/128 KiB windows, three repetitions, plus three missing-file recoveries. A separate premature edit was denied at operation two. The unspecified replay alternated predefined sequences; it does not measure model preference. Git, approved file operations and independent checks were real. The live matrix was not run: the previous process did not retain credentials. The earlier two-file live failure remains open.
+
+The 18 rename trials at each window sent 341,524 vs 4,760,974 JSON body bytes in total. The smaller window omitted one synthetic 35,000-byte reply; the larger one retained it on every request. At 32 KiB, read-first vs per-file used 15,220 vs 15,287 bytes for two modules and 22,976 vs 23,186 for three. Both orders took six or eight requests respectively. These are fixture bytes, not token, cost or live quality estimates. Keep the default policy unchanged.
+
+`tests/session_bench.py`, Zig 0.17.1 ReleaseFast, `862f796` vs the approval-checkpoint working tree. Four manual reads, one warm-up then five alternating samples per binary. Publications increased from five to nine, counting pre-approval writes and excluding the seed.
+
+| Prior turns | Seed bytes | Median total ms before → after | Median logical bytes before → after | Peak RSS median bytes before → after |
+| --- | ---: | ---: | ---: | ---: |
+| 10 | 21,675 | 632.55 → 642.25 | 113,593 → 203,171 | 5,079,040 → 5,079,040 |
+| 480 | 1,028,376 | 642.61 → 651.16 | 5,184,705 → 9,331,175 | 6,455,296 → 6,422,528 |
+| 512 | 1,096,933 | 637.39 → 643.57 | 1,110,470 → 1,113,592 | 6,569,984 → 6,537,216 |
+| 2,048 | 4,388,581 | 648.24 → 644.51 | 4,426,693 → 4,429,816 | 10,780,672 → 10,797,056 |
+
+The largest extra write volume was just below 1 MiB, where each prompt rewrites the main file. Above the threshold the extra suffixes totaled about 3 KiB. The small timing differences are not evidence of a speedup. Preserve the approval checkpoint when evaluating changes to the threshold.
+
+### Live integration and approval recovery
+
+Apple Silicon macOS, Zig 0.17.1, working tree based on `862f796`. One authorized Qwen deployment, isolated synthetic files and a local stdio peer. These are individual observations, not model rankings. Only aggregate results are recorded. These local probes are outside the standard verification suite.
+
+| Scenario | Observed result |
+| --- | --- |
+| Protocol smoke before the fix | Chat Completions, Responses and Messages each passed discovery, one text request and a two-request skill + exact-path read. No TLS bypass. |
+| Fixed role + stdio MCP | A random answer generated by the peer matched the final response. Two requests, one approved call. Before / after fix: 671 / 693 reported total tokens, 4,055 / 3,653 ms. |
+| Three-module rename | Both trials passed three reads, three exact edits, the required check and an independent rerun. Eight requests each; 6,820 / 6,467 tokens, 13,370 / 10,969 ms. |
+| Boundary and missing-file fixtures | Before the fix: boundary repair passed (5 requests, 4,228 tokens); recovery passed after one expected failed read (4 requests, 2,233 tokens). |
+| Two-module control | **Failed** after the fix: edit requested instead of the second read. The harness denied it before writing; no check ran (2 requests, 1,185 tokens). Keep this result separate from the three-module trials. |
+| Compact restart under a read-only role | The pre-fix run returned the correct marker but recorded 3 of 4 observed requests. After the fix both counts were 4, with two approved reads, no replay and the correct marker. Resumed turn: 3,478 ms. |
+
+The CLI previously saved complete tool pairs but not the model response awaiting manual approval. A forced exit there lost a request from cumulative accounting. The blocking host now saves before prompting. The large-session first-prompt regression also exposed missing verification state: the checkpoint now retains a required check, one request and zero decisions. Reopening without the check or with an exhausted cap makes no POST. This does not cover crashes during an in-flight request.
+
+Post-fix local checks: native and headless builds, `test-core` (73 passed, 4 skipped), desktop test target (56 passed, 2 skipped; other targets cached), nine CLI/transport suites, loopback MCP probe and standard replay 11/11. No post-fix Windows, Intel, desktop interaction or remote CI run.
+
+### CLI reliability acceptance
+
+Local Apple Silicon macOS, Zig 0.17.1, `862f796` plus the [extended POSIX fixture](../tests/cli_runtime.py). The headless build, nine CLI/transport scripts, standard replay (11/11), formatting and diff checks passed. `test-core` succeeded from cache. This is a scripted loopback model driving the real CLI, Git, files and processes. The CI run below predates these additions; no Windows, Intel, desktop or live-service rerun for this batch.
+
+- **Interrupted three-module rename (1.5–1.8).** Killed the CLI at the second edit prompt. The checkpoint matched the last transmitted history and Git showed only the first edit. After an external change, `/changes` distinguished a matching write from a changed read without exposing file text. No temporary grant returned.
+- **Context and verification.** Reducing the window from 128 to 32 KiB blocked ordinary continuation before POST without changing the snapshot. Compact continuation retained the goal without the large file body. The stale edit failed for lack of a fresh read; the checker reported `ImportError`. After fresh approvals, reads and repairs, each module had one confirmed write. The external note survived, the recorded check passed and the unchanged checker passed independently.
+- **Stop and denial.** The service and child PIDs disappeared on stop, timeout and normal exit. Stop and timeout were checked while the CLI was still open. [Tool regressions](../tests/cli_tools.py) also verified no command execution or continuation POST after denial and no duplicate execution after repeated failure.
+
+These checks establish CLI recovery for the tested sequence, not automatic rollback, model planning quality or desktop parity.
+
+### Capability and host matrix
+
+Shared logic does not imply identical controls. See [runtime ownership](architecture.md#host-agnostic-runtime-srcruntimezig-srcruntime) and the [CLI reference](../README.md#headless-cli).
+
+| WBS / capability | Core and Runtime | CLI | Desktop | Remaining proof or scope |
+| --- | --- | --- | --- | --- |
+| M0 / execution | `Turn.Runner` drives events, approval, cancellation and checkpoint acknowledgments | Blocking adapter; text, JSON and JSONL | Per-thread `Controller` polls without blocking the UI | Compare the same interrupted task in both hosts |
+| 1.2–1.4, 3.4, 3.7 / models | Chat Completions, Responses, Messages, streaming and per-request usage | Environment-selected endpoint and model; explicit budgets | Provider profiles, discovery, proxy settings and request review | Requalify live protocols, usage and routing on this runtime |
+| 1.5–1.7, 2.5, 3.5 / project work | Scoped decisions, read snapshots, edits, command management and change analysis | Explicit grants, required checks, jobs and `/changes` | Approval cards, background tasks, workspace changes and Git review | Commands are not sandboxed. No claim of isolated worktrees or transactional undo |
+| 1.8, 2.3 / continuity | Whole-turn context selection, compact handoff, briefs and paused-write checks | Named snapshots, incremental `.pending`, `/brief`, `/continue --compact` | `Store` persists threads in `sessions.json`; recovery bar and write inspection | Distinct stores, not interchangeable files. A task mark is not verification |
+| 2.2, 2.6 / roles and skills | Role constraints, layered instructions, literal templates and skill selection | Profile management, preview and explicit invocation | Role selection, skill preview, enable/disable and next-turn queue | Selection is not full library management or delegated execution |
+| 2.7, 3.2 / services | MCP tools over stdio and Streamable HTTP; separate connection and call approval | Named service selection; file-based credential commands | Service preview, connect/disconnect and tool approval | Local peers tested; hosted authentication, revocation and credential file lifecycle still open |
+
+### Verification by platform
+
+[Actions 52515002971](https://github.com/lighterEB/tanit/actions/runs/52515002971) passed for `862f796`. The two jobs covered different checks. The first macOS allocation was cancelled before any step ran due to hosted runner capacity; the retry passed. Windows cancellation fixtures now distinguish a peer reset from unrelated read failures.
+
+| Platform | Evidence at this revision | Limit |
+| --- | --- | --- |
+| macOS ARM64 (`macos-15`) | Native build, Zig tests, package and signature check, snapshots, nine CLI/transport scripts and standard replay. Cross-built and inspected the Windows x64 package. | Offscreen snapshots are not manual interaction or distribution signing |
+| Windows x64 (`windows-2025`) | Native headless, core/runtime/CLI and desktop tests, command/job cases, package launch and draft retention, snapshots, `cli.py`, `cli_turns.py`, `cli_agents.py` and standard replay | POSIX-only cases and the full macOS transport suite did not run here |
+| Intel macOS | Cross-built package and signature check from ARM64 | Earlier Intel native playback below is separate, not a native rerun of this revision |
+
+### Release gates and open risks
+
+These observations against the [common gates](superpowers/plans/2026-12-28-release-wbs.md#common-release-gate--repeat-for-each-candidate-m6) are not candidate sign-off.
+
+| Gate | Evidence and missing acceptance |
+| --- | --- |
+| G1 Scope | Open. Demonstrate the complete provider-to-resume and project-to-reviewed-diff flows; partial packages are not accepted leaves. |
+| G2 Automated | Both CI jobs passed at `862f796`. Repeat applicable desktop interaction scripts on the candidate; platform-specific skips are not passes. |
+| G3 Live | Partial. [Shared-runtime probes](#live-integration-and-approval-recovery) passed against one deployment with local tools and stdio MCP. The earlier TLS failure did not recur. Remote MCP, system proxy routing and the full release workflow remain open. |
+| G4 Cross-build | Windows x64 package cross-build passed; keep it separate from native Windows evidence. |
+| G5 Native | Partial. Check Chinese IME, clipboard, scaling, picker, focus, stop/quit and process cleanup hands-on on all three hosts. |
+| G6 Package | Partial. Staged packages are not proof of signed distribution, upgrade, retained data, interrupted rollback or uninstall. |
+
 ## Desktop design and project guidance
 
 - ARM64 macOS, Zig 0.17.1: reproduced missing probe cost information at 600 px and a failed search past the first 32 title characters. Both regressions passed after the fixes. The provider layout test checks notice and action bounds at 380, 600 and 1160 px. Sampled hint, status and enabled stop-button color pairs in both themes met 4.5:1 (minimum 4.88:1). This is a palette calculation, not a rendered accessibility audit.
@@ -79,18 +185,18 @@ The eight [icon assets](../assets/icons/README.md) matched the original SHA-256 
 
 ## Implementation roadmap
 
-Work down the table within each priority. Keep live acceptance open when hardware or provider access is missing; proceed with independent engineering and isolated fixtures. The prototype is not evidence of working controls.
+Use the [current baseline](#current-engineering-baseline) for priority and platform status. This table maps engineering responsibilities; prototypes are not evidence of working controls.
 
 | Priority / dependency | Problem and baseline | Scope and deliverable | Acceptance and remaining risk |
 | --- | --- | --- | --- |
 | P0 M1a / current HTTP worker | Provider catalog functional with fixtures | SVG presets, custom URLs, explicit anonymous or scoped bearer access, discovery, model capability and isolated connection test. | Verify authorized live chat separately. Nonstandard URLs may lack discovery; require TLS outside loopback. |
 | P0 M1b / existing threads | Local snapshots and deletion implemented; manual validation open | Persist thread history, drafts, active selection and preferences. Preserve partial output, surface storage errors and guard history when changing provider. | Restart with two conversations, resume the right context, delete one and restart again. Check interrupted writes, malformed data, credential exclusion and shutdown races. |
 | P0 M1c / existing composer | Selectable text and Markdown copy implemented; synthetic candidate confirmation fixed | Check long replies, keyboard, IME, resize and follow behavior. | Confirm Chinese candidates without sending, multiline send, stop silent response and send again on both OSes. Playback alone cannot verify IME. |
-| P0 M2 / M1 protocols and history | Sequential calls, byte budget, replay and explicit project guidance implemented | Validate scoped instructions and tool use in live tasks; defer MCP until needed. | Authorized model calls a tool, receives correlated output and finishes. Validate model-specific token budgets separately. |
+| P0 M2 / M1 protocols and history | Shared turn runner, scoped instructions, tool budgets and local MCP integration | Validate the combined workflow with authorized services. | Verify correlated output, cancellation and model-specific limits separately. |
 | P0 M3 / M2 | Project browser, recents, local editor, approved tools and Git review implemented | Verify native picker, editor close/quit guard and project workflow. | Scripted project loop passed on macOS. Verify real model, human review and Windows process cleanup. Shell is not a sandbox. |
 | P0 M4 / M1–3 | Request ranges, destination and tool results persisted | Trace per-turn actions without duplicating secrets. Document storage/network boundaries. | Verify live requests and their evidence after restart. Test intranet and offline claims separately; no inbound service. |
 | P1 M5 / stable M3 | File and Git views, expandable records and a basic editor exist | Refine review links, usage, shortcuts and artifact previews. Research isolated native browser separately. | Navigate from action to real diff and back; measure long-thread responsiveness. Defer unsafe web content and full IDE features. |
-| P0 M6 / continuous | Local packages built for Apple Silicon, Intel Mac and Windows x64; Apple Silicon automation only | Platform matrix, icons, clipboard, file pickers, scaling, fonts, window lifecycle and packaging/data retention notes. | Exercise startup through upgrade and uninstall on macOS ARM/Intel and Windows x64; record unavailable hosts separately. No release without approval. |
+| P0 M6 / continuous | Native macOS ARM64 and Windows x64 CI; Intel macOS cross-package and earlier native checks | Platform matrix, icons, clipboard, file pickers, scaling, fonts, window lifecycle and packaging/data retention notes. | Exercise startup through upgrade and uninstall on all three hosts. No release without approval. |
 
 ### Reference decisions
 
@@ -317,7 +423,7 @@ Work down the table within each priority. Keep live acceptance open when hardwar
 - **Cross-builds only:** `zig build -Dheadless=true -Dtarget=x86_64-windows`,
   `zig build -Dheadless=true -Dtarget=aarch64-macos` and
   `zig build package -Dtarget=x86_64-windows --prefix zig-out/windows` succeeded.
-- **Unverified:** GitHub Actions workflow execution on `macos-15` and `windows-2025` (no push/CI run yet),
+- **At extraction, before the [CI run](#verification-by-platform):** unverified items included hosted CI,
   native Windows x64 and ARM64 macOS runs, live hosted model/MCP/system-proxy checks, and hands-on IME/UI review.
 
 ### Unified non-blocking Runtime & Desktop integration — 2026-12-29
@@ -354,10 +460,10 @@ Work down the table within each priority. Keep live acceptance open when hardwar
 - **Cross-builds only:** `zig build -Dheadless=true -Dtarget=x86_64-windows`,
   `zig build -Dheadless=true -Dtarget=aarch64-macos` and
   `zig build package -Dtarget=x86_64-windows --prefix zig-out/windows` succeeded.
-- **Unverified:** GitHub Actions CI run, Windows x64 / ARM64 macOS native runs, live hosted model/MCP/proxy
-  checks and hands-on IME/UI review remain open.
+- **At integration, before the [CI run](#verification-by-platform):** hosted CI, Windows x64 / ARM64 macOS native runs, live hosted model/MCP/proxy
+  checks and hands-on IME/UI review were still open.
 - Strengthened dual-OS CI coverage: added Windows native `cmd.exe`/Job Object unit tests in
   `src/core/command.zig` and `src/core/command/manager.zig` (cross-compiled locally only), added native
   Windows offscreen launch/draft verification in `tests/package.py`, and updated `.github/workflows/ci.yml`
   to run Windows desktop/package tests, capture offscreen light/dark snapshots, verify packages and upload
-  artifacts (pending the pushed CI run on `macos-15` and `windows-2025`).
+  artifacts. See [platform results](#verification-by-platform) for the subsequent run.

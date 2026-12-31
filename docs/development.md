@@ -70,20 +70,27 @@ loopback model. Check the ordered `/context` preview, absence of sibling guidanc
 allowlist filtering, child credential isolation, correlated text and error results, disconnect, timeout and child exit.
 `tests/cli.py` distinguishes waiting for response headers from a stalled stream before or after visible text.
 
+### CLI runtime checks
+
 Run `python3 tests/cli_runtime.py` on POSIX after building the CLI. It drives a pseudo-terminal with a loopback
 model and real Git state. Check task and session grants, mixed-source batch decisions, exact check confirmation,
 revocation, restart, restored task evidence, skill conflicts and one-turn disclosure. The process scenario uses a
-loopback-only listener and a real descendant; both explicit stop and normal CLI exit must remove the processes.
+loopback-only listener and a real descendant. Explicit stop, deadline expiry and normal CLI exit must remove
+both processes. Stop and timeout are checked before closing the CLI so exit cleanup cannot mask a leak.
+The three-module rename kills the CLI at the second edit prompt, modifies a previously read file externally,
+then reopens with a 32 KiB context. Ordinary continuation must refuse before POST. Compact continuation must
+retain the goal without copying the original large read, reject a stale edit and require new approvals. Compare
+the Git diff, file contents and persisted outcomes, then rerun the unchanged checker independently.
 Run `python3 tests/cli_agents.py` and `python3 tests/cli_policy.py` with the headless binary for profile writes,
 role ceilings, isolated prompt overlays, serialized request limits and usage. `python3 tests/mcp_http.py` uses a
 loopback peer to check HTTP approval, bearer isolation, session teardown, JSON, chunked SSE and failure paths.
-Do not point credential tests at a personal Keychain. A temporary HOME does not isolate Security.framework.
-On macOS, `zig test src/cli.zig -framework CFNetwork -framework CoreFoundation -framework Security -lc` exercises the CLI-specific
+Use an isolated HOME on macOS or APPDATA on Windows for credential checks.
+On macOS, `zig test src/cli.zig -framework CFNetwork -framework CoreFoundation -lc` exercises the CLI-specific
 skill and baseline modules. Local fixtures are not evidence of provider availability or Windows cleanup.
 
 Run `python3 tests/read_ablation.py --report NEW_PATH` for a local three-arm CLI replay. Only with permission for up to 18 billable requests, add `--live --authorized` with an HTTPS Chat Completions endpoint and model. The relay checks the one-file grant, tool result and call ID, rotates ABC/BCA/CAB across three paths, fixes temperature at zero and checks the CLI's 1,024-token per-request limit. A keeps the original messages; B adds a short system instruction; C also sends successful reads as `OK: <text>`. The relay buffers SSE; timings include process startup, not streaming latency. The report records counts and outcome classes, not file contents or model text. Treat each run as a small paired experiment, not a model score.
 
-On macOS, build matched CLI binaries with `zig build -Dheadless=true -Doptimize=ReleaseFast --prefix PREFIX` and run `python3 tests/session_bench.py BASE/bin/tanit CANDIDATE/bin/tanit`. For 10 and 2,048 prior turns the fixture alternates binaries, discards one warm-up, and reports five-sample medians. First POST includes launch, parsing and request construction. Total time includes the local server, four pseudo-terminal approvals and file syncs. RSS is from `/usr/bin/time -l`. Published bytes sum four observed checkpoint file lengths and the final snapshot, not physical disk traffic. No model credentials are needed.
+On macOS, build matched CLI binaries with `zig build -Dheadless=true -Doptimize=ReleaseFast --prefix PREFIX` and run `python3 tests/session_bench.py BASE/bin/tanit CANDIDATE/bin/tanit`. For 10, 480, 512 and 2,048 prior turns the fixture alternates binaries, discards one warm-up, and reports five-sample medians. The middle cases bracket the 1 MiB incremental threshold. First POST includes launch, parsing and request construction. Total time includes the local server, four pseudo-terminal approvals and file syncs. RSS is from `/usr/bin/time -l`. Sample the current suffix or main file before each approval, on the next POST and at exit. Count changed file identities only; exclude the seed. Published bytes are logical file lengths, not physical disk traffic. No model credentials are needed.
 
 For a CPU-only context benchmark run `zig run -O fast src/core/context_bench.zig`. Compare the same workload and compiler on an idle host. The selection and preview medians cover 11 measured batches of 100 scans after warm-up. The paired full-rescan and incremental cases measure 11 batches of 40 five-step turns, including the first selection and four tool continuations. The maximum is the slowest batch mean, not an individual-request percentile. Compare checksums before latency; these are CPU-only selection measurements, not inference speed.
 

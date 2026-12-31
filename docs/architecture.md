@@ -103,7 +103,11 @@ An optional `pause` distinguishes request and output exhaustion from interruptio
 before sending. The worker stops before another POST if window pruning would discard that task. A new turn creates
 fresh per-turn budgets, approvals, file baselines and verification state. `core/task.zig` tracks cumulative caps
 and counts from the pre-turn base plus recorded requests and individual approval decisions. Final outcomes and
-provisional checkpoints share the same accounting. A checkpoint cannot count a later in-flight request.
+provisional checkpoints share the same accounting. The blocking CLI also publishes a stopped checkpoint before
+each manual tool prompt. This adds a write but preserves the completed request, reported usage and required-check
+state without recording an undecided tool as executed. An incremental suffix ending in the initial user message
+requires `awaiting_first_tool` and a nonzero task request count. Older tool-ending suffixes need no marker.
+A checkpoint cannot count a later in-flight request or time spent waiting after publication.
 `/continue --compact` uses the original goal and bounded operation metadata as wire-only context instead of replaying
 previous messages. It preserves absolute message indices, local history and the new turn's complete tool pairs.
 The report neither opens project files nor sends requests. Only `/status --check-files` reads the bound project through the workspace reader. For each path it compares the last saved creation or an exact replacement reconstructed from a prior single or batch read. An intervening command, missing baseline or malformed batch prevents reconstruction. These comparisons neither grant tools nor refresh edit baselines; use a fresh `--require-check` for resumed work.
@@ -208,9 +212,9 @@ Stop signals a supervisor, which cancels the request task to interrupt blocked s
 
 The first send binds history to a SHA-256 fingerprint of the exact URL. Chat checks the fingerprint before appending or sending another turn, including after restart. This avoids storing a second copy of the URL but does not authenticate the server. Model changes at the same URL still send history.
 
-## Later milestones (not implemented)
+## Remaining integration work
 
-- **M2 — Remaining harness work:** Validate model-specific token budgets and verify tools against a live provider. No multi-agent orchestration.
-- **M3 — Remaining local work:** Verify native file changes and child-process cancellation on Windows and repeat hands-on checks on macOS.
+- **M2:** Qualify model-specific budgets and tool use against authorized live services on the shared runtime. Role selection does not provide multi-agent orchestration.
+- **M3:** Windows CI exercises native command and background job cancellation. Verify interrupted multi-file changes, review and recovery across both hosts; retain hands-on process cleanup checks in the [platform matrix](progress.md#verification-by-platform).
 
 Full editor integration and a separately embedded browser are future desktop features. The main interface remains native NanoUI. See the [design guide](design.md) for the target visual specification and interactive reference prototype.

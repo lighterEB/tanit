@@ -33,17 +33,17 @@ Current package: `0.1.0-dev` in [build.zig.zon](../../../build.zig.zon). All tar
 
 | Stage | Target | Scope IDs | User outcome / exit demonstration | Baseline link | Decision |
 | --- | --- | --- | --- | --- | --- |
-| 0. · M0 baseline | — | — | Extract `src/runtime/` (Route A), centralize `core/paths.zig`, add dual-OS CI and clean small UI/test drift | M0 | Done locally · CI unrun |
+| 0 · M0 baseline | — | — | Extract `src/runtime/` (Route A), centralize `core/paths.zig`, add dual-OS CI and clean small UI/test drift | M0 | [Integrated; both CI jobs passed](../../progress.md#verification-by-platform) |
 | 1 · Reliable desktop | 0.1.0 | 1.1–1.4 | Configure a provider over the selected network, chat, stop, restart and resume safely (CLI experimental preview) | M1a–c, M4 | In acceptance · not released |
 | 1 · Reliable desktop | 0.2.0 | 1.5–1.8 | Desktop adopts `src/runtime/`; open a real project, approve a bounded edit, inspect the diff and recover the record | M2–M4 | Proposed |
-| 2 · Agent workflows | 0.3.0 | 2.1–2.5, 3.2.a* | Reuse an agent, instructions, model policy and scoped grants with native credential storage (Keychain + Windows Credential Manager) | M2, M5 | Proposed |
+| 2 · Agent workflows | 0.3.0 | 2.1–2.5, 3.2.a* | Reuse an agent, instructions, model policy and scoped grants with user-directory credential files | M2, M5 | Proposed |
 | 2 · Agent workflows | 0.4.0 | 2.6–2.8 | Install a skill, connect a service, revoke access and restore a clean backup (CLI + Desktop parity) | M2–M4 extensions | Proposed |
 | 3 · Professional use | 0.5.0 | 3.1–3.4 | Run a bounded delegated task with authenticated services and attributable usage | M2, M4 | Proposed |
 | 3 · Professional use | 0.6.0 | 3.5–3.8 | Review isolated changes and upgrade a staged installation without losing work | M3, M5, M6 | Proposed |
 | 4 · Ecosystem | 0.7.0 | 4.1–4.4 | Evaluate controlled extensions and unattended triggers with a reliable off switch | New scope | Discovery only |
 | 4 · Ecosystem | 0.8.0 | 4.5–4.8 | Evaluate opt-in knowledge and remote workflows with explicit data boundaries | New scope | Discovery only |
 
-**Sequencing:** Stage exit requires both release demonstrations and the common release gate. Engineering can proceed in parallel when listed dependencies are met. M0 extracts the CLI orchestration into `src/runtime/` so Desktop integrates mature capabilities directly instead of duplicating state machines. `*` Note: `3.2.a` (native credential storage) is surfaced early for `0.3.0` desktop UX while preserving its original stable ID. Discovery does not authorize implementation. For stage 4, the first leaf is a go/no-go decision; a no-go removes the second leaf from scope with rationale, never marks it passed. No automatic promotion to 1.0.
+**Sequencing:** Stage exit requires both release demonstrations and the common release gate. Engineering can proceed in parallel when listed dependencies are met. M0 extracts the CLI orchestration into `src/runtime/` so Desktop integrates mature capabilities directly instead of duplicating state machines. `*` Note: `3.2.a` (user-directory credential files) is surfaced early for `0.3.0` desktop UX while preserving its original stable ID. Discovery does not authorize implementation. For stage 4, the first leaf is a go/no-go decision; a no-go removes the second leaf from scope with rationale, never marks it passed. No automatic promotion to 1.0.
 
 ### How to track a change
 
@@ -55,7 +55,12 @@ Current package: `0.1.0-dev` in [build.zig.zon](../../../build.zig.zon). All tar
 | ID | Target → actual | Owner | State / reason | Next action | Issue / evidence |
 | --- | --- | --- | --- | --- | --- |
 | 1.1–1.4 | 0.1.0 → 0.1.0-dev | Tanit | Native implementation under acceptance | Complete G3, G5 and G6; qualify system proxy routing | [Checkpoint](../../progress.md#010-acceptance-checkpoint--2026-12-28) |
-| 1.3.b | 0.1.0 → — | Unassigned | Live acceptance open | Arrange an authorized endpoint; never paste keys into the log | [Outstanding verification](../../progress.md#outstanding-verification) |
+| 1.3.b | 0.1.0 → 0.1.0-dev | Tanit | Live CLI discovery, text and tool smoke passed on three protocols | Verify desktop save, activation, history isolation and credential retention | [Live evidence](../../progress.md#live-integration-and-approval-recovery) |
+| 1.5–1.8 | 0.2.0 → 0.1.0-dev | Tanit | CLI partial changes, external drift and fresh verification passed locally; checkpoints are not file transactions | Compare desktop recovery and review with the CLI sequence | [CLI evidence](../../progress.md#cli-reliability-acceptance) |
+| 2.2, 2.3, 2.5 | 0.3.0 → 0.1.0-dev | Tanit | Roles, context policy and scoped decisions exist. The register moved 2.5 from 0.4.0 to 0.3.0. | Verify policy sources, revocation and cross-project isolation | [Host matrix](../../progress.md#capability-and-host-matrix) |
+| 2.6, 2.7 | 0.4.0 → 0.1.0-dev | Tanit | Skill selection and local MCP peers exercised | Check library lifecycle, remote service and host parity | [Host matrix](../../progress.md#capability-and-host-matrix) |
+| 3.2, 3.4, 3.7 | 0.5.0–0.6.0 → 0.1.0-dev | Tanit | file-based credentials, usage records and timeout diagnostics exist | Verify file permissions and isolation, real authentication, routing and usage reconciliation | [Live gaps](../../progress.md#release-gates-and-open-risks) |
+| 3.5 | 0.6.0 → 0.1.0-dev | Tanit | Local diff review and change tracking only | Demonstrate isolated worktrees and action-to-diff navigation | [Host matrix](../../progress.md#capability-and-host-matrix) |
 
 ### Feature-to-version index
 
@@ -83,6 +88,7 @@ First candidate means the proposed dedicated workflow, not first existence of un
 | `src/ui/settings.zig`, `src/ui/theme.zig`, `src/ui/workbench.zig`, `src/ui/composer.zig` | Navigation, preferences, drafts, input and session selection | `src/main.zig` desktop checks, `tests/package.py` |
 | `src/config.zig`, `src/ui/providers.zig`, `src/core/discovery.zig`, `src/core/provider.zig` | Provider identity, migration, discovery and network consumers | `zig build test-core`, desktop acceptance in `docs/development.md` |
 | `src/core/chat.zig`, `src/core/context.zig`, `src/core/command.zig` | Turn policy, budgets and execution; keep UI out of core | `tests/cli_tools.py`, `tests/cli_turns.py` |
+| `src/runtime/`, `src/cli/`, `src/ui/runtime_panel.zig` | Shared policies, recovery and workflow controls | `tests/cli_runtime.py`, `tests/cli_workflows.py`, `tests/cli_policy.py`, `tests/mcp_http.py`, `zig build test` |
 | `src/ui/project.zig`, `src/ui/files.zig`, `src/ui/editor.zig` | Project scope, file review and local edits | Desktop file and editor acceptance in `docs/development.md` |
 | `build.zig`, `assets/packaging/` | Staged package and migration checks | `tests/package.py` |
 
@@ -139,11 +145,11 @@ First candidate means the proposed dedicated workflow, not first existence of un
 - [ ] 2.1.a Show effective value and source for project search, editor and Git preferences; reset to inheritance and verify an unrelated project is unchanged.
 - [ ] 2.1.b Switch between trusted and unfamiliar projects; exclusions affect discovery, not access grants, and project files cannot replace global networking or relax policy.
 
-#### 2.2 · Agents, instructions and templates · Planned · Needs: 2.1, 1.6
+#### 2.2 · Agents, instructions and templates · Baseline · Needs: 2.1, 1.6
 - [ ] 2.2.a Create, duplicate and deactivate a role with model and tool references; report missing references instead of silently switching providers.
 - [ ] 2.2.b Show applicable project and user instructions in order; insert a parameterized template only on request and verify the next project receives neither stale rules nor variables.
 
-#### 2.3 · Model and context policy · Planned · Needs: 1.3, 1.8
+#### 2.3 · Model and context policy · Baseline · Needs: 1.3, 1.8
 - [ ] 2.3.a Test capability defaults against provider, URL, protocol, account and model; switching model clears temporary overrides. Unknown capabilities remain off.
 - [ ] 2.3.b Reject output at or above context capacity, distinguish byte limits from tokens and compact a long turn without splitting tool/result pairs or deleting local history.
 
@@ -151,17 +157,18 @@ First candidate means the proposed dedicated workflow, not first existence of un
 - [ ] 2.4.a Find, rebind and reset shortcuts under General; detect collisions and retest text entry and IME on both platforms.
 - [ ] 2.4.b Test completion, approval and error notifications in foreground/background and with OS permission denied; hidden content stays hidden.
 
-### 0.4.0 — Skills and external services
+#### 2.5 · Scoped grants · Baseline · Needs: 2.1, 2.2
 
-#### 2.5 · Scoped grants · Planned · Needs: 2.1, 2.2
 - [ ] 2.5.a Show effective file, command, network and external tool decisions by project, agent and session; a restrictive parent rule wins.
 - [ ] 2.5.b Revoke a remembered decision and verify the next invocation asks again; temporary decisions expire and imported configuration cannot create grants.
 
-#### 2.6 · Skill library · Planned · Needs: 2.5
+### 0.4.0 — Skills and external services
+
+#### 2.6 · Skill library · Baseline · Needs: 2.5
 - [ ] 2.6.a Discover built-in, user and project skills; preview SKILL.md, resources and scripts with no execution. Surface malformed, untrusted and colliding names.
 - [ ] 2.6.b Create or import locally, edit, enable for one agent, invoke manually or by matching, then disable and unlink; external source files survive and scripts still require authorization.
 
-#### 2.7 · MCP service manager · Planned · Needs: 1.4, 2.5
+#### 2.7 · MCP service manager · Baseline · Needs: 1.4, 2.5
 - [ ] 2.7.a Add local stdio and remote HTTP services separately; validate command/arguments or URL, environment references, scope and timeouts. Opening a project starts neither.
 - [ ] 2.7.b With real local and remote test services, connect, list and restrict tools, approve a call, deny another, disconnect and retry a failure; logs are redacted and children exit.
 
@@ -177,21 +184,21 @@ First candidate means the proposed dedicated workflow, not first existence of un
 - [ ] 3.1.a Delegate a bounded read-only task with explicit context, depth, concurrency and budget limits; the child cannot expand its parent's authority.
 - [ ] 3.1.b Cancel a parent mid-task, verify children stop and results remain attributable after restart without duplicate work.
 
-#### 3.2 · Credential storage and MCP authentication · Planned · Needs: 2.7, 2.8
-- [ ] 3.2.a Bind credentials to service identity using native secure storage; exercise locked/unavailable storage and endpoint changes without falling back to plaintext.
+#### 3.2 · Credential storage and MCP authentication · Baseline · Needs: 2.7, 2.8
+- [ ] 3.2.a Bind credentials to service identity. Document plaintext storage in the user directory and verify file permissions, unreadable files, endpoint changes and key removal.
 - [ ] 3.2.b Authenticate a real supported remote service, handle expiry, reconnect and revoke; a disconnected account cannot keep calling tools.
 
 #### 3.3 · Skill distribution · Planned · Needs: 2.6, 2.8
 - [ ] 3.3.a Preview a pinned repository source, dependencies and file changes before installation; invalid sources leave the installed copy intact.
 - [ ] 3.3.b Update a locally modified skill with conflict review and rollback; changed scripts require renewed review before execution.
 
-#### 3.4 · Provider capabilities and usage · Planned · Needs: 2.3, 1.4
+#### 3.4 · Provider capabilities and usage · Baseline · Needs: 2.3, 1.4
 - [ ] 3.4.a Qualify each added protocol and capability separately against authorized endpoints: image input, hosted search, reasoning and priority processing. Record supported combinations and reject unsupported requests.
 - [ ] 3.4.b Reconcile real input/output/cache usage by turn and agent with provider records; missing pricing shows unknown, estimates stay labeled and budget warnings precede optional paid actions.
 
 ### 0.6.0 — Review, diagnostics and upgrade
 
-#### 3.5 · Git isolation and review · Planned · Needs: 2.1, 3.1
+#### 3.5 · Git isolation and review · Baseline · Needs: 2.1, 3.1
 - [ ] 3.5.a Run two disposable worktrees against one repository; each agent sees only its assigned changes and cleanup preserves dirty trees.
 - [ ] 3.5.b Navigate from an action to the exact diff and artifact, return to the turn and measure long-thread responsiveness against the recorded baseline.
 
@@ -199,7 +206,7 @@ First candidate means the proposed dedicated workflow, not first existence of un
 - [ ] 3.6.a Show the selected source for hosted, built-in and MCP search; each has independent policy, credentials and cost disclosure.
 - [ ] 3.6.b Deny or interrupt one source during a live test; no other source receives the query without a new selection.
 
-#### 3.7 · Network diagnostics · Planned · Needs: 1.4, 3.2
+#### 3.7 · Network diagnostics · Baseline · Needs: 1.4, 3.2
 - [ ] 3.7.a Diagnose resolution, proxy authentication, TLS and idle timeouts separately against controlled endpoints; preserve certificate validation.
 - [ ] 3.7.b Verify route inheritance for services, downloads and updates, explicitly document subprocess exceptions and export a redacted diagnostic report.
 
@@ -258,4 +265,4 @@ Copy this block into the verification log for the exact build; do not tick a sha
 | G5 Native | Separate macOS ARM64, macOS Intel and Windows x64 records: launch, IME, clipboard, scaling, picker, changed workflow, stop, quit, process cleanup. Missing host stays open. |
 | G6 Package | `zig build package`; staged install/upgrade, retained data, rollback and notices verified. Review migration and user-facing changes. No release without approval. |
 
-**Next handoff:** use the [acceptance checkpoint](../../progress.md#010-acceptance-checkpoint--2026-12-28) and [verification procedure](../../development.md) for outstanding native, system-proxy, TLS and authorized provider checks. Keep earlier M1–M6 evidence intact. No release decision has been made.
+**Next handoff:** use the [current baseline](../../progress.md#current-engineering-baseline) and [verification procedure](../../development.md). Keep earlier M1–M6 evidence intact. No release decision has been made.
