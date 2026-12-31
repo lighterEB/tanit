@@ -8,7 +8,7 @@ const controls = @import("controls.zig");
 const Workbench = @This();
 const Notifications = @import("notifications.zig");
 const message_actions = @import("message_actions.zig");
-const Fork = struct { id: usize, end: ?usize = null };
+const Fork = struct { id: usize, end: ?usize = null, action: message_actions.Action = .branch };
 const Workspace = @import("workspace_panel.zig");
 
 window: ?*@import("nanoui").Window = null,
@@ -186,7 +186,13 @@ fn deleteThreadById(s: *Workbench, id: usize) !void {
 fn forkThreadById(s: *Workbench, fork: Fork) !void {
     const index = s.findThreadById(fork.id) orelse return;
     const src = s.threads.items[index];
-    const end = fork.end orelse src.chat.history.items.len;
+    var end = fork.end orelse src.chat.history.items.len;
+    const replay = fork.action == .edit or fork.action == .regenerate;
+    if (replay) {
+        while (end > 0 and src.chat.history.items[end - 1].role != .user) end -= 1;
+        if (end == 0) return;
+        end -= 1;
+    }
     const a = s.allocator;
     const project_copy = try a.dupe(u8, src.chat.project);
     s.start(.{
@@ -210,6 +216,7 @@ fn forkThreadById(s: *Workbench, fork: Fork) !void {
     dst.provider_endpoint.set(src.provider_endpoint.text());
     dst.provider_protocol = src.provider_protocol;
     dst.fast = src.fast;
+    dst.chat.compact_history = src.chat.compact_history;
     dst.pending_provider = src.pending_provider;
     if (src.runtime.role) |role| dst.runtime.role = try a.dupe(u8, role);
     for (src.runtime.brief.entries.items) |entry| try dst.runtime.brief.add(a, entry, false);
@@ -225,12 +232,27 @@ fn forkThreadById(s: *Workbench, fork: Fork) !void {
         if (outcome.end > end) break;
         try dst.chat.outcomes.append(a, outcome);
     }
+    if (replay) {
+        const original = src.chat.history.items[end];
+        dst.draft.set(original.content);
+        if (original.image) |url| try dst.extras.restoreImage(a, url);
+    }
     dst.jump_to_latest = true;
     dst.draft.focus();
     dst.runtime.syncProject(&dst.chat);
     s.thread_menu_id = null;
     s.thread_menu_confirm_delete = false;
     s.restoreModel();
+    if (fork.action == .regenerate) {
+        dst.chat.pending_image = dst.extras.image_url;
+        defer dst.chat.pending_image = null;
+        dst.runtime.startTurn(&dst.chat, s.composer.model.text(), dst.draft.text(), .normal) catch |err| {
+            dst.chat.failure = err;
+            return;
+        };
+        dst.draft.clear();
+        dst.extras.deinit(a);
+    }
 }
 
 fn toggleArchiveById(s: *Workbench, id: usize) void {
@@ -749,24 +771,6 @@ fn timelineFade(c: *ui.Context, width: f32, height: f32, overlap: f32) void {
     ui.div(c).absolute().size(width, height + overlap).bg(surface).gradientStops(stops, null).end();
 }
 
-fn replyParagraphs(c: *ui.Context, p: Palette, content: []const u8) void {
-    const style: ui.TextStyle = .{ .wrap = true, .size = p.reading_size, .line_height = p.reading_size * 1.6 };
-    const options: ui.markdown.Options = .{ .code_background = p.inset };
-    // Use the column gap for paragraph breaks. Keep hard line breaks and fenced code intact.
-    var lines = std.mem.splitScalar(u8, content, '\n');
-    var fenced = false;
-    var paragraph: ?usize = null;
-    while (lines.index) |offset| {
-        const line = lines.next().?;
-        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "```")) fenced = !fenced;
-        if (!fenced and std.mem.trim(u8, line, " \r\t").len == 0) {
-            if (paragraph) |from| ui.markdown.view(c, content[from .. offset - 1], style, options);
-            paragraph = null;
-        } else if (paragraph == null) paragraph = offset;
-    }
-    if (paragraph) |from| ui.markdown.view(c, content[from..], style, options);
-}
-
 fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, model: ?[]const u8) void {
     const m = t.chat.history.items[index];
     const user = m.role == .user;
@@ -777,22 +781,34 @@ fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, 
         const bubble = ui.div(c).column().maxW(width * 0.84).rounded(14).px(14).py(9).bg(s.palette.bubble);
         c.node(bubble.index).style.selectable = true;
         defer bubble.end();
+        if (m.image) |url| @import("composer_queue.zig").previewImage(c, url, width * 0.7);
         ui.text(c, m.content, .{ .wrap = true, .size = s.palette.reading_size, .line_height = s.palette.reading_size * 1.54 });
     } else {
+        if (m.summary) |summary| summaryBlock(c, s.palette, summary);
         replyBody(c, s.palette, m.content);
     }
     const minute = if (index < t.message_minutes.items.len) t.message_minutes.items[index] else null;
-    if (message_actions.draw(c, s.palette, block, &t.copied, m.content, user, minute, model, !user and m.tool_calls == null)) {
-        s.pending_thread_op = .{ .fork = .{ .id = t.id, .end = index + 1 } };
+    const action = message_actions.draw(c, s.palette, block, &t.copied, m.content, user, minute, model, !user and m.tool_calls == null);
+    if (action != .none) {
+        s.pending_thread_op = .{ .fork = .{ .id = t.id, .end = index + 1, .action = action } };
         c.changed = true;
     }
+}
+
+fn summaryBlock(c: *ui.Context, p: Palette, summary: []const u8) void {
+    const shown = c.state(struct { open: bool = false }, "response-summary");
+    if (ui.button(c, i18n.tr(.summary_label), .{ .size = 12, .variant = .ghost }).clicked) {
+        shown.open = !shown.open;
+        c.changed = true;
+    }
+    if (shown.open) ui.text(c, summary, .{ .wrap = true, .size = 12.5, .color = p.hint });
 }
 
 fn replyBody(c: *ui.Context, p: Palette, content: []const u8) void {
     const body = ui.div(c).column().wFull().gap(11);
     defer body.end();
     c.node(body.index).style.selectable = true;
-    replyParagraphs(c, p, content);
+    @import("reply.zig").draw(c, p, content);
 }
 
 fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const u8 {
@@ -1690,6 +1706,9 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         if (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end == index + 1) {
             const outcome = t.chat.outcomes.items[outcome_index];
             outcome_index += 1;
+            if (outcome.task) |task| if (task.elapsed_ms) |ms| {
+                if (ms >= 1000) ui.text(c, i18n.fmt(c, .task_time, .{ms / 1000}), .{ .size = 11.5, .color = p.hint });
+            };
             const reason: []const u8 = switch (outcome.kind) {
                 .complete => continue,
                 .stopped => i18n.tr(.turn_stopped),
@@ -1708,6 +1727,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             ui.text(c, reason, .{ .size = 12, .color = if (outcome.kind == .failed) c.theme.danger else c.theme.muted, .wrap = true });
         }
     }
+    if (end == history.len and t.chat.job != null and t.chat.summary.items.len != 0) summaryBlock(c, p, t.chat.summary.items);
     if (end == history.len and t.chat.reply.items.len > 0) replyBody(c, p, t.chat.reply.items);
     if (end != history.len or !t.runtime.isRunning(&t.chat)) {
         s.writtenFiles(c, t, turn_start, history[turn_start..end]);

@@ -14,14 +14,15 @@ pub fn record(times: *std.ArrayList(?u16), a: std.mem.Allocator, count: usize) !
 
 pub const Feedback = struct { id: u64, until: f64 };
 
-pub fn draw(c: *ui.Context, p: Palette, block: ui.Div, feedback: *?Feedback, content: []const u8, user: bool, minute: ?u16, model: ?[]const u8, can_branch: bool) bool {
+pub const Action = enum { none, branch, edit, regenerate };
+pub fn draw(c: *ui.Context, p: Palette, block: ui.Div, feedback: *?Feedback, content: []const u8, user: bool, minute: ?u16, model: ?[]const u8, can_branch: bool) Action {
     const bar = ui.div(c).row().wFull().h(24).gap(4).itemsCenter();
     defer bar.end();
     if (user) _ = bar.justifyEnd();
     const copied = if (feedback.*) |f| f.id == block.id() and f.until > c.time else false;
     if (copied) c.frameIn(@floatCast(feedback.*.?.until - c.time));
     var visible = copied or if (c.rects.get(block.id())) |rect| rect.contains(c.input.mouse) else false;
-    const label = i18n.tr(if (copied) .message_copied else if (user) .copy_message else .copy_reply);
+    const label = i18n.tr(if (copied) .message_copied else if (user) .copy_message else .copied_markdown);
     const copy = ui.div(c).control().size(24, 24).center().rounded(6).tooltip(label, .{});
     c.addA11y(copy.index, .button, label, "", false, true);
     const hit = c.interact(copy.index, .{ .focusable = true });
@@ -37,7 +38,7 @@ pub fn draw(c: *ui.Context, p: Palette, block: ui.Div, feedback: *?Feedback, con
     ui.icon(c, if (copied) "checkmark" else "doc.on.doc", .{ .size = 12, .color = if (copied or hit.hovered) c.theme.text else c.theme.muted });
     copy.end();
 
-    var branch = false;
+    var action: Action = .none;
     if (can_branch) {
         const hint = i18n.tr(.branch_from_reply);
         const button = ui.div(c).control().size(24, 24).center().rounded(6).tooltip(hint, .{});
@@ -49,7 +50,20 @@ pub fn draw(c: *ui.Context, p: Palette, block: ui.Div, feedback: *?Feedback, con
             _ = button.bg(p.hover);
         }
         @import("composer_icons.zig").Icon.branch.draw(c, 14, if (it.hovered) c.theme.text else c.theme.muted);
-        branch = it.clicked;
+        if (it.clicked) action = .branch;
+    }
+    if (user or can_branch) {
+        const hint = i18n.tr(if (user) .edit_in_branch else .regenerate_in_branch);
+        const button = ui.div(c).control().size(24, 24).center().rounded(6).tooltip(hint, .{});
+        defer button.end();
+        c.addA11y(button.index, .button, hint, "", false, true);
+        const it = c.interact(button.index, .{ .focusable = true });
+        if (it.hovered or it.focus_visible) {
+            visible = true;
+            _ = button.bg(p.hover);
+        }
+        ui.icon(c, if (user) "pencil" else "arrow.clockwise", .{ .size = 12, .color = if (it.hovered) c.theme.text else c.theme.muted });
+        if (it.clicked) action = if (user) .edit else .regenerate;
     }
     if (minute) |m| ui.text(c, c.print("{d:0>2}:{d:0>2}", .{ m / 60, m % 60 }), .{ .size = 11.5, .color = c.theme.muted });
     if (model) |name| {
@@ -58,5 +72,5 @@ pub fn draw(c: *ui.Context, p: Palette, block: ui.Div, feedback: *?Feedback, con
         ui.text(c, name, .{ .size = 11.5, .color = c.theme.muted, .truncate = .middle });
     }
     if (!visible) _ = bar.opacity(0);
-    return branch;
+    return action;
 }
