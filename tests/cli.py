@@ -41,7 +41,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(b'data: ' + json.dumps(event).encode() + b'\n\n')
 
         if mode == 'conflict':
-            conflict.write_text('外部写入')
+            conflict.write_text('外部写入', encoding='utf-8')
             send(choices=[{'delta': {'content': '完成'}, 'finish_reason': 'stop'}])
             return
         if mode in ('partial', 'length'):
@@ -103,18 +103,19 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         env['TANIT_PROTOCOL'] = protocol
         path = {'anthropic': 'messages', 'responses': 'responses', 'chat': 'chat/completions'}[protocol]
         env['TANIT_ENDPOINT'] = f'http://127.0.0.1:{server.server_port}/v1/{path}'
-        r = subprocess.run([cli, *args], cwd=root, env=env, input='任务\n继续', encoding='utf-8',
+        r = subprocess.run([cli, *args], cwd=root, env=env, input='任务\n继续'.encode(),
                            capture_output=True, timeout=8)
-        assert r.returncode == (0 if ok else 1), (args, r.returncode, r.stderr)
-        assert 'private-error-body' not in r.stdout + r.stderr
-        assert 'local-test-key' not in r.stdout + r.stderr and 'private-file' not in str(calls)
+        stdout, stderr = r.stdout.decode(), r.stderr.decode()
+        assert r.returncode == (0 if ok else 1), (args, r.returncode, stderr)
+        assert 'private-error-body' not in stdout + stderr
+        assert 'local-test-key' not in stdout + stderr and 'private-file' not in str(calls)
         if '--jsonl' in args:
-            assert 'one-time-token' not in r.stdout and 'hidden' not in r.stdout
-            events = [json.loads(line) for line in r.stdout.splitlines()]
+            assert 'one-time-token' not in stdout and 'hidden' not in stdout
+            events = [json.loads(line) for line in stdout.splitlines()]
             assert events[0]['type'] == 'start' and events[-1]['type'] == 'end'
             assert sum(e['type'] == 'end' for e in events) == 1 and events[-1]['ok'] == ok
             return events
-        return r.stdout if ok else r.stderr
+        return stdout if ok else stderr
 
     try:
         sources = json.loads(run('skills', '--project', '.', '--json'))['sources']
@@ -178,8 +179,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         session = root / 'turns.json'
         mode = 'read'
         run(*command, '--session', str(session))
-        saved = json.loads(session.read_text())
-        assert len(saved['messages']) == 4 and 'local-test-key' not in session.read_text()
+        saved = json.loads(session.read_text(encoding='utf-8'))
+        assert len(saved['messages']) == 4 and 'local-test-key' not in session.read_text(encoding='utf-8')
         if os.name != 'nt':
             import fcntl
             assert session.stat().st_mode & 0o077 == 0
@@ -191,12 +192,12 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         trace = run(*resume, '--jsonl')
         assert len(calls) == 1 and 'tools' not in calls[0] and calls[0]['messages'][:-1] == saved['messages']
         assert trace[-1]['requests'] == 1 and trace[1]['end'] == 5
-        full = json.loads(session.read_text())
+        full = json.loads(session.read_text(encoding='utf-8'))
         full['messages'][3]['content'] = '大' * 12000
-        session.write_text(json.dumps(full))
+        session.write_text(json.dumps(full), encoding='utf-8')
         trace = run(*resume, '--jsonl', '--context-kib', '32')
         assert trace[1]['first'] == 4 and trace[1]['end'] == 7 and len(calls[0]['messages']) == 3
-        assert len(json.loads(session.read_text())['messages']) == 8
+        assert len(json.loads(session.read_text(encoding='utf-8'))['messages']) == 8
         assert 'SessionMismatch' in run('chat', '--session', str(session), ok=False) and not calls
         env['TANIT_MODEL'] = 'other'
         assert 'SessionMismatch' in run(*resume, ok=False) and not calls
@@ -206,8 +207,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         mode = 'plain'
         saved['messages'][2]['tool_call_id'] = 'wrong'
         broken = json.dumps(saved)
-        session.write_text(broken)
-        assert 'InvalidSnapshot' in run(*resume, ok=False) and not calls and session.read_text() == broken
+        session.write_text(broken, encoding='utf-8')
+        assert 'InvalidSnapshot' in run(*resume, ok=False) and not calls and session.read_text(encoding='utf-8') == broken
         (root / 'allowed.txt').unlink()
         mode = 'read'
         assert 'ReadFailed' in run(*command, ok=False) and len(calls) == 1
@@ -225,7 +226,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         partial = root / 'partial.json'
         end = run('chat', '--jsonl', '--session', str(partial), '--timeout', '1', ok=False)[-1]
         assert end['code'] == 'Timeout' and end['timeout_phase'] == 'streaming_after_text'
-        assert closed.wait(2) and json.loads(partial.read_text())['outcomes'][0]['kind'] == 'stopped'
+        assert closed.wait(2) and json.loads(partial.read_text(encoding='utf-8'))['outcomes'][0]['kind'] == 'stopped'
         closed.clear()
         mode = 'plain'
         run('chat', '--session', str(partial))
@@ -233,7 +234,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         mode = 'conflict'
         for conflict in (root / 'new.json', partial):
             assert run('chat', '--session', str(conflict), '--jsonl', ok=False)[-1]['code'] == 'SessionConflict'
-            assert conflict.read_text() == '外部写入'
+            assert conflict.read_text(encoding='utf-8') == '外部写入'
         mode = 'before_text'
         end = run('chat', '--jsonl', '--timeout', '1', ok=False)[-1]
         assert end['code'] == 'Timeout' and closed.wait(2)
@@ -250,7 +251,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         end = run('chat', '--session', str(timed), '--jsonl', '--task-timeout', '1', ok=False)[-1]
         assert end['code'] == 'TaskTimeout' and closed.wait(2)
         assert end['timeout_phase'] == 'awaiting_headers'
-        last = json.loads(timed.read_text())['outcomes'][-1]
+        last = json.loads(timed.read_text(encoding='utf-8'))['outcomes'][-1]
         assert last['pause'] == 'task_timeout' and last['task']['elapsed_ms'] >= 1000
         assert end['task']['elapsed_ms'] == last['task']['elapsed_ms']
         if os.name == 'posix':
@@ -266,7 +267,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                 os.write(master, b'/continue\n/exit\n')
                 subprocess.run([cli, '--session', timed, '--task-timeout', '10'], stdin=slave, cwd=root,
                                env=env, capture_output=True, timeout=5, check=True)
-                resumed = json.loads(timed.read_text())['outcomes'][-1]
+                resumed = json.loads(timed.read_text(encoding='utf-8'))['outcomes'][-1]
                 assert resumed['kind'] == 'complete' and resumed['task']['turns'] == 2 and len(calls) == 2
                 assert resumed['task']['elapsed_ms'] >= last['task']['elapsed_ms']
             finally:

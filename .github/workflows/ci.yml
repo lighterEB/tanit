@@ -92,8 +92,11 @@ jobs:
       - name: Build desktop, run tests and package
         run: |
           zig build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig build test --summary all
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           zig build package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify Windows package and retained draft
         run: python tests/package.py zig-out/Tanit
       - name: Capture offscreen light and dark snapshots
@@ -112,9 +115,13 @@ jobs:
       - name: Run cross-platform CLI suites
         run: |
           python tests/cli.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/cli_turns.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/cli_agents.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/benchmark.py --suite standard
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload Windows snapshots and package
         uses: actions/upload-artifact@v4
         with:

@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory() as home:
     roles = root / '.config/tanit/agents'
 
     def run(*args, data='', ok=True):
-        result = subprocess.run([cli, 'agents', *args], input=data, text=True,
+        result = subprocess.run([cli, 'agents', *args], input=data, text=True, encoding='utf-8',
                                 cwd=root, capture_output=True, timeout=10,
                                 env=dict(HOME=home, USERPROFILE=home, PATH=os.environ['PATH']))
         assert (result.returncode == 0) == ok, (args, result.stderr)

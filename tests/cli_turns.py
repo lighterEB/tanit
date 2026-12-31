@@ -51,10 +51,10 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
 
     def run(*args, stdin='', code=0):
         calls.clear()
-        r = subprocess.run([cli, *args], cwd=root, env=env, input=stdin, encoding='utf-8',
+        r = subprocess.run([cli, *args], cwd=root, env=env, input=stdin.encode(),
                            capture_output=True, timeout=8)
-        assert r.returncode == code, (r.returncode, r.stderr)
-        return r.stdout
+        assert r.returncode == code, (r.returncode, r.stderr.decode())
+        return r.stdout.decode()
 
     try:
         assert run('直接提问') == '完成1\n' and calls[0]['messages'][0]['content'] == '直接提问'
@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
             finally:
                 active.kill()
                 active.wait(timeout=4)
-        interrupted = json.loads((root / 'interrupted.json').read_text())
+        interrupted = json.loads((root / 'interrupted.json').read_text(encoding='utf-8'))
         assert interrupted['outcomes'][0]['kind'] == 'stopped'
         assert interrupted['messages'] == calls[1]['messages']
         if os.name == 'posix':
@@ -211,7 +211,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert json.loads(conflict.splitlines()[-1])['code'] == 'SessionConflict'
         assert len(calls) == 1 and (root / 'conflict.json').read_text() == 'external'
         data = '开头' + '中文"\\\n' * 4600 + '结尾'
-        (root / 'large.txt').write_text(data, encoding='utf-8')
+        (root / 'large.txt').write_text(data, encoding='utf-8', newline='\n')
         args = ['--jsonl', '--project', '.', '--allow-read', 'large.txt', '--context-kib', '32', '读取']
         denied = run(*args, '--max-tool-calls', '0', code=1)
         assert 'tools' not in calls[0] and len(calls) == 1 and 'ToolsDisabled' in denied
@@ -222,7 +222,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         excerpt = json.loads(calls[1]['messages'][-1]['content'])['text']
         assert excerpt.startswith('开头') and excerpt.endswith('结尾') and '省略' in excerpt
         assert len(json.dumps(calls[1]['messages'], ensure_ascii=False, separators=(',', ':')).encode()) <= 32768
-        assert json.loads(json.loads((root / 'large.json').read_text())['messages'][2]['content'])['text'] == data
+        assert json.loads(json.loads((root / 'large.json').read_text(encoding='utf-8'))['messages'][2]['content'])['text'] == data
         print('PASS: short command, stdin, turn boundaries, recovery, zero budget and opt-in compaction')
     finally:
         server.shutdown()

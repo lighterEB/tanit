@@ -326,7 +326,14 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
         }
         if (mode == .headers or mode == .cancel) chat.cancel();
         try chat.job.?.done.waitTimeout(io, timeout);
-        try chat.poll();
+        // poll() skips a busy worker mutex; keep draining until the job is reaped.
+        const reap_deadline = std.Io.Timestamp.now(io, .awake).addDuration(.fromMilliseconds(2000));
+        while (chat.job != null) {
+            try chat.poll();
+            if (chat.job == null) break;
+            if (reap_deadline.durationTo(std.Io.Timestamp.now(io, .awake)).nanoseconds >= 0) return error.Timeout;
+            try io.sleep(.fromMilliseconds(1), .awake);
+        }
         try task.await(io);
         try std.testing.expect(chat.job == null);
         switch (mode) {
@@ -337,6 +344,7 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
             },
             .late, .silent => try std.testing.expect(chat.failure == null),
         }
+        try std.testing.expectEqual(count, chat.sent_requests.items.len);
         const usage = chat.sent_requests.last().?.usage;
         try std.testing.expect(!chat.sent_requests.last().?.tools);
         if (mode == .late) {

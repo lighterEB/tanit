@@ -183,13 +183,24 @@ pub fn draw(
         if (!compact) _ = area.pb(@max(0, 27 - line));
         const hint = if (compact) i18n.tr(.composer_expand) else if (follow_up) i18n.tr(.follow_up_hint) else if (width >= 490) i18n.tr(.compose_hint) else i18n.tr(.message_placeholder);
         // NanoUI draws the placeholder at the caret origin. Inset only the hint.
+        const placeholder = c.print("\u{2002}{s}", .{hint});
         const editor = ui.textArea(c, draft, .{
-            .placeholder = c.print("\u{2002}{s}", .{hint}),
+            .placeholder = placeholder,
             .size = size,
             .min_lines = 1,
             .max_lines = if (compact) 1 else if (c.size.h < 560) 3 else @intFromFloat(@max(2, @floor(220 / line))),
             .caret_color = p.ring,
         });
+        // Keep the visual inset, but expose the unpadded hint as the field name.
+        var a11y_index = c.a11y_items.items.len;
+        while (a11y_index > 0) {
+            a11y_index -= 1;
+            const item = &c.a11y_items.items[a11y_index];
+            if (item.role == .text_field and std.mem.eql(u8, item.label, placeholder)) {
+                item.label = hint;
+                break;
+            }
+        }
         // The bare editor has no inset. Its rounded clip cuts through the
         // first-column caret, so only the surrounding shell should be rounded.
         c.node(c.node(area.index).first_child).style.radius = 0;

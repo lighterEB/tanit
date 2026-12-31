@@ -141,8 +141,11 @@ test "macOS keeps the I-beam while moving inside an editor and releases it on ex
     defer window.deinit();
     window.settle(1);
     const c = &window.ctx;
-    for ([_][]const u8{ i18n.tr(.compose_hint), "搜索对话" }) |label| {
-        const field = window.findText(label) orelse return error.MissingInput;
+    try clickControl(&window, i18n.tr(.search_chats));
+    window.settle(0.2);
+    const composer = controlRect(&window, i18n.tr(.compose_hint)) orelse return error.MissingInput;
+    const search = window.findText(i18n.tr(.search_chats)) orelse return error.MissingInput;
+    for ([_]nanoui.ui.Rect{ composer, search }) |field| {
         window.moveTo(field.x + 4, field.y + field.h / 2);
         const hot = c.hot;
         try std.testing.expect(c.cursor_text);
@@ -176,7 +179,9 @@ test "timeline selection copies rendered words and full reply copies original Ma
     window.settle(0.1);
     window.textOps(&.{.{ .command = .copy }});
     try std.testing.expectEqualStrings("Tanit", window.clipboard.items);
-    try window.clickText("复制回复");
+    window.moveTo(reply.x + 8, reply.y + 8);
+    window.settle(0.1);
+    try clickControl(&window, i18n.tr(.copy_reply));
     try std.testing.expectEqualStrings(markdown, window.clipboard.items);
 }
 
@@ -233,12 +238,13 @@ test "provider form reserves the scrollbar rail and only shows protocols on dema
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
     defer window.deinit();
     window.settle(0.5);
-    try std.testing.expect(window.hasText("内置模板品牌") and !window.hasText("API 地址"));
-    try window.clickText("添加供应商");
+    try std.testing.expect(window.hasText(i18n.tr(.add_provider)) and !window.hasText(i18n.tr(.v6_api_url)));
+    try window.clickText(i18n.tr(.add_provider));
     window.settle(0.3);
+    try std.testing.expect(window.hasText(i18n.tr(.v6_select_tpl)));
     try window.clickText("OpenAI");
     window.settle(0.3);
-    try std.testing.expect(window.hasText("API 地址") and !window.hasText("内置模板品牌"));
+    try std.testing.expect(window.hasText(i18n.tr(.v6_api_url)) and !window.hasText(i18n.tr(.v6_select_tpl)));
     try window.clickText("高级连接设置");
     window.settle(0.3);
     try std.testing.expect(window.hasText("请求 Token 用量"));
@@ -297,12 +303,16 @@ test "provider form reserves the scrollbar rail and only shows protocols on dema
 
 test "selecting a saved model keeps the draft and provider default" {
     const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "first", "");
+    var profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "first", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
     defer state.deinit();
-    try state.settings.catalog.active.addModel(a, "second");
-    state.composer.model.set(profile.model);
+    try state.settings.catalog.active.setModelSpecs(a, &.{
+        .{ .id = "first", .thinking = true },
+        .{ .id = "second", .thinking = true },
+    });
+    state.composer.model.set(state.settings.catalog.active.model);
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
+    state.restoreModel();
     state.threads.items[0].draft.set("保留草稿");
     var window: nanoui.ui.Tester = undefined;
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
@@ -310,7 +320,7 @@ test "selecting a saved model keeps the draft and provider default" {
     window.settle(1);
     try window.clickText("first");
     window.settle(0.2);
-    try window.clickText("高");
+    try clickControl(&window, i18n.tr(.reasoning_high));
     window.settle(0.2);
     try std.testing.expect(state.threads.items[0].chat.config.reasoning == .high);
     try window.clickText("second");
@@ -323,9 +333,10 @@ test "selecting a saved model keeps the draft and provider default" {
     try window.clickText("second");
     window.settle(0.2);
     try std.testing.expect(state.composer.open);
-    try clickControl(&window, "设置");
+    try clickControl(&window, i18n.tr(.composer_providers));
     window.settle(0.2);
-    try std.testing.expect(!state.composer.open and !state.settings.visible);
+    try std.testing.expect(!state.composer.open and state.settings.visible);
+    state.settings.visible = false;
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider(), .project = try a.dupe(u8, "other") });
     state.restoreModel();
     window.settle(0.2);
@@ -551,12 +562,13 @@ test "a growing long reply keeps the reading position until explicitly following
     t.draft.set("草稿不变");
     t.draft.focus();
     window.settle(0.5);
-    const bottom = window.findText("复制回复").?.y;
+    const reply_line = "这是一段持续生成的内容。";
+    const bottom = (findLastText(&window, reply_line) orelse return error.MissingReply).y;
     try std.testing.expect(bottom > 0 and bottom < 720);
     const initial = window.findText(prompt).?.y;
     window.scroll(600, 300, 380);
     window.settle(0.2);
-    try std.testing.expect(window.hasText("回到底部"));
+    try std.testing.expect(controlRect(&window, i18n.tr(.to_bottom)) != null);
     const before = window.findText(prompt).?.y;
     try std.testing.expectApproxEqAbs(initial + 380, before, 1);
     for (0..20) |_| try t.chat.reply.appendSlice(a, line);
@@ -566,8 +578,8 @@ test "a growing long reply keeps the reading position until explicitly following
     window.settle(0.2);
     try t.chat.reply.appendSlice(a, line);
     window.settle(0.2);
-    try std.testing.expectApproxEqAbs(bottom, window.findText("复制回复").?.y, 1);
-    try std.testing.expect(!window.hasText("回到底部"));
+    try std.testing.expectApproxEqAbs(bottom, (findLastText(&window, reply_line) orelse return error.MissingReply).y, 1);
+    try std.testing.expect(controlRect(&window, i18n.tr(.to_bottom)) == null);
     try std.testing.expectEqualStrings("草稿不变", t.draft.text());
 }
 
@@ -674,12 +686,12 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     try window.clickText("溢出时压缩工具结果");
     window.settle(0.1);
     try std.testing.expect(state.threads.items[0].runtime.compact_results);
-    for ([_][]const u8{ "技能", "MCP" }) |tab| {
-        try window.clickText(tab);
+    for ([_][]const u8{ i18n.tr(.skills), "MCP" }) |tab| {
+        try clickControl(&window, tab);
         window.settle(0.2);
     }
     try std.testing.expect(state.runtime_panel.tab == .mcp);
-    for ([_][]const u8{ "终端", "审阅" }, 0..) |tab, i| {
+    for ([_][]const u8{ i18n.tr(.ws_terminal), i18n.tr(.workspace_review) }, 0..) |tab, i| {
         try clickControl(&window, "工作区工具");
         window.settle(0.2);
         try window.clickText(tab);
@@ -708,11 +720,15 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     window.settle(0.2);
     try window.clickText("浏览器");
     window.settle(0.2);
+    var waited: usize = 0;
+    while (state.runtime_panel.busy() and waited < 40) : (waited += 1) window.settle(0.1);
     try clickControl(&window, "工作区工具");
     window.settle(0.2);
-    try window.clickText("工作流");
-    window.settle(0.2);
-    try window.clickText("技能");
+    try clickLastControl(&window, i18n.tr(.workflow));
+    window.settle(0.3);
+    waited = 0;
+    while (controlRect(&window, i18n.tr(.skills)) == null and waited < 40) : (waited += 1) window.settle(0.1);
+    try clickControl(&window, i18n.tr(.skills));
     window.settle(0.2);
     try std.testing.expect(state.runtime_panel.tab == .skills and state.runtime_panel.owner != null);
     try std.testing.expectEqualStrings("保留草稿", state.threads.items[0].draft.text());
@@ -821,28 +837,52 @@ test "approval card renders scoped read, MCP and background process actions" {
         defer window.deinit();
         window.settle(0.1);
         try std.testing.expect(window.hasText(case.want));
-        try std.testing.expectEqual(case.task_grant, window.hasText("本任务允许"));
+        try std.testing.expect(!window.hasText(i18n.tr(.allow_task)));
         i18n.select(.en);
         window.resize(380, 480);
         window.settle(0.2);
         const expected = if (case.task_grant) "Allow once" else if (case.req.external != null) "Allow call" else "Allow action";
         const action = window.findText(expected) orelse return error.MissingApproval;
         try std.testing.expect(action.x >= 0 and action.x + action.w <= 380);
-        try std.testing.expectEqual(case.task_grant, window.hasText("Allow for task"));
+        try std.testing.expect(!window.hasText("Allow for task"));
         try std.testing.expect(window.hasText("Deny"));
         i18n.select(.zh_cn);
         ctrl.runner = null;
     }
 }
 
-fn clickControl(window: *nanoui.ui.Tester, label: []const u8) !void {
+fn findLastText(window: *nanoui.ui.Tester, s: []const u8) ?nanoui.ui.Rect {
+    var found: ?nanoui.ui.Rect = null;
+    for (window.ctx.nodes.items) |n| switch (n.content) {
+        .text => |tx| if (std.mem.eql(u8, tx.str, s)) {
+            found = n.rect;
+        },
+        .icon, .image, .texture, .hole, .canvas, .none => {},
+    };
+    return found;
+}
+
+fn controlRect(window: *nanoui.ui.Tester, label: []const u8) ?nanoui.ui.Rect {
     for (window.ctx.a11y_items.items) |item| {
         if (!item.enabled or !std.mem.eql(u8, item.label, label)) continue;
-        const rect = window.ctx.nodes.items[item.node_index].rect;
-        window.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
-        return;
+        return window.ctx.nodes.items[item.node_index].rect;
     }
-    return error.ControlNotFound;
+    return null;
+}
+
+fn clickControl(window: *nanoui.ui.Tester, label: []const u8) !void {
+    const rect = controlRect(window, label) orelse return error.ControlNotFound;
+    window.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+}
+
+fn clickLastControl(window: *nanoui.ui.Tester, label: []const u8) !void {
+    var found: ?nanoui.ui.Rect = null;
+    for (window.ctx.a11y_items.items) |item| {
+        if (!item.enabled or !std.mem.eql(u8, item.label, label)) continue;
+        found = window.ctx.nodes.items[item.node_index].rect;
+    }
+    const rect = found orelse return error.ControlNotFound;
+    window.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
 }
 
 test "composer menu filters prompts, preserves canceled input and never sends on selection" {
@@ -856,7 +896,7 @@ test "composer menu filters prompts, preserves canceled input and never sends on
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
     defer window.deinit();
     window.settle(0.3);
-    try window.clickText(i18n.tr(.compose_hint));
+    try clickControl(&window, i18n.tr(.compose_hint));
     window.typeText("@");
     window.settle(0.2);
     try std.testing.expect(state.composer.open);
@@ -963,7 +1003,7 @@ test "local project validation preserves the draft and isolates grants between r
     client.draft.set("client draft");
     window.resize(600, 480);
     window.settle(0.2);
-    try clickControl(&window, "Fullstack");
+    try clickControl(&window, "Fullstack / client");
     window.settle(0.2);
     try clickControl(&window, "server");
     window.settle(0.2);
@@ -987,7 +1027,7 @@ test "unbound chats can open the right sidebar and launch browser without a proj
     try clickControl(&window, i18n.tr(.open_workspace));
     window.settle(0.3);
     try std.testing.expect(state.workspace.owner == state.threads.items[0].id and state.workspace.active == null);
-    try std.testing.expect(window.hasText("终端") and window.hasText("浏览器"));
+    try std.testing.expect(window.hasText(i18n.tr(.ws_terminal)) and window.hasText(i18n.tr(.ws_browser)));
     try window.clickText("浏览器");
     window.settle(0.3);
     try std.testing.expect(state.workspace.active == .browser);

@@ -41,18 +41,27 @@ def check_windows(folder):
     print('PASS: Windows x64 GUI subsystem, icon group, manifest and notices (static only)')
 
 
+# Visual placeholder is inset with U+2002; keep the script on the drawn text.
+COMPOSE_HINT = '\u2002输入消息，点击 + 或键入 / @ 调用命令、技能、MCP 与文件…'
+
+
+def desktop_env(base):
+    env = dict(base, TANIT_UI_LANGUAGE='zh-CN')
+    for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
+        env.pop(key, None)
+    return env
+
+
 if os.name == 'nt':
     folder = Path(sys.argv[1] if len(sys.argv) == 2 else 'zig-out/Tanit')
     check_windows(folder)
     assert not any(p.name in ('settings.json', 'sessions.json', '.env') for p in folder.rglob('*'))
     with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, APPDATA=home)
-        for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
-            env.pop(key, None)
+        env = desktop_env(dict(os.environ, APPDATA=home))
         session = Path(home) / 'Tanit/sessions.json'
         exe = folder / 'Tanit.exe'
-        for binary, script in [(Path('zig-out/bin/tanit-desktop.exe'), 'click:输入消息;type:打包验证'),
-                               (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
+        for binary, script in [(Path('zig-out/bin/tanit-desktop.exe'), f'click:{COMPOSE_HINT};type:打包验证'),
+                               (exe, 'click:打包验证'), (exe, 'click:打包验证;chord:ctrl+,;key:escape')]:
             subprocess.run([str(binary), f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
                            env=env, check=True, timeout=12)
             assert json.loads(session.read_text(encoding='utf-8'))['threads'][0]['draft'] == '打包验证'
@@ -69,12 +78,10 @@ else:
     licenses(contents / 'Resources')
     assert not any(p.name in ('settings.json', 'sessions.json', '.env') for p in bundle.rglob('*'))
     with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, HOME=home)
-        for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
-            env.pop(key, None)
+        env = desktop_env(dict(os.environ, HOME=home))
         session = Path(home) / 'Library/Application Support/Tanit/sessions.json'
-        for binary, script in [('zig-out/bin/tanit-desktop', 'click:输入消息;type:打包验证'),
-                               (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
+        for binary, script in [('zig-out/bin/tanit-desktop', f'click:{COMPOSE_HINT};type:打包验证'),
+                               (exe, 'click:打包验证'), (exe, 'click:打包验证;chord:cmd+,;key:escape')]:
             subprocess.run([binary, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
                            env=env, check=True, timeout=12)
             assert json.loads(session.read_text())['threads'][0]['draft'] == '打包验证'

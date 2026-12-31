@@ -114,7 +114,7 @@ For hands-on verification, repeat the silent-stream scenario with an interactive
 Run the [format, build, and test commands](../README.md#development-commands), then capture a scripted text input check:
 
 ```sh
-zig build run -- --nanoui-snapshot=zig-out/input.png '--nanoui-script=click:输入消息;type:你好;mods:shift;key:enter;mods:;type:Tanit'
+zig build run -- --nanoui-snapshot=zig-out/input.png '--nanoui-script=click: 输入消息，点击 + 或键入 / @ 调用命令、技能、MCP 与文件…;type:你好;mods:shift;key:enter;mods:;type:Tanit'
 ```
 
 Inspect `zig-out/input.png` for focus, layout, and rendering of both Chinese and Latin text. The script targets the actual Simplified Chinese placeholder. It does not exercise an input method's candidate list.

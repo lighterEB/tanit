@@ -250,7 +250,9 @@ fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, read
     var done: std.Io.Event = .unset;
     var task = io.concurrent(readTrailer, .{ io, allocator, events, reader, &done }) catch return null;
     done.waitTimeout(io, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(1000) } }) catch |err| {
+        // Join the trailer reader before the stream continues or the socket closes.
         _ = task.cancel(io);
+        _ = task.await(io);
         if (err == error.Canceled) return error.Canceled;
         return null;
     };
