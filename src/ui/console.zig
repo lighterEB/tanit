@@ -14,11 +14,9 @@ draft: ui.TextBuffer = .{},
 manager: ?Manager = null,
 starting: ?std.Io.Future(anyerror!usize) = null,
 done: std.Io.Event = .unset,
-failed: bool = false,
 stopping: ?usize = null,
 opening: ?std.Io.Future(anyerror!void) = null,
 opened: std.Io.Event = .unset,
-terminal_error: bool = false,
 terminal_io: std.Io = undefined,
 
 pub fn deinit(self: *Console) void {
@@ -68,17 +66,16 @@ fn launch(self: *Console, chat: *Chat) !void {
     errdefer chat.allocator.free(script);
     self.done.reset();
     self.starting = try chat.io.concurrent(start, .{ self, script });
-    self.failed = false;
     self.stopping = null;
 }
 
 pub fn draw(self: *Console, c: *ui.Context, p: Palette, chat: *Chat) void {
-    if (chat.project.len == 0) return controls.banner(c, p, i18n.tr(.project_required), .neutral);
+    if (chat.project.len == 0) return controls.hint(c, i18n.tr(.project_required));
     ui.text(c, chat.project, .{ .size = 12, .mono = true, .wrap = true });
     if (self.opening) |*task| {
         if (self.opened.isSet()) {
             task.await(self.terminal_io) catch {
-                self.terminal_error = true;
+                controls.notify(i18n.tr(.terminal_open_failed), .danger);
             };
             self.opening = null;
         } else c.frameIn(0.05);
@@ -86,30 +83,27 @@ pub fn draw(self: *Console, c: *ui.Context, p: Palette, chat: *Chat) void {
     if (ui.button(c, i18n.tr(.open_system_terminal), .{ .variant = .secondary, .size = 12, .disabled = self.opening != null, .focusable = true }).clicked) {
         self.terminal_io = chat.io;
         self.opened.reset();
-        self.terminal_error = false;
         self.opening = chat.io.concurrent(openTerminal, .{ self, chat.project, chat.command_env.system_root }) catch {
-            self.terminal_error = true;
+            controls.notify(i18n.tr(.terminal_open_failed), .danger);
             return;
         };
         c.changed = true;
     }
-    if (self.terminal_error) controls.banner(c, p, i18n.tr(.terminal_open_failed), .danger);
     ui.text(c, i18n.tr(.console_scope), .{ .size = 11.5, .color = c.theme.muted, .wrap = true });
     if (self.starting) |*task| {
         if (!self.done.isSet()) {
             c.frameIn(0.05);
-            return controls.banner(c, p, i18n.tr(.loading), .neutral);
+            return controls.hint(c, i18n.tr(.loading));
         }
         const result = task.await(chat.io);
         self.starting = null;
         if (result) |_| {
             self.draft.clear();
         } else |_| {
-            self.failed = true;
+            controls.notify(i18n.tr(.jobs_failed), .danger);
         }
     }
-    if (self.failed) controls.banner(c, p, i18n.tr(.jobs_failed), .danger);
-    const items: []const Manager.Summary = if (self.manager) |*manager| manager.snapshot(c.alloc()) catch return controls.banner(c, p, i18n.tr(.job_status_failed), .danger) else &[_]Manager.Summary{};
+    const items: []const Manager.Summary = if (self.manager) |*manager| manager.snapshot(c.alloc()) catch return controls.report(i18n.tr(.job_status_failed), .{ .kind = .danger }) else &[_]Manager.Summary{};
     const last: ?Manager.Summary = if (items.len > 0) items[items.len - 1] else null;
     const active = if (last) |item| item.running else false;
     {
@@ -119,7 +113,7 @@ pub fn draw(self: *Console, c: *ui.Context, p: Palette, chat: *Chat) void {
         c.node(output.index).style.selectable = true;
         if (last) |item| {
             ui.text(c, item.script, .{ .size = 12, .mono = true, .wrap = true });
-            const pipes = self.manager.?.localOutput(item.id, c.alloc()) catch return controls.banner(c, p, i18n.tr(.jobs_failed), .danger);
+            const pipes = self.manager.?.localOutput(item.id, c.alloc()) catch return controls.report(i18n.tr(.jobs_failed), .{ .kind = .danger });
             for (pipes, 0..) |data, i| {
                 if (data.len > 0) ui.text(c, data, .{ .size = 12, .mono = true, .wrap = true, .color = if (i == 0) c.theme.text else c.theme.danger });
             }
@@ -139,7 +133,7 @@ pub fn draw(self: *Console, c: *ui.Context, p: Palette, chat: *Chat) void {
         const id = last.?.id;
         if (ui.button(c, i18n.tr(.stop), .{ .variant = .danger, .size = 12, .disabled = self.stopping == id }).clicked) {
             self.manager.?.requestStop(id) catch {
-                self.failed = true;
+                controls.notify(i18n.tr(.jobs_failed), .danger);
                 return;
             };
             self.stopping = id;
@@ -150,7 +144,7 @@ pub fn draw(self: *Console, c: *ui.Context, p: Palette, chat: *Chat) void {
     const blank = std.mem.trim(u8, self.draft.text(), " \t\r\n").len == 0;
     if (ui.button(c, i18n.tr(.confirm_run), .{ .size = 12, .variant = .primary, .disabled = blank, .focusable = true }).clicked) {
         self.launch(chat) catch {
-            self.failed = true;
+            controls.notify(i18n.tr(.jobs_failed), .danger);
         };
         c.changed = true;
     }

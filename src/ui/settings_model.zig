@@ -179,6 +179,7 @@ fn capChip(c: *ui.Context, p: Palette, icon_name: []const u8, label: []const u8,
 }
 
 pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
+    defer controls.deliver(&e.problem, .danger);
     const max_h: f32 = if (e.mapping_open and e.thinking) 696 else if (e.thinking) 570 else 480;
     const modal = ui.div(c).column().w(@min(504, c.size.w - 32)).h(@min(max_h, c.size.h - 44)).p(18).gap(13).rounded(13).bg(p.elevated).border(p.outline).shadowLg();
     defer modal.end();
@@ -197,7 +198,6 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
     const input = ui.textField(c, &e.id, .{ .placeholder = i18n.tr(.enter_id), .label = i18n.tr(.v6_model_id_lbl), .width = .fill, .mono = true, .select_all_on_focus = true });
     field.end();
     if (input.changed) e.problem = null;
-    if (e.problem) |key| controls.banner(c, p, i18n.tr(key), .danger);
 
     {
         ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 13, .padding = .{ .right = 4 } });

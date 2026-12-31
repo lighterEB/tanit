@@ -215,6 +215,7 @@ fn writeGit(s: *Files, c: *ui.Context, chat: *Chat, l: *Load) void {
 }
 
 pub fn view(s: *Files, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextBuffer, width: f32) void {
+    defer controls.deliver(&s.notice, .danger);
     ui.key(c, "files");
     const panel = ui.div(c).column().w(width).hFull().grow().bg(p.inset).clip();
     defer panel.end();
@@ -223,10 +224,10 @@ pub fn view(s: *Files, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextB
     const body = ui.div(c).column().sizeFull().grow().p(12).gap(10);
     defer body.end();
 
-    if (s.mutation != null) return controls.banner(c, p, i18n.tr(.git_busy), .neutral);
+    if (s.mutation != null) return controls.hint(c, i18n.tr(.git_busy));
     if (s.git_result) |key| {
         const ok = key == .git_committed or key == .git_staged_file;
-        controls.banner(c, p, i18n.tr(key), if (ok) .success else .danger);
+        controls.report(i18n.tr(key), .{ .kind = if (ok) .success else .danger });
         if (s.git_error.text().len > 0) {
             const detail = ui.div(c).column().wFull().maxH(90).clip();
             c.node(detail.index).style.scroll = true;
@@ -239,7 +240,6 @@ pub fn view(s: *Files, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextB
         }
         if (job != null and job.?.mode == .staged) return;
     }
-    if (s.notice != null) controls.banner(c, p, i18n.tr(s.notice.?), .danger);
     const l = job orelse return;
     if (!std.mem.eql(u8, l.root, chat.project)) return;
     const searching = l.mode == .filename or l.mode == .content;
@@ -299,11 +299,11 @@ pub fn view(s: *Files, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextB
         ui.text(c, title, .{ .color = p.hint, .weight = .semibold, .size = 11, .wrap = true });
     }
     if (loading) {
-        controls.banner(c, p, i18n.tr(.loading), .neutral);
+        controls.hint(c, i18n.tr(.loading));
         return;
     }
     if (l.failure) |err| {
-        controls.banner(c, p, switch (err) {
+        controls.report(switch (err) {
             error.Canceled => i18n.tr(.search_stopped),
             error.InvalidQuery => i18n.tr(.search_query),
             error.NotRepository => i18n.tr(.not_git),
@@ -315,14 +315,14 @@ pub fn view(s: *Files, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextB
             error.BinaryFile => i18n.tr(.preview_binary),
             error.FileNotFound => if (reviewing) i18n.tr(.git_missing) else i18n.tr(.path_missing),
             else => i18n.tr(.access_failed),
-        }, .danger);
+        }, .{ .kind = if (err == error.Canceled) .info else .danger });
         return;
     }
     if (l.mode == .catalog) {
         ui.text(c, i18n.tr(.guidance_preview), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.muted });
         if (l.catalog.partial) ui.text(c, i18n.tr(.skipped_dirs), .{ .size = 11.5, .color = p.hint });
         if (l.catalog.sources.len == 0) {
-            controls.banner(c, p, i18n.tr(.guidance_empty), .neutral);
+            controls.hint(c, i18n.tr(.guidance_empty));
             return;
         }
         ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 6 });
@@ -386,7 +386,7 @@ pub fn view(s: *Files, c: *ui.Context, p: Palette, chat: *Chat, draft: *ui.TextB
         return;
     }
     if (reviewing and l.text.len == 0) {
-        controls.banner(c, p, if (l.mode == .staged) i18n.tr(.no_staged) else i18n.tr(.no_unstaged), .neutral);
+        controls.hint(c, if (l.mode == .staged) i18n.tr(.no_staged) else i18n.tr(.no_unstaged));
         return;
     }
     if (searching) {

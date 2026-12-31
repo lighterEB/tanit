@@ -122,7 +122,7 @@ pub fn draw(s: *Form, c: *ui.Context, p: Palette, applied: Network) bool {
             if (field(c, &s.password, i18n.tr(.password), i18n.tr(.proxy_password), true, 180)) edited = true;
             pass.end();
         }
-    } else if (s.mode == .system) controls.banner(c, p, i18n.tr(.static_proxy), .neutral);
+    } else if (s.mode == .system) controls.hint(c, i18n.tr(.static_proxy));
     if (s.mode != .direct) {
         controls.divider(c, p);
         const bypass = Settings.rowInfo(c, i18n.tr(.bypass), i18n.tr(.v6_desc_proxy_bypass));

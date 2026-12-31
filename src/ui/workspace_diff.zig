@@ -113,7 +113,7 @@ pub fn annotated(c: *ui.Context, p: Palette, text: []const u8, query: []const u8
                 if (controls.iconButton(c, p, "plus", i18n.tr(.comment_line), false)) {
                     const quote = c.print("{s}{s}:{d}\n> {s}\n", .{ if (buffer.text().len == 0) "" else "\n", name, number, line });
                     if (buffer.insert(buffer.text().len, quote) != quote.len) {
-                        controls.banner(c, p, i18n.tr(.draft_failed), .danger);
+                        controls.notify(i18n.tr(.draft_failed), .danger);
                     } else {
                         buffer.want_caret = buffer.text().len;
                         buffer.focus();

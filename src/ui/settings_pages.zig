@@ -61,9 +61,6 @@ fn general(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
     line.end();
     gestures.end();
     input.end();
-    if (app.store == null) {
-        if (app.storage_warning) |key| controls.banner(c, p, tr(key), .warning);
-    } else if (app.store.?.failed) controls.banner(c, p, tr(.session_failed), .danger);
 }
 
 pub fn draw(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
@@ -148,15 +145,15 @@ fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
     }
     if (panel.busy() or s.loaded != s.page) {
         c.frameIn(0.05);
-        return controls.banner(c, p, tr(.loading), .neutral);
+        return controls.hint(c, tr(.loading));
     }
-    if (panel.notice) |key| return controls.banner(c, p, tr(key), .danger);
-    const job = panel.job orelse return controls.banner(c, p, tr(.load_failed), .danger);
-    if (job.failure != null) return controls.banner(c, p, tr(.load_failed), .danger);
+    if (panel.notice) |key| return controls.report(tr(key), .{ .kind = .danger });
+    const job = panel.job orelse return controls.report(tr(.load_failed), .{ .kind = .danger });
+    if (job.failure != null) return controls.report(tr(.load_failed), .{ .kind = .danger });
     if (s.page == .agents) Settings.heading(c, .v6_agent_roles);
     const box = group(c);
     defer box.end();
-    if (s.notice) |key| controls.banner(c, p, tr(key), .danger);
+
     switch (job.kind) {
         .roles_list => {
             const idle = !controller.isRunning(&thread.chat) and thread.chat.history.items.len == 0;
@@ -164,7 +161,7 @@ fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
                 const row = Settings.rowInfo(c, i18n.fmt(c, .role_name, .{role}), "");
                 defer row.end();
                 if (ui.button(c, tr(.clear_role), .{ .variant = .ghost, .size = 12, .disabled = !idle }).clicked) controller.setRole(&thread.chat, null) catch {
-                    s.notice = .clear_role_failed;
+                    controls.notify(tr(.clear_role_failed), .danger);
                 };
             } else Settings.infoRow(c, tr(.role_none), "", null);
             for (job.names) |name| {
@@ -173,7 +170,7 @@ fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
                 const row = Settings.rowInfo(c, name, "");
                 defer row.end();
                 if (controller.role != null and std.mem.eql(u8, name, controller.role.?)) badge(c, p, tr(.current)) else if (ui.button(c, tr(.choose), .{ .variant = .secondary, .size = 12, .disabled = !idle }).clicked) controller.setRole(&thread.chat, name) catch {
-                    s.notice = .role_select_failed;
+                    controls.notify(tr(.role_select_failed), .danger);
                 };
             }
         },
@@ -186,7 +183,7 @@ fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
                 ui.key(c, src.path);
                 var enabled = !controller.skills.disabled.contains(src.path);
                 if (controls.toggleRow(c, p, c.print("{s} · {s}", .{ src.name, @tagName(src.scope) }), src.path, &enabled, false)) controller.skills.setEnabled(src.path, enabled) catch {
-                    s.notice = .skill_update_failed;
+                    controls.notify(tr(.skill_update_failed), .danger);
                 };
             }
             if (!any) Settings.infoRow(c, tr(.skills_empty), "", null);

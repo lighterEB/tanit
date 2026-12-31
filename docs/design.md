@@ -36,6 +36,8 @@ For example, after a confirmed write and an interrupted build, show **文件已�
 
 ## Color System (Moonstone Minimal)
 
+Route desktop notifications through the window’s notification stack. Use `Workbench.notify` or `controls.notify` for events and `controls.report` for conditions that persist across redraws. Repainting a condition does not reset its timer or reopen a dismissed message. Session storage warnings stay visible until dismissed or resolved. Notifications appear at the top center of the window for three seconds by default. Each call can set `kind` (neutral, info, success, warning or danger), `position` (left, center or right along the top or bottom) and `duration` in seconds (zero for manual dismissal). Keep prompts that require a decision and errors tied to a field next to the affected control.
+
 Check contrast on the actual surface in both themes: aim for at least 4.5:1 for ordinary readable text and 3:1 for essential control boundaries and focus indicators. Reserve amber for warning symbols and fills, not light-theme text. Pair status color with words or a distinct symbol. Use primary text on tinted banners and the accent foreground on solid danger buttons.
 
 Palette pairs cold white moonstone paper with graphite actions in light mode, and obsidian surfaces with cool silver-white actions in dark mode, matching the brand icons in [`assets/icons/`](../assets/icons/README.md).

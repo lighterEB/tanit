@@ -6,6 +6,7 @@ const runtime = @import("../runtime.zig");
 const Palette = @import("theme.zig").Palette;
 const controls = @import("controls.zig");
 const Workbench = @This();
+const Notifications = @import("notifications.zig");
 const message_actions = @import("message_actions.zig");
 const Fork = struct { id: usize, end: ?usize = null };
 const Workspace = @import("workspace_panel.zig");
@@ -23,6 +24,7 @@ threads: std.ArrayList(*Thread) = .empty,
 active: usize = 0,
 composer: @import("composer.zig") = .{},
 palette: Palette = undefined,
+notifications: Notifications = .{},
 search: ui.TextBuffer = .{},
 search_visible: bool = false,
 collapsed: bool = false,
@@ -178,6 +180,7 @@ fn deleteThreadById(s: *Workbench, id: usize) !void {
     s.search.clear();
     s.destroyThread(t);
     s.restoreModel();
+    s.notify(i18n.tr(.chat_deleted), .{});
 }
 
 fn forkThreadById(s: *Workbench, fork: Fork) !void {
@@ -234,6 +237,7 @@ fn toggleArchiveById(s: *Workbench, id: usize) void {
     const index = s.findThreadById(id) orelse return;
     const t = s.threads.items[index];
     t.archived = !t.archived;
+    s.notify(i18n.tr(if (t.archived) .chat_archived else .chat_restored), .{ .kind = .success });
     s.thread_menu_id = null;
     s.thread_menu_confirm_delete = false;
 }
@@ -296,7 +300,14 @@ fn checkpoint(s: *Workbench, c: *ui.Context) void {
     if (pending) c.frameIn(0.1);
 }
 
+pub fn notify(s: *Workbench, text: []const u8, options: Notifications.Options) void {
+    s.notifications.show(s.allocator, text, options) catch |err| {
+        std.log.warn("Unable to display notification: {t}", .{err});
+    };
+}
+
 pub fn deinit(s: *Workbench) void {
+    s.notifications.deinit(s.allocator);
     if (s.threads.items.len > 0) s.project_form.deinit(s.threads.items[0].chat.io, s.allocator);
     s.projects.deinit(s.allocator);
 
@@ -400,7 +411,7 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
     {
         ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 1 });
         defer ui.end(c);
-        s.groups(c) catch controls.banner(c, p, i18n.tr(.no_memory), .danger);
+        s.groups(c) catch controls.report(i18n.tr(.no_memory), .{ .kind = .danger });
     }
     const footer = ui.div(c).row().wFull().itemsCenter().gap(8).px(7).h(34);
     defer footer.end();
@@ -1318,6 +1329,8 @@ pub fn afterFrame(ptr: *anyopaque, c: *ui.Context) void {
 pub fn view(s: *Workbench, c: *ui.Context) void {
     s.browser_dock.slot = null;
     i18n.select(s.language.resolve(s.system_locale));
+    const previous_scope = s.notifications.bind(s.allocator);
+    defer Notifications.restore(previous_scope);
     s.applyPendingThreadOp();
     defer s.checkpoint(c);
     // NanoUI 0.16.3 on macOS recomputes cursor_text from selectable lines
@@ -1339,7 +1352,14 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
     s.palette.reading_size = @floatFromInt(s.reading_size);
     const p = s.palette;
+    defer s.notifications.draw(s.allocator, c, p);
+    if (s.store != null and s.store.?.failed) {
+        controls.report(i18n.tr(.session_failed), .{ .kind = .danger, .duration = 0 });
+    } else if (s.storage_warning) |key| {
+        controls.report(i18n.tr(key), .{ .kind = .warning, .duration = 0 });
+    }
     s.settings.poll(s, c);
+    defer controls.deliver(&s.settings.notice, if (s.settings.failed) .danger else .success);
     s.composer.catalog = &s.settings.catalog;
     s.composer.models = s.settings.catalog.active.models;
     s.composer.send_modified = s.send_modified;
@@ -1358,7 +1378,11 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         const target = s.threads.items[s.active];
         defer s.settingsUnderlay(c);
         ui.key(c, "new-project");
-        if (s.project_form.draw(c, p, &target.chat, &s.projects)) |root| s.newInProject(root);
+        const before = s.projects.items.items.len;
+        if (s.project_form.draw(c, p, &target.chat, &s.projects)) |root| {
+            s.newInProject(root);
+        }
+        if (s.projects.items.items.len > before) s.notify(i18n.tr(.project_created), .{ .kind = .success });
         if (!s.project_form.visible) s.threads.items[s.active].draft.focus();
         return;
     }
@@ -1536,25 +1560,23 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     const t = current;
     const timeline_width = pane_width - @as(f32, if (panel_open) 5 else 0);
     const width = @max(260, @min(740, timeline_width - 44));
-    const warning = if (s.store != null and s.store.?.failed) i18n.tr(.session_failed) else if (s.storage_warning) |key| i18n.tr(key) else "";
-    if (warning.len != 0) {
-        const box = ui.div(c).column().w(width).pt(8);
-        defer box.end();
-        controls.banner(c, p, warning, .danger);
-    }
-    const notice = if (t.pending_provider != null) i18n.tr(.choose_again) else if (t.chat.changedEndpoint()) i18n.tr(.endpoint_changed) else status(&t.chat, &t.runtime, c);
-    if (notice.len != 0 and !header_status) {
-        const failed = t.chat.changedEndpoint() or (if (t.chat.failure) |err| err != error.Canceled else false);
-        const strip = ui.div(c).row().w(width).pt(8).justifyCenter();
-        defer strip.end();
-        const pill = ui.div(c).row().maxW(width).itemsCenter().gap(6).px(10).py(4).rounded(10).bg(if (failed) p.danger_bg else p.inset);
-        defer pill.end();
-        if (failed) {
-            ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
-        } else if (t.runtime.isRunning(&t.chat)) {
-            dot(c, if (t.runtime.pendingApproval() != null) p.warning else p.ring);
+    if (t.pending_provider != null or t.chat.changedEndpoint()) {
+        controls.report(i18n.tr(if (t.pending_provider != null) .choose_again else .endpoint_changed), .{ .kind = .warning });
+    } else if (!t.runtime.isRunning(&t.chat)) {
+        const notice = status(&t.chat, &t.runtime, c);
+        if (notice.len != 0) {
+            const kind: @import("nanoui").kit.Status = if (t.chat.failure) |err| switch (err) {
+                error.Canceled => .info,
+                error.ToolDenied, error.ToolLimit => .warning,
+                else => .danger,
+            } else .info;
+            controls.report(notice, .{ .kind = kind });
         }
-        ui.text(c, notice, .{ .size = 12, .color = if (failed) c.theme.danger else c.theme.muted, .wrap = true });
+    } else if (!header_status) {
+        const strip = ui.div(c).row().maxW(width).itemsCenter().gap(6).pt(8);
+        defer strip.end();
+        dot(c, if (t.runtime.pendingApproval() != null) p.warning else p.ring);
+        ui.text(c, status(&t.chat, &t.runtime, c), .{ .size = 12, .color = c.theme.muted, .wrap = true });
     }
     if (t.chat.history.items.len == 0) return s.launch(c, t, width, false);
     if (t.launch_motion) |motion| {
@@ -1730,7 +1752,7 @@ fn recoveryBar(s: *Workbench, c: *ui.Context, p: Palette, t: *Thread) void {
     else
         i18n.tr(.paused);
     ui.text(c, label, .{ .size = 12, .color = c.theme.muted, .wrap = true });
-    if (summary.incomplete and summary.writes.len > 0) controls.banner(c, p, i18n.tr(.writes_unknown), .warning);
+    if (summary.incomplete and summary.writes.len > 0) controls.report(i18n.tr(.writes_unknown), .{ .kind = .warning });
     const actions = ui.div(c).row().wFull().wrapRows(4).itemsCenter().gap(6);
     defer actions.end();
     if (t.chat.project.len != 0 and ui.button(c, i18n.tr(.check_files), .{ .variant = .ghost, .size = 12 }).clicked) {

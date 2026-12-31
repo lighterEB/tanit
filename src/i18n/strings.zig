@@ -2,6 +2,11 @@
 pub const Pair = struct { zh_cn: []const u8, en: []const u8 };
 
 pub const strings = .{
+    .dismiss_notification = Pair{ .zh_cn = "关闭通知", .en = "Dismiss notification" },
+    .chat_archived = Pair{ .zh_cn = "对话已归档", .en = "Chat archived" },
+    .chat_restored = Pair{ .zh_cn = "对话已恢复", .en = "Chat restored" },
+    .chat_deleted = Pair{ .zh_cn = "对话已删除", .en = "Chat deleted" },
+    .project_created = Pair{ .zh_cn = "项目已创建", .en = "Project created" },
     .clear_search = Pair{ .zh_cn = "清除搜索", .en = "Clear search" },
     .open_system_terminal = Pair{ .zh_cn = "在系统终端中打开", .en = "Open in system terminal" },
     .terminal_open_failed = Pair{ .zh_cn = "无法打开系统终端，请检查项目目录。", .en = "Could not open a terminal. Check the project folder." },

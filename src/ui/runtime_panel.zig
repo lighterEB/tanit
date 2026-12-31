@@ -247,6 +247,7 @@ pub fn view(
     environ: ?*const std.process.Environ.Map,
     width: f32,
 ) void {
+    defer controls.deliver(&s.notice, if (s.notice_error) .danger else .success);
     ui.key(c, "runtime-panel");
     const panel = ui.div(c).column().w(width).hFull().grow().bg(p.inset).clip();
     defer panel.end();
@@ -265,9 +266,8 @@ pub fn view(
         }
         if (controls.iconButton(c, p, "arrow.clockwise", i18n.tr(.refresh), false) and !loading) return s.selectTab(c, s.tab, chat, controller);
     }
-    if (s.notice != null) controls.banner(c, p, i18n.tr(s.notice.?), if (s.notice_error) .danger else .neutral);
     if (loading) {
-        controls.banner(c, p, i18n.tr(.loading), .neutral);
+        controls.hint(c, i18n.tr(.loading));
         return;
     }
     if (s.job) |l| if (l.failure) |err| {
@@ -279,7 +279,7 @@ pub fn view(
             error.FileNotFound => .git_missing,
             else => .git_failed,
         } else runtime.Workflow.errorKey(err) orelse .panel_failed);
-        controls.banner(c, p, msg, .danger);
+        controls.report(msg, .{ .kind = .danger });
     };
 
     switch (s.tab) {
@@ -344,8 +344,9 @@ fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Con
             return s.startLoad(c, chat, controller, .roles_list, "", 0);
         }
         if (can_bind_role and ui.button(c, i18n.tr(.use_role), .{ .variant = .primary, .size = 12 }).clicked) {
-            controller.setRole(chat, l.target) catch |err| s.setNotice(runtime.Workflow.errorKey(err) orelse i18n.Key.role_apply_failed, true);
-            s.setNotice(i18n.Key.role_applied, false);
+            if (controller.setRole(chat, l.target)) |_| {
+                s.setNotice(i18n.Key.role_applied, false);
+            } else |err| s.setNotice(runtime.Workflow.errorKey(err) orelse i18n.Key.role_apply_failed, true);
         }
         actions.end();
         const box = ui.div(c).column().sizeFull().grow().p(10).rounded(9).bg(p.inset).border(p.divider).clip();
@@ -357,7 +358,7 @@ fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Con
     }
     if (l.kind != .roles_list) return;
     if (l.names.len == 0) {
-        controls.banner(c, p, i18n.tr(.roles_empty), .neutral);
+        controls.hint(c, i18n.tr(.roles_empty));
         return;
     }
     ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 6 });
@@ -373,8 +374,9 @@ fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Con
             return s.startLoad(c, chat, controller, .role_preview, name, 0);
         }
         if (can_bind_role and ui.button(c, i18n.tr(.choose), .{ .variant = .secondary, .size = 11.5 }).clicked) {
-            controller.setRole(chat, name) catch |err| s.setNotice(runtime.Workflow.errorKey(err) orelse i18n.Key.role_select_failed, true);
-            s.setNotice(i18n.Key.role_selected, false);
+            if (controller.setRole(chat, name)) |_| {
+                s.setNotice(i18n.Key.role_selected, false);
+            } else |err| s.setNotice(runtime.Workflow.errorKey(err) orelse i18n.Key.role_select_failed, true);
         }
         btns.end();
         row.end();
@@ -428,14 +430,15 @@ fn skillsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Co
             controller.skills.setEnabled(src.path, !enabled) catch |err| s.setNotice(runtime.Workflow.errorKey(err) orelse i18n.Key.skill_update_failed, true);
         }
         if (enabled and ui.button(c, i18n.tr(.queue_skill), .{ .variant = .secondary, .size = 11.5 }).clicked) {
-            controller.skills.select(qualified, null) catch |err| s.setNotice(runtime.Workflow.errorKey(err) orelse i18n.Key.queue_failed, true);
-            s.setNotice(i18n.Key.queued, false);
+            if (controller.skills.select(qualified, null)) |_| {
+                s.setNotice(i18n.Key.queued, false);
+            } else |err| s.setNotice(runtime.Workflow.errorKey(err) orelse i18n.Key.queue_failed, true);
         }
         btns.end();
         card.end();
     }
     if (skill_count == 0) {
-        controls.banner(c, p, i18n.tr(.skills_empty), .neutral);
+        controls.hint(c, i18n.tr(.skills_empty));
     }
 }
 
@@ -449,10 +452,10 @@ fn mcpTab(
     environ: ?*const std.process.Environ.Map,
 ) void {
     if (controller.mcp_error) |err| {
-        controls.banner(c, p, i18n.tr(runtime.Workflow.errorKey(err) orelse .mcp_failed), .danger);
+        controls.report(i18n.tr(runtime.Workflow.errorKey(err) orelse .mcp_failed), .{ .kind = .danger });
     }
     if (controller.mcpConnecting()) {
-        controls.banner(c, p, i18n.tr(.mcp_connecting), .neutral);
+        controls.hint(c, i18n.tr(.mcp_connecting));
         return;
     }
     if (chat.mcp) |client| {
@@ -478,7 +481,7 @@ fn mcpTab(
             return s.startLoad(c, chat, controller, .mcp_list, "", 0);
         }
         const cfg = l.mcp_cfg;
-        controls.banner(c, p, if (cfg.url != null) i18n.tr(.remote_warning) else i18n.tr(.local_warning), .warning);
+        controls.hint(c, if (cfg.url != null) i18n.tr(.remote_warning) else i18n.tr(.local_warning));
         const box = ui.div(c).column().wFull().p(10).gap(6).rounded(9).bg(p.inset).border(p.divider);
         ui.text(c, i18n.fmt(c, .service_name, .{ l.target, cfg.timeout }), .{ .size = 12.5, .weight = .medium });
         if (cfg.url) |url| {
@@ -505,7 +508,7 @@ fn mcpTab(
     }
     if (l.kind != .mcp_list) return;
     if (l.names.len == 0) {
-        controls.banner(c, p, i18n.tr(.mcp_empty), .neutral);
+        controls.hint(c, i18n.tr(.mcp_empty));
         return;
     }
     ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 6 });
@@ -531,15 +534,15 @@ fn jobsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Cont
         };
     }
     if (chat.toolRoot().len == 0) {
-        controls.banner(c, p, i18n.tr(.project_required), .neutral);
+        controls.hint(c, i18n.tr(.project_required));
         return;
     }
     const manager = controller.manager orelse {
-        controls.banner(c, p, i18n.tr(.jobs_off), .neutral);
+        controls.hint(c, i18n.tr(.jobs_off));
         return;
     };
     const items = manager.snapshot(c.alloc()) catch {
-        controls.banner(c, p, i18n.tr(.job_status_failed), .danger);
+        controls.report(i18n.tr(.job_status_failed), .{ .kind = .danger });
         return;
     };
     if (s.job) |l| if (l.kind == .job_output and l.failure == null) {
@@ -559,7 +562,7 @@ fn jobsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Cont
         }
     };
     if (items.len == 0) {
-        controls.banner(c, p, i18n.tr(.no_jobs), .neutral);
+        controls.hint(c, i18n.tr(.no_jobs));
         return;
     }
     ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 6 });
@@ -617,7 +620,7 @@ fn changesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *C
             if (ui.button(c, i18n.tr(.all_diffs), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) return s.startLoad(c, chat, controller, .working_diff, "", 0);
         }
         if (l.failure != null) return;
-        if (l.text.len == 0) return controls.banner(c, p, i18n.tr(.no_unstaged), .neutral);
+        if (l.text.len == 0) return controls.hint(c, i18n.tr(.no_unstaged));
         ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 10 });
         defer ui.end(c);
         const output = ui.div(c).column().wFull().gap(10);
@@ -630,10 +633,10 @@ fn changesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *C
     if (l.kind == .recovery_report and l.failure == null) {
         const sum = l.recovery_summary;
         if (!sum.resumable) {
-            controls.banner(c, p, i18n.tr(.not_paused), .neutral);
+            controls.hint(c, i18n.tr(.not_paused));
             return;
         }
-        if (sum.incomplete) controls.banner(c, p, i18n.tr(.writes_unknown), .warning);
+        if (sum.incomplete) controls.report(i18n.tr(.writes_unknown), .{ .kind = .warning });
         ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 5 });
         defer ui.end(c);
         for (sum.checks) |item| {
@@ -651,11 +654,11 @@ fn changesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *C
     if (l.kind != .changes_report or l.failure != null) return;
     const r = l.change_report;
     if (!r.has_task) {
-        controls.banner(c, p, i18n.tr(.no_task), .neutral);
+        controls.hint(c, i18n.tr(.no_task));
         return;
     }
     if (r.incomplete or r.before_limited or r.now_limited) {
-        controls.banner(c, p, i18n.tr(.incomplete), .warning);
+        controls.report(i18n.tr(.incomplete), .{ .kind = .warning });
     }
     ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 5 });
     defer ui.end(c);
@@ -714,8 +717,11 @@ pub fn browser(s: *Panel, c: *ui.Context, p: Palette, dock: *@import("browser.zi
         s.url_error = !@import("browser.zig").valid(url) or !@import("nanoui").shell.openUrl(url);
     }
     if (dock.page == null) ui.text(c, i18n.tr(.ws_browser_hint), .{ .size = 11.5, .wrap = true, .color = p.hint });
-    if (dock.failed) controls.banner(c, p, i18n.tr(.ws_page_failed), .danger);
-    if (s.url_error) controls.banner(c, p, i18n.tr(.ws_url_failed), .danger);
+    if (dock.failed) controls.report(i18n.tr(.ws_page_failed), .{ .kind = .danger });
+    if (s.url_error) {
+        controls.notify(i18n.tr(.ws_url_failed), .danger);
+        s.url_error = false;
+    }
     if (dock.owner == s.owner and dock.page != null) {
         const slot = ui.div(c).column().wFull().grow().clip();
         dock.slot = slot.id();

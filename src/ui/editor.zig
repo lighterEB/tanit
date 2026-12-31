@@ -62,6 +62,7 @@ pub fn view(e: *Editor, c: *ui.Context, p: Palette, doc: anytype) void {
 }
 
 pub fn draw(e: *Editor, c: *ui.Context, p: Palette, doc: anytype, split: bool) void {
+    defer controls.deliver(&e.notice, if (e.notice == .undo_pending) .warning else .danger);
     ui.key(c, c.print("editor-{d}", .{e.generation}));
     const paper = ui.div(c).column().sizeFull().bg(p.inset).clip();
     defer paper.end();
@@ -156,7 +157,6 @@ pub fn draw(e: *Editor, c: *ui.Context, p: Palette, doc: anytype, split: bool) v
     controls.divider(c, p);
 
     const body = ui.div(c).column().sizeFull().grow().p(12).gap(10);
-    if (e.notice != null) controls.banner(c, p, i18n.tr(e.notice.?), if (e.notice == .undo_pending) .warning else .danger);
     const lines: u8 = @intFromFloat(std.math.clamp((c.size.h - 170) / 20, 4, 100));
     const frame = ui.div(c).column().sizeFull().grow().p(10).rounded(9).bg(c.theme.surface).border(c.theme.border);
     _ = ui.textArea(c, &e.buffer, .{ .bare = true, .placeholder = i18n.tr(.file_placeholder), .size = 12, .min_lines = lines, .max_lines = lines, .submit_on_return = false, .accepts_tab = true, .caret_color = p.ring });

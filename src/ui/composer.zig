@@ -139,6 +139,7 @@ pub fn draw(
     const approval = controller.pendingApproval() != null;
     var local: Extras = .{};
     const extras = s.extras orelse &local;
+    defer controls.deliver(&extras.notice, .danger);
     if (!approval) extras.expanded = false;
     const compact = c.size.h < 560 and approval and !extras.expanded and !s.open;
     const follow_up = chat.history.items.len > 0;
@@ -162,9 +163,6 @@ pub fn draw(
     }
     if (!compact) extras.chips(c, p, chat, controller, width);
     const popup_was_open = s.open;
-    // Show budget notices outside the horizontal control strip.
-    var preview_error: ?i18n.Key = null;
-    defer if (preview_error) |key| controls.banner(c, p, i18n.tr(key), .danger);
     ui.key(c, "composer-line");
     const line_row = ui.div(c).row().itemsCenter().gap(7);
     if (compact) _ = line_row.grow() else _ = line_row.wFull();
@@ -212,12 +210,12 @@ pub fn draw(
     const queued = controller.skills.queue.items.len != 0 and !running;
     const prompt = if (!has_text and queued) i18n.tr(.composer_apply_skills) else draft.text();
     const message = extras.message(c.alloc(), prompt, chat) catch |err| blk: {
-        if (err != error.NotReady) preview_error = if (err == error.ContextTooLarge) .draft_too_long else .draft_memory;
+        if (err != error.NotReady) controls.report(i18n.tr(if (err == error.ContextTooLarge) .draft_too_long else .draft_memory), .{ .kind = .danger });
         break :blk "";
     };
     // Menu actions can replace the draft buffer. Read it before drawing
     // those actions in the stacked layout.
-    if (!running) previewBudget(c, p, chat, message);
+    if (!running) previewBudget(c, chat, message);
     const separate_mode = width < 410;
     if (!compact and separate_mode) _ = menu.modeChip(c, p, draft);
     const bar = ui.div(c).row().itemsCenter().gap(4).h(29);
@@ -281,7 +279,7 @@ pub fn draw(
     }
 }
 
-fn previewBudget(c: *ui.Context, p: Palette, chat: *Chat, message: []const u8) void {
+fn previewBudget(c: *ui.Context, chat: *Chat, message: []const u8) void {
     if (message.len > 0) {
         const preview = c.state(struct {
             hash: u64 = 0,
@@ -289,26 +287,19 @@ fn previewBudget(c: *ui.Context, p: Palette, chat: *Chat, message: []const u8) v
             budget: usize = 0,
             omitted: ?usize = null,
         }, "context-preview");
-        const hash = std.hash.Wyhash.hash(@intFromPtr(chat), message);
+        const hash = std.hash.Wyhash.hash(@intFromPtr(chat) ^ @as(usize, @intFromBool(chat.compact_history)), message);
         const budget = chat.config.budget();
         if (preview.hash != hash or preview.count != chat.history.items.len or preview.budget != budget) {
             preview.hash = hash;
             preview.count = chat.history.items.len;
             preview.budget = budget;
-            preview.omitted = @import("../core/context.zig").preview(chat.history.items, message, budget) catch null;
+            const history = if (chat.compact_history) @import("../core/context/builder.zig").compact(c.alloc(), chat.history.items.len, chat.history.items) catch chat.history.items else chat.history.items;
+            preview.omitted = @import("../core/context.zig").preview(history, message, budget) catch null;
         }
         if (preview.omitted) |count| {
-            if (count > 0) {
-                const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.inset);
-                defer warn.end();
-                ui.icon(c, "info.circle", .{ .size = 12, .color = c.theme.muted });
-                ui.text(c, i18n.fmt(c, .omit_messages, .{count}), .{ .size = 12, .color = c.theme.muted, .wrap = true });
-            }
+            if (count > 0) controls.report(i18n.fmt(c, .omit_messages, .{count}), .{ .kind = .info });
         } else {
-            const warn = ui.div(c).row().wFull().itemsCenter().gap(6).px(9).py(5).rounded(7).bg(p.danger_bg);
-            defer warn.end();
-            ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
-            ui.text(c, i18n.fmt(c, .draft_limit, .{chat.config.context_kib}), .{ .size = 12, .color = c.theme.danger, .wrap = true });
+            controls.report(i18n.fmt(c, .draft_limit, .{chat.config.context_kib}), .{ .kind = .warning });
         }
     }
 }

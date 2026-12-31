@@ -125,7 +125,6 @@ pub const Extras = struct {
 
     pub fn chips(e: *Extras, c: *ui.Context, p: Palette, chat: *runtime.Chat, ctrl: *runtime.Controller, width: f32) void {
         const queue = &ctrl.skills.queue;
-        if (e.notice) |key| @import("controls.zig").banner(c, p, i18n.tr(key), .danger);
         const running = ctrl.isRunning(chat);
         if (e.attachments.items.len == 0 and (queue.items.len == 0 or running)) return;
         const preview = e.preview;

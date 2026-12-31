@@ -527,7 +527,7 @@ fn discover(s: *Settings, app: anytype) void {
 
 fn endpoint(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
     if (s.saving != null) {
-        controls.banner(c, p, i18n.tr(.saving_settings), .neutral);
+        controls.hint(c, i18n.tr(.saving_settings));
         return;
     }
     const running = s.probe != null;
@@ -604,7 +604,7 @@ fn endpoint(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
 
         s.modelList(c, p, running);
     }
-    if (s.from_env) controls.banner(c, p, i18n.tr(.env_priority), .neutral);
+    if (s.from_env) controls.report(i18n.tr(.env_priority), .{ .kind = .info });
     const options = card(c).px(0).py(0).gap(0).clip();
     defer options.end();
     const advanced = ui.div(c).row().control().wFull().px(14).py(11).itemsCenter().gap(8);
@@ -1054,7 +1054,6 @@ fn surface(s: *Settings, c: *ui.Context, app: anytype, narrow: bool, blocked: bo
             @import("settings_pages.zig").permissions(c, p, app);
         },
         .data => {
-            if (app.store == null) if (app.storage_warning) |key| controls.banner(c, p, i18n.tr(key), .warning);
             const storage = section(c, .v6_sec_storage);
             defer storage.end();
             const local = card(c).gap(0).py(0);
@@ -1091,7 +1090,6 @@ fn surface(s: *Settings, c: *ui.Context, app: anytype, narrow: bool, blocked: bo
     ui.end(c);
     stage.end();
 
-    if (s.page == .endpoint and s.notice != null) controls.banner(c, p, i18n.tr(s.notice.?), if (s.failed) .danger else .success);
     if (s.detail) s.endpointFooter(c, p, app, narrow);
     if (s.page == .network and s.saving == null) s.networkFooter(c, p, app, narrow);
 }
@@ -1125,7 +1123,7 @@ fn drawDiscoverModal(s: *Settings, c: *ui.Context, p: Palette) void {
         return;
     };
     if (!d.done.isSet()) {
-        controls.banner(c, p, i18n.tr(.getting_models), .neutral);
+        controls.hint(c, i18n.tr(.getting_models));
         ui.div(c).grow().end();
         const foot = ui.div(c).row().wFull().justifyEnd();
         if (ui.button(c, i18n.tr(.cancel_discovery), .{ .variant = .secondary, .size = 12 }).clicked or close_btn or (!marked and escapeKey(c)) or outside) {
@@ -1275,7 +1273,7 @@ fn modelList(s: *Settings, c: *ui.Context, p: Palette, running: bool) void {
 }
 
 fn networkPage(s: *Settings, c: *ui.Context, p: Palette) void {
-    if (s.saving != null) return controls.banner(c, p, i18n.tr(.applying_network), .neutral);
+    if (s.saving != null) return controls.hint(c, i18n.tr(.applying_network));
     const current = s.catalog.active;
     if (s.route.draw(c, p, current.network)) {
         if (s.discovery) |d| d.cancel();
@@ -1285,7 +1283,6 @@ fn networkPage(s: *Settings, c: *ui.Context, p: Palette) void {
 
 fn networkFooter(s: *Settings, c: *ui.Context, p: Palette, app: anytype, narrow: bool) void {
     const current = s.catalog.active;
-    if (s.notice != null) controls.banner(c, p, i18n.tr(s.notice.?), if (s.failed) .danger else .success);
     controls.divider(c, p);
     const footer = ui.div(c).row().wFull().px(if (narrow) 14 else 22).py(if (narrow) 8 else 10).itemsCenter().gap(10).bg(c.theme.surface);
     defer footer.end();

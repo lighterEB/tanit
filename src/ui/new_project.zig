@@ -137,6 +137,7 @@ fn caption(c: *ui.Context, key: i18n.Key) void {
 }
 
 pub fn draw(self: *Form, c: *ui.Context, p: Palette, chat: *Chat, projects: *Projects) ?[]const u8 {
+    defer controls.deliver(&self.notice, .danger);
     const shade = ui.div(c).fixed().layer(1).column().sizeFull().center().bg(ui.Color.black.alpha(if (c.theme.dark) 0.56 else 0.24)).occlude();
     defer shade.end();
     const compact = c.size.h < 560 or c.size.w < 540;
@@ -254,7 +255,6 @@ pub fn draw(self: *Form, c: *ui.Context, p: Palette, chat: *Chat, projects: *Pro
     } else if ((if (self.source == .git) self.repo_count else self.count) > old_count) {
         ui.scrollToEnd(c, body.id());
     }
-    if (self.notice) |key| ui.text(c, i18n.tr(key), .{ .size = 12, .color = c.theme.danger, .wrap = true });
     const actions = ui.div(c).row().wFull().pt(4).justifyEnd().gap(8);
     defer actions.end();
     if (ui.button(c, i18n.tr(.cancel), .{ .variant = .secondary, .size = 12 }).clicked) self.visible = false;

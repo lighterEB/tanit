@@ -254,7 +254,7 @@ pub fn actions(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, 
     };
     const search = searchBox(s, c, p, draft, trigger.id()) orelse return;
     defer search.popup.end();
-    const items = plusItems(s, c, chat, ctrl, search.query) catch return controls.banner(c, p, tr(.draft_memory), .danger);
+    const items = plusItems(s, c, chat, ctrl, search.query) catch return controls.report(tr(.draft_memory), .{ .kind = .danger });
     search.navigate(s, c, items.len);
     const id = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = search.height }, .gap = 1 }, "action-list");
     defer ui.end(c);
@@ -299,7 +299,7 @@ pub fn actions(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, 
             c.frameIn(0.033);
             return ui.text(c, tr(.loading), .{ .size = 12, .color = p.hint });
         }
-        if (l.partial) ui.text(c, tr(.composer_partial), .{ .size = 11, .color = p.warning });
+        if (l.partial) controls.report(tr(.composer_partial), .{ .kind = .warning });
     }
     if (items.len == 0) ui.text(c, tr(.no_matches), .{ .size = 12, .color = p.hint });
 }
@@ -595,7 +595,7 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
     if (!s.open or s.popup_kind != .model) return;
     const search = searchBox(s, c, p, draft, trigger.id()) orelse return;
     defer search.popup.end();
-    const items = models(s, c, chat, search.query) catch return controls.banner(c, p, tr(.draft_memory), .danger);
+    const items = models(s, c, chat, search.query) catch return controls.report(tr(.draft_memory), .{ .kind = .danger });
     const show_fast = if (cur_spec) |sp| sp.fast else false;
     const show_think = if (cur_spec) |sp| sp.thinking else false;
     const has_bottom = show_fast or show_think;

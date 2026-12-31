@@ -2,7 +2,15 @@ const std = @import("std");
 const ui = @import("nanoui").ui;
 const Palette = @import("theme.zig").Palette;
 
-pub const Tone = enum { neutral, success, warning, danger };
+const notifications = @import("notifications.zig");
+pub const notify = notifications.emit;
+pub const report = notifications.report;
+
+pub fn deliver(key: *?@import("../i18n.zig").Key, kind: @import("nanoui").kit.Status) void {
+    const message = key.* orelse return;
+    key.* = null;
+    notify(@import("../i18n.zig").tr(message), kind);
+}
 
 pub fn escape(c: *ui.Context) bool {
     if (c.edits.getPtr(c.focus)) |edit| if (edit.marked != null) return false;
@@ -120,31 +128,9 @@ pub fn toggleRow(c: *ui.Context, p: Palette, title: []const u8, desc: []const u8
     return toggled;
 }
 
-pub fn banner(c: *ui.Context, p: Palette, text: []const u8, tone: Tone) void {
-    const bg = switch (tone) {
-        .neutral => p.inset,
-        .success => p.success_bg,
-        .warning => p.warning_bg,
-        .danger => p.danger_bg,
-    };
-    const fg = switch (tone) {
-        .neutral => c.theme.muted,
-        .success => c.theme.success,
-        .warning => p.warning,
-        .danger => c.theme.danger,
-    };
-    const icon_name: []const u8 = switch (tone) {
-        .neutral => "info.circle",
-        .success => "checkmark.circle.fill",
-        .warning => "exclamationmark.triangle",
-        .danger => "xmark.octagon",
-    };
-    const box = ui.div(c).row().wFull().itemsCenter().gap(8).px(12).py(9).rounded(8).bg(bg);
-    defer box.end();
-    ui.icon(c, icon_name, .{ .size = 14, .color = fg });
-    const wrap = ui.div(c).column().grow();
-    defer wrap.end();
-    ui.text(c, text, .{ .size = 12.5, .color = c.theme.text, .wrap = true, .leading = 1.4 });
+// Loading states, empty lists and instructions remain part of the layout.
+pub fn hint(c: *ui.Context, text: []const u8) void {
+    ui.text(c, text, .{ .size = 12.5, .color = c.theme.muted, .wrap = true, .leading = 1.4 });
 }
 
 pub const Picker = struct {
