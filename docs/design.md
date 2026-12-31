@@ -64,7 +64,7 @@ Palette pairs cold white moonstone paper with graphite actions in light mode, an
   - Search the full first nonempty line, not just its preview. Preserve both ends of long titles and model IDs when space is limited.
 - **Center conversation paper:**
   - **`44px` clean header:** Displays only the thread title (plus traffic lights and expand toggle when the sidebar is collapsed) and a restrained workspace/branch pill. No `ⓘ` info button or horizontal panel switcher buttons.
-  - **Timeline:** Centered content column (`max-width: 740px`) with collapsible vertical tool-execution timeline and non-blocking inline approval cards with explicit approval and denial actions.
+  - **Timeline:** Centered content column (`max-width: 740px`) with collapsible vertical tool-execution timeline and a bottom dock. Pending tool approvals temporarily replace the composer in the dock. Keep the draft and attachments intact, let users scroll the details independently and restore input focus after a decision.
 - **Right tabbed workspace panel (collapsed by default):** `470px` wide, resizable from `360px` to `720px`, with one-click wide toggle (`680px`). Top bar holds closable rounded pill tabs on the left and **`+`** (launcher), **`⤢`** (expand), and **`◧`** (collapse) on the right.
 - **Rightmost vertical icon rail (`40px`, hidden in M1-minimal mode):** Five linear icon buttons for **审阅** (with change-count badge), **文件管理器**, **终端**, **Git**, and **浏览器**.
 

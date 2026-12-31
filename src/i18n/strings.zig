@@ -571,6 +571,7 @@ pub const strings = .{
     .branch_from_reply = Pair{ .zh_cn = "从此回复分支到新对话", .en = "Branch into a new chat from this response" },
     .copy_reply = Pair{ .zh_cn = "复制回复", .en = "Copy response" },
     .stopping = Pair{ .zh_cn = "正在停止…", .en = "Stopping…" },
+    .pending_approval = Pair{ .zh_cn = "待审批", .en = "Pending approval" },
     .awaiting_approval = Pair{ .zh_cn = "等待工具审批", .en = "Waiting for tool approval" },
     .running_command = Pair{ .zh_cn = "正在执行项目命令…", .en = "Running project command…" },
     .tools_off = Pair{ .zh_cn = "当前模型未启用工具调用，请在供应商与模型中配置。", .en = "Tool calls are off for this model. Configure them in Providers & models." },

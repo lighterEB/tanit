@@ -21,7 +21,6 @@ pub const strings = .{
     .composer_files = Pair{ .zh_cn = "打开「文件」标签", .en = "Open Files" },
     .composer_git = Pair{ .zh_cn = "打开「Git」标签", .en = "Open Git" },
     .composer_settings = Pair{ .zh_cn = "打开设置中心", .en = "Open settings" },
-    .composer_expand = Pair{ .zh_cn = "点击展开输入…", .en = "Click to expand…" },
     .composer_remove = Pair{ .zh_cn = "移除 {s}", .en = "Remove {s}" },
     .composer_model_search = Pair{ .zh_cn = "搜索供应商或模型 ID…", .en = "Search provider or model ID…" },
     .composer_providers = Pair{ .zh_cn = "管理供应商与模型", .en = "Manage providers & models" },

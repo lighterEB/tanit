@@ -146,7 +146,7 @@ pub fn approval(
     const is_mcp = op.external != null;
     const is_process = op.process != null;
     const risky = op.kind == .command;
-    const card = ui.div(c).column().wFull().px(if (c.size.h < 560) 10 else 12).py(if (c.size.h < 560) 8 else 10).gap(if (c.size.h < 560) 6 else 8).rounded(10).border(p.outline).bg(p.elevated).shadowSm();
+    const card = ui.div(c).column().wFull().px(if (c.size.h < 560) 10 else 12).py(if (c.size.h < 560) 8 else 10).gap(if (c.size.h < 560) 6 else 8).rounded(20).border(p.outline.mix(p.divider, 0.75)).bg(p.elevated).shadowSm();
     defer card.end();
 
     {
@@ -197,9 +197,9 @@ pub fn approval(
     }
 
     {
-        const body = ui.div(c).column().wFull().px(9).py(6).rounded(7).bg(p.inset).border(c.theme.border);
+        const body = ui.div(c).column().wFull().px(6).py(4).rounded(9).bg(p.inset);
         defer body.end();
-        _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = if (op.kind == .read and op.batch == null or c.size.h < 560) 74 else 148 }, .gap = 5 }, c.print("approval-{d}", .{request.round}));
+        _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = if (c.size.h < 560) 68 else if (op.kind == .web or op.kind == .clock or (op.kind == .read and op.batch == null)) 80 else 136 }, .gap = 5 }, c.print("approval-{d}", .{request.round}));
         defer ui.end(c);
         const details = ui.div(c).column().wFull().gap(5);
         defer details.end();
@@ -259,6 +259,7 @@ pub fn approval(
         controller.decide(chat, request.round, false) catch |err| {
             chat.failure = err;
         };
+        return;
     }
     const label: []const u8 = if (is_mcp)
         i18n.tr(.confirm_call)

@@ -131,26 +131,32 @@ pub fn draw(
         s.owner = chat;
         s.open = false;
     }
+    const reviewing = controller.pendingApproval() != null and !chat.stopping();
+    if (reviewing) {
+        s.open = false;
+        s.confirm_full = false;
+    }
     if (!s.open and s.load != null) {
         s.load.?.destroy();
         s.load = null;
     }
+    if (reviewing) {
+        @import("project.zig").approval(c, p, chat, controller);
+        if (controller.pendingApproval() == null or chat.stopping()) {
+            draft.focus();
+            c.changed = true;
+        }
+        return;
+    }
     const running = controller.isRunning(chat);
-    const approval = controller.pendingApproval() != null;
     var local: Extras = .{};
     const extras = s.extras orelse &local;
     defer controls.deliver(&extras.notice, .danger);
-    if (!approval) extras.expanded = false;
-    const compact = c.size.h < 560 and approval and !extras.expanded and !s.open;
     const follow_up = chat.history.items.len > 0;
     const size: f32 = 13.5;
     defer if (follow_up) metadata(c, p, chat, width);
     const shell = ui.div(c).w(width).bg(p.elevated);
-    if (compact) {
-        _ = shell.row().itemsCenter().gap(8).py(5).pl(11).pr(7).rounded(11);
-    } else {
-        _ = shell.column().pt(12).pb(7).px(11).rounded(20).gap(6);
-    }
+    _ = shell.column().pt(12).pb(7).px(11).rounded(20).gap(6);
     defer shell.end();
     // Committing a candidate clears the marked range before textArea returns.
     // A Return delivered in that same input batch belongs to the IME.
@@ -161,11 +167,11 @@ pub fn draw(
         if (op == .set_marked or op == .unmark) composing = true;
         if (op == .command and op.command == .insert_newline) has_return = true;
     }
-    if (!compact) extras.chips(c, p, chat, controller, width);
+    extras.chips(c, p, chat, controller, width);
     const popup_was_open = s.open;
     ui.key(c, "composer-line");
     const line_row = ui.div(c).row().itemsCenter().gap(7);
-    if (compact) _ = line_row.grow() else _ = line_row.wFull();
+    _ = line_row.wFull();
     includeLineBreak(c, draft);
     const modified = c.input.cmd or c.input.ctrl;
     const input = blk: {
@@ -176,16 +182,16 @@ pub fn draw(
         ui.key(c, "draft-area");
         const area = ui.div(c).column().pt(1).px(2);
         defer area.end();
-        if (compact) _ = area.grow().h(24) else _ = area.wFull();
+        _ = area.wFull();
         const line = c.text.font(.{ .size = size }).lineHeight();
-        if (!compact) _ = area.pb(@max(0, 27 - line));
-        const hint = if (compact) i18n.tr(.composer_expand) else if (follow_up) i18n.tr(.follow_up_hint) else if (width >= 490) i18n.tr(.compose_hint) else i18n.tr(.message_placeholder);
+        _ = area.pb(@max(0, 27 - line));
+        const hint = if (follow_up) i18n.tr(.follow_up_hint) else if (width >= 490) i18n.tr(.compose_hint) else i18n.tr(.message_placeholder);
         // NanoUI draws the placeholder at the caret origin. Inset only the hint.
         const editor = ui.textArea(c, draft, .{
             .placeholder = c.print("\u{2002}{s}", .{hint}),
             .size = size,
             .min_lines = 1,
-            .max_lines = if (compact) 1 else if (c.size.h < 560) 3 else @intFromFloat(@max(2, @floor(220 / line))),
+            .max_lines = if (c.size.h < 560) 3 else @intFromFloat(@max(2, @floor(220 / line))),
             .caret_color = p.ring,
         });
         // The bare editor has no inset. Its rounded clip cuts through the
@@ -217,17 +223,11 @@ pub fn draw(
     // those actions in the stacked layout.
     if (!running) previewBudget(c, chat, message);
     const separate_mode = width < 410;
-    if (!compact and separate_mode) _ = menu.modeChip(c, p, draft);
+    if (separate_mode) _ = menu.modeChip(c, p, draft);
     const bar = ui.div(c).row().itemsCenter().gap(4).h(29);
-    if (!compact) _ = bar.wFull();
+    _ = bar.wFull();
     defer bar.end();
-    if (compact) {
-        if (controls.iconButton(c, p, "chevron.up", i18n.tr(.composer_expand), false) or input.changed or (input.focused and c.input.pressed)) {
-            extras.expanded = true;
-            draft.focus();
-            c.changed = true;
-        }
-    } else {
+    {
         menu.actions(s, c, p, draft, chat, controller);
         menu.access(s, c, p, draft, controller, !follow_up);
         const mode = !separate_mode and menu.modeChip(c, p, draft);

@@ -93,7 +93,6 @@ pub const Load = struct {
 pub const Extras = struct {
     attachments: std.ArrayList(*Load) = .empty,
     notice: ?i18n.Key = null,
-    expanded: bool = false,
     preview: ?usize = null,
 
     pub fn deinit(e: *Extras, a: Allocator) void {

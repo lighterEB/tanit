@@ -575,20 +575,16 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
         s.compact_menu = false;
         c.changed = true;
     }
-    const marker = ui.div(c).size(15, 16).center();
+    const name = ui.div(c).row().grow().clip();
+    ui.text(c, title, .{ .size = 13, .weight = if (selected or t.unread) .medium else .regular, .color = if (selected or t.unread or show_more) c.theme.text else c.theme.muted, .truncate = .middle });
+    name.end();
     if (t.runtime.pendingApproval() != null) {
-        const badge = ui.div(c).size(15, 15).roundedFull().center().bg(s.palette.warning);
-        ui.text(c, "?", .{ .size = 10, .color = c.theme.surface });
-        badge.end();
+        controls.badge(c, i18n.tr(.pending_approval), s.palette.ring.alpha(0.14), s.palette.ring, null);
     } else if (running) {
         dot(c, s.palette.ring);
     } else if (failed) {
         ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
-    } else if (t.unread) dot(c, c.theme.success) else dot(c, c.theme.muted.alpha(0.58));
-    marker.end();
-    const name = ui.div(c).row().grow().clip();
-    ui.text(c, title, .{ .size = 13, .weight = if (selected) .medium else .regular, .color = if (selected or show_more) c.theme.text else c.theme.muted, .truncate = .middle });
-    name.end();
+    }
     row.end();
     const more = ui.div(c).size(22, 22).center().control().rounded(5).opacity(if (show_more) 1 else 0).tooltip(i18n.tr(.thread_actions), .{});
     const mit = c.interact(more.index, .{ .focusable = true });
@@ -1732,7 +1728,6 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     if (t.runtime.canResume(&t.chat)) {
         recoveryBar(s, c, p, t);
     }
-    @import("project.zig").approval(c, p, &t.chat, &t.runtime);
     ui.key(c, "input");
     s.composer.draw(c, p, &t.chat, &t.runtime, &t.draft, width);
     if (t.chat.history.items.len != history.len) {
