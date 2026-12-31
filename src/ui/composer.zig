@@ -167,7 +167,10 @@ pub fn draw(
         if (op == .set_marked or op == .unmark) composing = true;
         if (op == .command and op.command == .insert_newline) has_return = true;
     }
-    extras.chips(c, p, chat, controller, width);
+    if (s.extras != null and !s.open) extras.input(c, shell.index, chat, controller, field_id != 0 and c.focus == field_id and !composing);
+    if (field_id != 0 and c.focus == field_id and !composing and !s.open) extras.history(c, chat, draft);
+    extras.chips(c, p, chat, controller, s.model.text(), width);
+    if (!running and controller.isRunning(chat)) return;
     const popup_was_open = s.open;
     ui.key(c, "composer-line");
     const line_row = ui.div(c).row().itemsCenter().gap(7);
@@ -200,6 +203,7 @@ pub fn draw(
         break :blk editor;
     };
     line_row.end();
+    if (input.changed) extras.history_cursor = null;
     if (!s.open and !composing and input.changed and isTrigger(draft.text())) {
         s.cursor = 0;
         s.triggered = true;
@@ -214,7 +218,7 @@ pub fn draw(
     _ = shell.shadows(if (c.theme.dark) shellShadows(true, input.focused) else shellShadows(false, input.focused));
     const has_text = std.mem.trim(u8, draft.text(), " \t\r\n").len != 0;
     const queued = controller.skills.queue.items.len != 0 and !running;
-    const prompt = if (!has_text and queued) i18n.tr(.composer_apply_skills) else draft.text();
+    const prompt = if (!has_text and extras.image_url != null) i18n.tr(.image_prompt) else if (!has_text and queued) i18n.tr(.composer_apply_skills) else draft.text();
     const message = extras.message(c.alloc(), prompt, chat) catch |err| blk: {
         if (err != error.NotReady) controls.report(i18n.tr(if (err == error.ContextTooLarge) .draft_too_long else .draft_memory), .{ .kind = .danger });
         break :blk "";
@@ -238,6 +242,17 @@ pub fn draw(
     }
     if (running) {
         const enabled = !chat.stopping();
+        if (enabled and has_text and !s.open and !popup_was_open and extras.attachments.items.len == 0 and extras.image_url == null and extras.pending.items.len < 8) {
+            if (controls.iconButton(c, p, "plus", i18n.tr(.queue_text), false) or (input.submitted and !composing and (!s.send_modified or modified))) {
+                extras.enqueue(chat, controller, s.model.text(), draft.text()) catch {
+                    extras.notice = .queue_failed;
+                    return;
+                };
+                draft.clear();
+                draft.focus();
+                c.changed = true;
+            }
+        }
         const stop = ui.div(c).row().control().h(28).px(10).gap(6).center().roundedFull().opacity(if (enabled) 1 else 0.55);
         defer stop.end();
         c.addA11y(stop.index, .button, i18n.tr(if (enabled) .stop else .stopping), "", false, enabled);
@@ -252,7 +267,7 @@ pub fn draw(
         ui.text(c, i18n.tr(if (enabled) .stop else .stopping), .{ .size = 12.5, .weight = .medium, .color = fg });
         return;
     }
-    const enabled = message.len != 0 and (has_text or queued);
+    const enabled = message.len != 0 and (has_text or queued or extras.image_url != null or extras.attachments.items.len != 0) and (extras.image_url == null or chat.config.vision);
     const submit = input.submitted and (!s.send_modified or modified) and !popup_was_open and !s.open and !composing;
     if (sendButton(c, enabled, s.send_modified) or (enabled and submit)) {
         c.changed = true;
@@ -268,11 +283,13 @@ pub fn draw(
             s.configure = true;
             return;
         }
+        chat.pending_image = extras.image_url;
+        defer chat.pending_image = null;
         controller.startTurn(chat, s.model.text(), message, .normal) catch |err| {
             chat.failure = err;
             return;
         };
-        extras.deinit(chat.allocator);
+        extras.resetDraft(chat.allocator);
         draft.clear();
         draft.focus();
         c.frameIn(0.033);
@@ -315,17 +332,25 @@ fn metadata(c: *ui.Context, p: Palette, chat: *Chat, width: f32) void {
         ui.text(c, i18n.tr(.project_local), .{ .size = 11.5, .color = p.hint });
     }
     ui.div(c).grow().end();
+    if (chat.compact_history) ui.text(c, i18n.tr(.compact_enabled), .{ .size = 11.5, .color = p.ring });
     contextRing(c, p, chat, true);
 }
 
 fn contextRing(c: *ui.Context, p: Palette, chat: *Chat, percent: bool) void {
     const budget = chat.config.budget();
-    const cache = c.state(struct { owner: ?*Chat = null, count: usize = 0, budget: usize = 0, used: usize = 0 }, "composer-ring");
-    if (cache.owner != chat or cache.count != chat.history.items.len or cache.budget != budget) {
-        const window = @import("../core/context.zig").Window.init(chat.history.items, budget) catch null;
-        cache.* = .{ .owner = chat, .count = chat.history.items.len, .budget = budget, .used = if (window) |w| w.bytes else budget };
+    const cache = c.state(struct { owner: ?*Chat = null, count: usize = 0, budget: usize = 0, used: usize = 0, compact: bool = false }, "composer-ring");
+    if (cache.owner != chat or cache.count != chat.history.items.len or cache.budget != budget or cache.compact != chat.compact_history) {
+        const history = if (chat.compact_history) @import("../core/context/builder.zig").compact(c.alloc(), chat.history.items.len, chat.history.items) catch chat.history.items else chat.history.items;
+        const window = @import("../core/context.zig").Window.init(history, budget) catch null;
+        cache.* = .{ .compact = chat.compact_history, .owner = chat, .count = chat.history.items.len, .budget = budget, .used = if (window) |w| w.bytes else budget };
     }
-    const label = i18n.fmt(c, .composer_context, .{ (cache.used + 1023) / 1024, chat.config.context_kib });
+    const byte_label = i18n.fmt(c, .composer_context, .{ (cache.used + 1023) / 1024, chat.config.context_kib });
+    const last = chat.sent_requests.last();
+    const label = if (last) |req| blk: {
+        const used = if (req.usage) |u| u.prompt_tokens else null;
+        const tokens = if (chat.config.context_tokens) |capacity| i18n.fmt(c, .token_capacity, .{ if (used) |n| c.print("{d}", .{n}) else "—", capacity }) else i18n.tr(.no_usage);
+        break :blk c.print("{s}\n{s}\n{s}", .{ byte_label, tokens, if (req.estimatedCost()) |cost| i18n.fmt(c, .price_estimate, .{cost}) else i18n.tr(.price_missing) });
+    } else byte_label;
     const box = ui.div(c).row().h(20).gap(5).itemsCenter().tooltip(label, .{});
     defer box.end();
     c.addA11y(box.index, .progress_indicator, label, "", false, true);

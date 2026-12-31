@@ -20,14 +20,20 @@ pub const Load = struct {
     sources: []const skills.Source = &.{},
     partial: bool = false,
     content: ?[]const u8 = null,
+    picked: bool = false,
+    image: bool = false,
 
     pub fn start(chat: *runtime.Chat, ctrl: *runtime.Controller, path: []const u8) !*Load {
+        return load(chat, ctrl, path, false);
+    }
+    fn load(chat: *runtime.Chat, ctrl: *runtime.Controller, path: []const u8, picked: bool) !*Load {
         const l = try chat.allocator.create(Load);
         errdefer chat.allocator.destroy(l);
         l.* = .{ .arena = .init(chat.allocator), .io = chat.io, .path = undefined, .roots = undefined };
         errdefer l.arena.deinit();
         const a = l.arena.allocator();
         l.roots = .{ .project = try a.dupe(u8, chat.project), .home = if (ctrl.skills.roots.home) |h| try a.dupe(u8, h) else null };
+        l.picked = picked;
         l.path = try a.dupe(u8, path);
         l.task = try l.io.concurrent(run, .{l});
         return l;
@@ -36,7 +42,28 @@ pub const Load = struct {
     fn run(l: *Load) void {
         defer l.done.set(l.io);
         const a = l.arena.allocator();
+        if (l.picked) {
+            const file = std.Io.Dir.openFileAbsolute(l.io, l.path, .{ .follow_symlinks = false, .allow_directory = false }) catch return;
+            defer file.close(l.io);
+            const stat = file.stat(l.io) catch return;
+            if (stat.kind != .file or stat.size > max_image_bytes) return;
+            var reader = file.reader(l.io, &.{});
+            const bytes = reader.interface.allocRemaining(a, .limited(max_image_bytes)) catch return;
+            l.image = imagePrefix(bytes) != null;
+            if (l.image or (bytes.len <= 65536 and std.unicode.utf8ValidateSlice(bytes) and std.mem.findScalar(u8, bytes, 0) == null)) l.content = bytes;
+            return;
+        }
         if (l.path.len != 0) {
+            if (l.path[l.path.len - 1] == '/') {
+                const listing = workspace.list(l.io, a, l.roots.project, l.path[0 .. l.path.len - 1]) catch return;
+                var names: std.ArrayList(u8) = .empty;
+                for (listing.items) |entry| {
+                    if (names.items.len > 64000) break;
+                    tryName(&names, a, entry.name, entry.directory) catch return;
+                }
+                l.content = names.items;
+                return;
+            }
             l.content = workspace.read(l.io, a, l.roots.project, l.path) catch null;
             return;
         }
@@ -58,7 +85,7 @@ pub const Load = struct {
         l.partial = listing.limited;
         var paths: std.ArrayList([]const u8) = .empty;
         for (listing.items) |entry| {
-            if (!entry.directory and entry.name[0] != '.') try paths.append(a, entry.name);
+            if (entry.name[0] != '.') try paths.append(a, if (entry.directory) try a.print("{s}/", .{entry.name}) else entry.name);
         }
         var remaining: usize = 100;
         for (listing.items) |entry| {
@@ -90,12 +117,162 @@ pub const Load = struct {
     }
 };
 
+fn tryName(names: *std.ArrayList(u8), a: Allocator, name: []const u8, directory: bool) !void {
+    try names.print(a, "{s}{s}\n", .{ name, if (directory) "/" else "" });
+}
+
+const max_image_bytes = 4 * 1024 * 1024;
+fn imagePrefix(bytes: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n")) return "data:image/png;base64,";
+    if (std.mem.startsWith(u8, bytes, "\xff\xd8\xff")) return "data:image/jpeg;base64,";
+    return null;
+}
+pub fn previewImage(c: *ui.Context, url: []const u8, width: f32) void {
+    const data = url[(std.mem.findScalar(u8, url, ',') orelse return) + 1 ..];
+    const decoder = std.base64.standard.Decoder;
+    const n = decoder.calcSizeForSlice(data) catch return;
+    if (n > max_image_bytes) return;
+    const bytes = c.alloc().alloc(u8, n) catch return;
+    decoder.decode(bytes, data) catch return;
+    _ = ui.image(c, .{ .key = c.print("image-{x}", .{std.hash.Wyhash.hash(0, bytes)}), .bytes = bytes, .max_width = width, .max_height = 160 });
+}
 pub const Extras = struct {
+    pending: std.ArrayList([]const u8) = .empty,
+    paused: bool = false,
+    queue_settings: u64 = 0,
+
+    history_cursor: ?usize = null,
+
     attachments: std.ArrayList(*Load) = .empty,
     notice: ?i18n.Key = null,
     preview: ?usize = null,
 
+    image_url: ?[]const u8 = null,
+    fn settings(chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8) u64 {
+        const hash = std.hash.Wyhash.hash(@backingInt(ctrl.permissions.mode), chat.config.endpoint);
+        return std.hash.Wyhash.hash(hash, model);
+    }
+
+    pub fn enqueue(e: *Extras, chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8, text: []const u8) !void {
+        const a = chat.allocator;
+        if (e.pending.items.len == 0) {
+            e.queue_settings = settings(chat, ctrl, model);
+            e.paused = false;
+        } else if (e.queue_settings != settings(chat, ctrl, model)) e.paused = true;
+        try e.pending.ensureUnusedCapacity(a, 1);
+        e.pending.appendAssumeCapacity(try a.dupe(u8, text));
+    }
+    pub fn sendNext(e: *Extras, chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8) void {
+        if (e.pending.items.len == 0 or e.paused or ctrl.isRunning(chat)) return;
+        if (e.queue_settings != settings(chat, ctrl, model)) {
+            e.paused = true;
+            return;
+        }
+        ctrl.startTurn(chat, model, e.pending.items[0], .normal) catch |err| {
+            chat.failure = err;
+            e.paused = true;
+            return;
+        };
+        chat.allocator.free(e.pending.orderedRemove(0));
+    }
+    pub fn resetDraft(e: *Extras, a: Allocator) void {
+        const pending = e.pending;
+        const paused = e.paused;
+        const binding = e.queue_settings;
+        e.pending = .empty;
+        e.deinit(a);
+        e.pending = pending;
+        e.paused = paused;
+        e.queue_settings = binding;
+    }
+    pub fn history(e: *Extras, c: *ui.Context, chat: *runtime.Chat, draft: *ui.TextBuffer) void {
+        const up = c.shortcut(.{ .key = ui.Shortcut.up, .alt = true });
+        const down = c.shortcut(.{ .key = ui.Shortcut.down, .alt = true });
+        if (!up and !down) return;
+        if (e.history_cursor == null and draft.text().len != 0) return;
+        const messages = chat.history.items;
+        var i = e.history_cursor orelse messages.len;
+        while (true) {
+            if (up) {
+                if (i == 0) return;
+                i -= 1;
+            } else {
+                if (i + 1 >= messages.len) {
+                    e.history_cursor = null;
+                    draft.clear();
+                    c.changed = true;
+                    return;
+                }
+                i += 1;
+            }
+            if (messages[i].role == .user) break;
+        }
+        e.history_cursor = i;
+        draft.set(messages[i].content);
+        draft.want_caret = draft.text().len;
+        c.changed = true;
+    }
+    pub fn restoreImage(e: *Extras, a: Allocator, url: []const u8) !void {
+        const copy = try a.dupe(u8, url);
+        if (e.image_url) |old| a.free(old);
+        e.image_url = copy;
+    }
+    fn setImage(e: *Extras, a: Allocator, bytes: []const u8) !void {
+        if (e.image_url != null) return error.ImageAlreadyAttached;
+        const prefix = imagePrefix(bytes) orelse return error.InvalidImage;
+        if (bytes.len > max_image_bytes) return error.FileTooBig;
+        const encoder = std.base64.standard.Encoder;
+        const next = try a.alloc(u8, prefix.len + encoder.calcSize(bytes.len));
+        @memcpy(next[0..prefix.len], prefix);
+        _ = encoder.encode(next[prefix.len..], bytes);
+        e.image_url = next;
+        e.notice = null;
+    }
+    fn pick(e: *Extras, chat: *runtime.Chat, ctrl: *runtime.Controller, path: []const u8) !void {
+        if (!std.fs.path.isAbsolute(path) or e.attachments.items.len >= 12 or std.mem.startsWith(u8, path, "\\\\")) return error.InvalidPath;
+        try e.attachments.ensureUnusedCapacity(chat.allocator, 1);
+        e.attachments.appendAssumeCapacity(try Load.load(chat, ctrl, path, true));
+        e.notice = null;
+    }
+    pub fn input(e: *Extras, c: *ui.Context, idx: u32, chat: *runtime.Chat, ctrl: *runtime.Controller, focused: bool) void {
+        const nano = @import("nanoui");
+        c.acceptDrop(idx);
+        if (c.dropAt(idx)) |drop| for (drop.urls) |url| {
+            if (!std.mem.startsWith(u8, url, "file:///")) continue;
+            const offset: usize = if (@import("builtin").os.tag == .windows) 8 else 7;
+            const path = std.Uri.percentDecodeInPlace(c.alloc().dupe(u8, url[offset..]) catch continue);
+            e.pick(chat, ctrl, path) catch {
+                e.notice = .file_attach_failed;
+            };
+        };
+        if (focused and (c.shortcut(.{ .key = 'v', .cmd = true }) or c.shortcut(.{ .key = 'v', .ctrl = true }))) {
+            if (nano.clipboard.readFiles(c.alloc()) catch null) |paths| {
+                for (paths) |path| e.pick(chat, ctrl, path) catch {
+                    e.notice = .file_attach_failed;
+                };
+            } else if (nano.clipboard.readImage(c.alloc()) catch null) |bytes| {
+                e.setImage(chat.allocator, bytes) catch |err| {
+                    e.notice = if (err == error.ImageAlreadyAttached) .image_limit else .image_too_large;
+                };
+            }
+        }
+        for (e.attachments.items, 0..) |l, i| {
+            if (l.done.isSet() and l.image) {
+                e.setImage(chat.allocator, l.content.?) catch |err| {
+                    e.notice = if (err == error.ImageAlreadyAttached) .image_limit else .image_too_large;
+                };
+                e.attachments.orderedRemove(i).destroy();
+                e.preview = null;
+                c.changed = true;
+                break;
+            }
+        }
+    }
+
     pub fn deinit(e: *Extras, a: Allocator) void {
+        for (e.pending.items) |text| a.free(text);
+        e.pending.deinit(a);
+        if (e.image_url) |img| a.free(img);
         for (e.attachments.items) |l| l.destroy();
         e.attachments.deinit(a);
         e.* = .{};
@@ -115,14 +292,44 @@ pub const Extras = struct {
         try out.appendSlice(a, draft);
         for (e.attachments.items) |l| {
             if (!l.done.isSet() or !std.mem.eql(u8, l.roots.project, chat.project)) return error.NotReady;
+            if (l.image) return error.NotReady;
             const text = l.content orelse return error.NotReady;
             if (out.items.len + text.len > chat.config.budget()) return error.ContextTooLarge;
-            try out.print(a, "\n\n@{s}\n{s}", .{ l.path, text });
+            try out.print(a, "\n\n@{s}\n{s}", .{ if (l.picked) std.fs.path.basename(l.path) else l.path, text });
         }
         return out.items;
     }
 
-    pub fn chips(e: *Extras, c: *ui.Context, p: Palette, chat: *runtime.Chat, ctrl: *runtime.Controller, width: f32) void {
+    pub fn chips(e: *Extras, c: *ui.Context, p: Palette, chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8, width: f32) void {
+        if (e.image_url) |url| {
+            const row = ui.div(c).row().wFull().itemsCenter().gap(6);
+            defer row.end();
+            previewImage(c, url, 80);
+            if (!chat.config.vision) @import("controls.zig").report(i18n.tr(.image_disabled), .{ .kind = .warning });
+            if (@import("controls.zig").iconButton(c, p, "xmark", i18n.tr(.image_remove), false)) {
+                chat.allocator.free(url);
+                e.image_url = null;
+                c.changed = true;
+            }
+        }
+        if (e.pending.items.len != 0) {
+            const row = ui.div(c).row().wFull().itemsCenter().gap(6);
+            defer row.end();
+            ui.text(c, i18n.fmt(c, .queue_count, .{e.pending.items.len}), .{ .size = 11.5, .color = p.hint });
+            const label = ui.div(c).row().grow().clip();
+            ui.text(c, c.print("{s}", .{e.pending.items[0]}), .{ .size = 12, .truncate = .ellipsis });
+            label.end();
+            if (e.paused and !ctrl.isRunning(chat) and ui.button(c, i18n.tr(.queue_resume), .{ .size = 12, .variant = .ghost }).clicked) {
+                e.paused = false;
+                e.queue_settings = settings(chat, ctrl, model);
+                e.sendNext(chat, ctrl, model);
+                c.changed = true;
+            }
+            if (@import("controls.zig").iconButton(c, p, "xmark", i18n.tr(.queue_remove), false) and e.pending.items.len != 0) {
+                chat.allocator.free(e.pending.orderedRemove(0));
+                c.changed = true;
+            }
+        }
         const queue = &ctrl.skills.queue;
         const running = ctrl.isRunning(chat);
         if (e.attachments.items.len == 0 and (queue.items.len == 0 or running)) return;

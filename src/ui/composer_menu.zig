@@ -144,13 +144,14 @@ const Item = struct {
     code: Text,
     desc: Text,
     icon: Icon,
-    action: union(enum) { mode: Mode, attach: Text, new, files, git, settings, tab: @import("runtime_panel.zig").Tab, skill: Text, prompt: i18n.Key },
+    action: union(enum) { mode: Mode, attach: Text, compact, new, files, git, settings, tab: @import("runtime_panel.zig").Tab, skill: Text, prompt: i18n.Key },
 
     fn run(item: Item, s: *Composer, c: *ui.Context, draft: *ui.TextBuffer, chat: *runtime.Chat, ctrl: *runtime.Controller) void {
         if (s.triggered and draft.text().len == 1 and (draft.text()[0] == '/' or draft.text()[0] == '@')) draft.clear();
         if (s.extras) |e| e.notice = null;
         switch (item.action) {
             .mode => |m| m.togglePrompt(c, draft),
+            .compact => chat.compact_history = !chat.compact_history,
             .new => s.request_new = true,
             .files => s.request_files = true,
             .git => s.request_git = true,
@@ -192,6 +193,7 @@ fn plusItems(s: *Composer, c: *ui.Context, chat: *runtime.Chat, ctrl: *runtime.C
         if (q.len == 0 and list.items.len == 4) break;
     };
     const project = chat.project.len > 0;
+    if (chat.history.items.len != 0) try list.append(a, .{ .group = .composer_commands, .code = "/compact", .desc = tr(if (chat.compact_history) .restore_context else .compact_context), .icon = .archive, .action = .compact });
     try list.append(a, .{ .group = .composer_commands, .code = "/new", .desc = tr(.composer_new), .icon = .newChat, .action = .new });
     if (project) {
         try list.append(a, .{ .group = .composer_commands, .code = "/review", .desc = tr(.composer_review), .icon = .review, .action = .{ .tab = .changes } });

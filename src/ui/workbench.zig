@@ -1342,7 +1342,18 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             t.chat.failure = err;
             break :blk false;
         };
-        if (running and !t.runtime.isRunning(&t.chat) and t != s.threads.items[s.active]) t.unread = true;
+        if (running and !t.runtime.isRunning(&t.chat)) {
+            if (t != s.threads.items[s.active]) t.unread = true;
+            if (t.extras.pending.items.len > 0) {
+                if (t.chat.failure != null or t.chat.sent_requests.items.len == 0) {
+                    t.extras.paused = true;
+                } else {
+                    const model = if (t == s.threads.items[s.active]) s.composer.model.text() else t.selected_model.text();
+                    t.extras.sendNext(&t.chat, &t.runtime, if (model.len != 0) model else t.chat.sent_requests.last().?.model);
+                }
+                c.changed = true;
+            }
+        }
         if (active) c.frameIn(0.033);
     }
     s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
@@ -1799,6 +1810,9 @@ fn sentDetails(c: *ui.Context, p: Palette, chat: *Chat, index: usize) void {
         if (u.total_tokens) |n| c.print("{d}", .{n}) else "—",
     }) else i18n.tr(.no_usage);
     ui.text(c, usage, .{ .size = 12, .weight = .medium, .wrap = true, .color = c.theme.muted });
+    ui.text(c, if (record.estimatedCost()) |cost| i18n.fmt(c, .price_estimate, .{cost}) else i18n.tr(.price_missing), .{ .size = 11.5, .color = c.theme.muted });
+    if (record.native_search orelse false) ui.text(c, i18n.tr(.native_search), .{ .size = 11.5, .color = p.ring });
+    if (record.history_excerpts orelse false) ui.text(c, i18n.tr(.compact_enabled), .{ .size = 11.5, .color = p.ring });
     const target = if (chat.changedEndpoint()) record.destination else chat.config.endpoint;
     ui.text(c, i18n.fmt(c, .request_metadata, .{ record.model, target, record.body_bytes, if (record.tools) i18n.tr(.tools_enabled) else i18n.tr(.tools_disabled), record.first + 1, record.end }), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.muted });
     controls.divider(c, p);
