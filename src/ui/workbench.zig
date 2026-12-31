@@ -43,6 +43,8 @@ thread_menu_anchor: ?ui.Rect = null,
 thread_menu_header: bool = false,
 thread_menu_confirm_delete: bool = false,
 show_archived: bool = false,
+workspaces_collapsed: bool = false,
+workspace_results_collapsed: bool = false,
 pending_thread_op: ?union(enum) { fork: Fork, archive: usize, delete: usize } = null,
 files: @import("files.zig") = .{},
 runtime_panel: @import("runtime_panel.zig") = .{},
@@ -70,6 +72,8 @@ const Thread = struct {
     visited: i64 = 0,
     archived: bool = false,
     page_end: ?usize = null,
+    match_index: ?usize = null,
+    locate: bool = false,
     jump_to_latest: bool = false,
     descent: ?struct { id: u64, offset: f32, speed: f32, last_time: f64 } = null,
     show_requests: bool = false,
@@ -463,7 +467,20 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
         i -= 1;
         const t = s.threads.items[i];
         const path = t.chat.project;
-        const matches = std.ascii.findIgnoreCase(t.title(), query) != null;
+        t.match_index = null;
+        if (query.len == 0) t.locate = false;
+        if (query.len != 0) {
+            var pos = t.chat.history.items.len;
+            while (pos > 0) {
+                pos -= 1;
+                const msg = t.chat.history.items[pos];
+                if (msg.role != .tool and std.ascii.findIgnoreCase(msg.content, query) != null) {
+                    t.match_index = pos;
+                    break;
+                }
+            }
+        }
+        const matches = query.len == 0 or t.match_index != null;
         const sent = t.chat.history.items.len > 0;
         if (t.archived) {
             if (sent and matches) try archived.append(arena, i);
@@ -478,69 +495,86 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
             if (sent) try entry.value_ptr.append(arena, i);
         }
     }
+    if (query.len == 0) s.workspace_results_collapsed = false;
+    const folded = if (query.len == 0) &s.workspaces_collapsed else &s.workspace_results_collapsed;
     {
-        const head = ui.div(c).row().wFull().itemsCenter().pl(9).pt(10).pb(3);
+        const Icon = @import("composer_icons.zig").Icon;
+        const head = ui.div(c).row().wFull().itemsCenter().pt(10).pb(3);
         defer head.end();
-        ui.text(c, i18n.tr(.workspaces), .{ .size = 12, .weight = .medium, .color = p.hint });
-        ui.div(c).grow().end();
-        if ((s.projects.items.items.len > 0 or projects.count() > 0 or query.len > 0) and controls.iconButton(c, p, "plus", i18n.tr(.project_create), false)) {
-            s.compact_menu = false;
-            s.project_form.show();
-        }
-    }
-    if (s.projects.items.items.len == 0 and projects.count() == 0 and query.len == 0) {
-        if (ui.button(c, i18n.tr(.project_create), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) {
-            s.compact_menu = false;
-            s.project_form.show();
-        }
-    }
-    for (s.projects.items.items) |entry| {
-        if (entry.source != .remote or (std.ascii.findIgnoreCase(entry.name, query) == null and std.ascii.findIgnoreCase(entry.remote_host, query) == null)) continue;
-        remote_shown = true;
-        const remote = ui.div(c).column().wFull().px(6).py(4).gap(2);
-        defer remote.end();
-        ui.text(c, c.print("{s} · {s}", .{ entry.name, i18n.tr(.remote_offline) }), .{ .size = 12, .weight = .semibold, .wrap = true });
-        ui.text(c, entry.remote_host, .{ .size = 11, .mono = true, .wrap = true, .color = p.hint });
-    }
-    for (projects.keys(), projects.values()) |path, group| {
-        ui.key(c, path);
-        const collapsed = c.state(struct { value: bool = false }, "collapsed");
-        const project = s.projects.findLocal(path);
-        const name = if (project) |entry| entry.name else std.fs.path.basename(path);
-        const tip = path;
-        const row = ui.div(c).row().wFull().itemsCenter().h(32).gap(2);
-        const btn = ui.div(c).row().control().grow().itemsCenter().h(30).gap(9).px(9).rounded(7).tooltip(tip, .{});
-        c.addA11y(btn.index, .button, name, tip, !collapsed.value, true);
-        const it = c.interact(btn.index, .{ .focusable = true });
-        if (it.hovered or it.focus_visible) _ = btn.bg(p.hover);
-        if (it.focus_visible) _ = btn.border(p.ring);
-        if (it.clicked) {
-            collapsed.value = !collapsed.value;
+        const toggle = ui.div(c).row().control().grow().h(28).px(9).gap(6).itemsCenter().rounded(7);
+        const hit = c.interact(toggle.index, .{ .focusable = true });
+        if (hit.clicked) {
+            folded.* = !folded.*;
             c.changed = true;
         }
-        const Icon = @import("composer_icons.zig").Icon;
-        const glyph: Icon = if (it.hovered or it.focus_visible or collapsed.value) (if (collapsed.value) .chevRight else .chevDown) else .folder;
-        glyph.draw(c, 15, c.theme.muted);
-        const title = ui.div(c).row().grow().clip();
-        ui.text(c, name, .{ .size = 13, .weight = .medium, .truncate = .middle });
-        title.end();
-        if (project) |entry| if (entry.roots.len > 1) {
-            const count = ui.div(c).row().center().h(15).px(5).roundedFull().bg(p.subtle);
-            ui.text(c, c.print("{d}", .{entry.roots.len}), .{ .size = 10, .color = c.theme.muted });
-            count.end();
-        };
-        btn.end();
-        const add = controls.iconButton(c, p, "plus", i18n.tr(.new_in_workspace), false);
-        row.end();
-        if (add) {
-            collapsed.value = false;
-            s.newInProject(path);
-            return;
+        c.addA11y(toggle.index, .button, i18n.tr(.workspaces), "", !folded.*, true);
+        if (hit.focus_visible) _ = toggle.border(p.ring);
+        ui.text(c, i18n.tr(.workspaces), .{ .size = 12, .weight = .medium, .color = p.hint });
+        (if (folded.*) Icon.chevRight else Icon.chevDown).draw(c, 10, p.hint);
+        toggle.end();
+
+        const add = ui.div(c).control().size(28, 28).center().rounded(7).tooltip(i18n.tr(.project_create), .{});
+        defer add.end();
+        c.addA11y(add.index, .button, i18n.tr(.project_create), "", false, true);
+        const create = c.interact(add.index, .{ .focusable = true });
+        if (create.focus_visible) _ = add.border(p.ring);
+        if (hit.hovered or hit.focus_visible or create.hovered or create.focus_visible)
+            Icon.plus.draw(c, 14, if (create.hovered) c.theme.text else c.theme.muted);
+        if (create.clicked) {
+            s.compact_menu = false;
+            s.project_form.show();
+            c.changed = true;
         }
-        if (!collapsed.value or query.len != 0) {
-            const children = ui.div(c).column().wFull().gap(1);
-            defer children.end();
-            for (group.items) |index| s.threadButton(c, index);
+    }
+    if (!folded.*) {
+        for (s.projects.items.items) |entry| {
+            if (entry.source != .remote or (std.ascii.findIgnoreCase(entry.name, query) == null and std.ascii.findIgnoreCase(entry.remote_host, query) == null)) continue;
+            remote_shown = true;
+            const remote = ui.div(c).column().wFull().px(6).py(4).gap(2);
+            defer remote.end();
+            ui.text(c, c.print("{s} · {s}", .{ entry.name, i18n.tr(.remote_offline) }), .{ .size = 12, .weight = .semibold, .wrap = true });
+            ui.text(c, entry.remote_host, .{ .size = 11, .mono = true, .wrap = true, .color = p.hint });
+        }
+        for (projects.keys(), projects.values()) |path, group| {
+            ui.key(c, path);
+            const collapsed = c.state(struct { value: bool = false }, "collapsed");
+            const project = s.projects.findLocal(path);
+            const name = if (project) |entry| entry.name else std.fs.path.basename(path);
+            const tip = path;
+            const row = ui.div(c).row().wFull().itemsCenter().h(32).gap(2);
+            const btn = ui.div(c).row().control().grow().itemsCenter().h(30).gap(9).px(9).rounded(7).tooltip(tip, .{});
+            c.addA11y(btn.index, .button, name, tip, !collapsed.value, true);
+            const it = c.interact(btn.index, .{ .focusable = true });
+            if (it.hovered or it.focus_visible) _ = btn.bg(p.hover);
+            if (it.focus_visible) _ = btn.border(p.ring);
+            if (it.clicked) {
+                collapsed.value = !collapsed.value;
+                c.changed = true;
+            }
+            const Icon = @import("composer_icons.zig").Icon;
+            const glyph: Icon = if (it.hovered or it.focus_visible or collapsed.value) (if (collapsed.value) .chevRight else .chevDown) else .folder;
+            glyph.draw(c, 15, c.theme.muted);
+            const title = ui.div(c).row().grow().clip();
+            ui.text(c, name, .{ .size = 13, .weight = .medium, .truncate = .middle });
+            title.end();
+            if (project) |entry| if (entry.roots.len > 1) {
+                const count = ui.div(c).row().center().h(15).px(5).roundedFull().bg(p.subtle);
+                ui.text(c, c.print("{d}", .{entry.roots.len}), .{ .size = 10, .color = c.theme.muted });
+                count.end();
+            };
+            btn.end();
+            const add = controls.iconButton(c, p, "plus", i18n.tr(.new_in_workspace), false);
+            row.end();
+            if (add) {
+                collapsed.value = false;
+                s.newInProject(path);
+                return;
+            }
+            if (!collapsed.value or query.len != 0) {
+                const children = ui.div(c).column().wFull().gap(1);
+                defer children.end();
+                for (group.items) |index| s.threadButton(c, index);
+            }
         }
     }
     if (chats.items.len != 0) {
@@ -548,7 +582,7 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
         ui.text(c, i18n.tr(.chats), .{ .size = 12, .weight = .medium, .color = p.hint });
         section.end();
         for (chats.items) |index| s.threadButton(c, index);
-    } else if (query.len != 0 and !remote_shown and projects.count() == 0 and archived.items.len == 0) ui.text(c, i18n.tr(.no_chats), .{ .size = 12, .color = p.hint });
+    } else if (query.len != 0 and !folded.* and !remote_shown and projects.count() == 0 and archived.items.len == 0) ui.text(c, i18n.tr(.no_chats), .{ .size = 12, .color = p.hint });
     if (archived.items.len != 0) {
         const header = ui.div(c).row().control().wFull().px(6).pt(10).pb(3).gap(5).itemsCenter().rounded(6);
         const hit = c.interact(header.index, .{ .focusable = true });
@@ -585,12 +619,21 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
     c.addA11y(row.index, .button, title, detail, selected, true);
     const it = c.interact(row.index, .{ .focusable = true });
     const show_more = menu_open or wrap_hovered or it.hovered or it.focus_visible;
-    if (selected or show_more) _ = wrap.bg(if (selected) s.palette.selection else s.palette.hover);
+    if (selected) _ = wrap.bg(s.palette.selection);
     if (it.focus_visible) _ = wrap.border(s.palette.ring);
     if (it.clicked) {
         s.active = index;
         t.unread = false;
         if (!selected) s.restoreModel();
+        if (t.match_index) |hit_index| {
+            const history = t.chat.history.items;
+            var last = history.len;
+            while (pageStart(history, last) > hit_index) last = pageStart(history, last);
+            t.page_end = if (last < history.len) last else null;
+            t.jump_to_latest = false;
+            t.descent = null;
+            t.locate = true;
+        }
         t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
         s.thread_menu_id = null;
         s.thread_menu_confirm_delete = false;
@@ -776,6 +819,7 @@ fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, 
     const user = m.role == .user;
     const block = ui.div(c).column().wFull().gap(3);
     defer block.end();
+    if (t.match_index == index and s.search.text().len != 0) _ = block.bg(s.palette.ring.alpha(0.07)).rounded(8);
     if (user) {
         _ = block.itemsEnd();
         const bubble = ui.div(c).column().maxW(width * 0.84).rounded(14).px(14).py(9).bg(s.palette.bubble);
@@ -1298,15 +1342,15 @@ fn settingsUnderlay(s: *Workbench, c: *ui.Context) void {
         ui.icon(c, "sidebar.left", .{ .size = 14, .color = c.theme.muted });
         icon.end();
     }
-    if (current.chat.history.items.len == 0) {
-        ui.text(c, i18n.tr(.new_chat), .{ .size = 13, .weight = .semibold });
-        ui.text(c, "/", .{ .size = 13, .color = p.outline });
+    if (current.chat.history.items.len != 0) {
+        ui.text(c, Thread.preview(c, current.title()), .{ .size = 13, .weight = .semibold, .truncate = .middle });
+    } else if (current.chat.project.len != 0) {
         const project = ui.div(c).row().itemsCenter().gap(5).px(8).h(26).rounded(7).bg(p.inset).border(c.theme.border);
         @import("composer_icons.zig").Icon.folder.draw(c, 13, c.theme.muted);
-        ui.text(c, if (current.chat.project.len == 0) i18n.tr(.bind_project) else std.fs.path.basename(current.chat.project), .{ .size = 11.5, .weight = .medium, .color = c.theme.muted });
+        ui.text(c, std.fs.path.basename(current.chat.project), .{ .size = 11.5, .weight = .medium, .color = c.theme.muted });
         ui.icon(c, "chevron.down", .{ .size = 9, .color = p.hint });
         project.end();
-    } else ui.text(c, Thread.preview(c, current.title()), .{ .size = 13, .weight = .semibold, .truncate = .middle });
+    }
     header.end();
     controls.divider(c, p);
     const width = @min(720, available - panel_width - 44);
@@ -1403,6 +1447,8 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         ui.key(c, "new-project");
         const before = s.projects.items.items.len;
         if (s.project_form.draw(c, p, &target.chat, &s.projects)) |root| {
+            s.workspaces_collapsed = false;
+            s.workspace_results_collapsed = false;
             s.newInProject(root);
         }
         if (s.projects.items.items.len > before) s.notify(i18n.tr(.project_created), .{ .kind = .success });
@@ -1528,27 +1574,18 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             }
         }
         const selected = current;
-        const show_title = room >= 230 and (pane_width >= 420 or selected.chat.history.items.len != 0);
+        const show_title = room >= 230 and selected.chat.history.items.len != 0;
         const title_max: f32 = if (show_title) @min(300, room * 0.32) else 0;
         if (show_title) {
-            const title_wrap = ui.div(c).row().maxW(title_max).h(27).px(9).itemsCenter().rounded(8).bg(p.hover).clip();
-            ui.text(c, if (selected.chat.history.items.len == 0) i18n.tr(.new_chat) else Thread.preview(c, selected.title()), .{ .size = 13, .weight = .semibold, .truncate = .middle });
+            const title_wrap = ui.div(c).row().maxW(title_max).h(27).itemsCenter().clip();
+            ui.text(c, Thread.preview(c, selected.title()), .{ .size = 13, .weight = .semibold, .truncate = .middle });
             title_wrap.end();
         }
         const workspace_width = @max(42, @min(248, room - title_max - @as(f32, if (show_actions) 46 else if (show_title) 10 else 0) - @as(f32, if (header_status) 180 else 0)));
-        if (@import("project.zig").select(c, p, &selected.chat, s.threads.items, selected.id, workspace_width, &s.projects, &s.project_form)) |path| {
-            c.changed = true;
-            const existing = for (s.threads.items) |thread| {
-                if (thread.chat.history.items.len == 0 and std.mem.eql(u8, thread.chat.project, path)) break true;
-            } else false;
-            if (!existing and selected.chat.project.len == 0 and selected.chat.history.items.len == 0 and !selected.runtime.isRunning(&selected.chat) and selected.chat.mcp == null and !selected.runtime.mcpConnecting()) {
-                s.closeWorkspace();
-                selected.chat.project = path;
-                selected.chat.failure = null;
-                selected.runtime.syncProject(&selected.chat);
-                selected.visited = std.Io.Timestamp.now(selected.chat.io, .real).toMilliseconds();
-            } else {
+        if (selected.chat.history.items.len != 0 or selected.chat.project.len != 0) {
+            if (@import("project.zig").select(c, p, &selected.chat, s.threads.items, selected.id, workspace_width, &s.projects, &s.project_form)) |path| {
                 defer s.allocator.free(path);
+                c.changed = true;
                 s.newInProject(path);
                 return;
             }
@@ -1637,7 +1674,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         btns.end();
         if (width > 460) ui.text(c, i18n.fmt(c, .page_range, .{ first_visible + 1, end, history.len }), .{ .size = 11.5, .color = p.hint });
     }
-    const follow = s.settings.follow and end == history.len;
+    const follow = s.settings.follow and end == history.len and !t.locate;
     const gutter = @max(0, (timeline_width - width) / 2);
     const fade_height: f32 = if (c.size.h < 560) 48 else 64;
     const overlap = 12;
@@ -1688,7 +1725,33 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
                 // A sent request ends immediately before its assistant record.
                 const request = if (request_index > 0) t.chat.sent_requests.items[request_index - 1] else null;
                 const model = if (m.role == .assistant and request != null and request.?.end == index) request.?.model else null;
+                const anchor = ui.div(c).column().wFull();
                 s.message(c, t, index, width, model);
+                if (t.locate and t.match_index == index) {
+                    if (c.rects.get(anchor.id())) |bounds| {
+                        if (c.rects.get(scroll)) |viewport| {
+                            ui.setScrollOffset(c, scroll, .y, @max(0, ui.scrollOffset(c, scroll, .y) + bounds.y - viewport.y - 18));
+                            t.locate = false;
+                        }
+                    }
+                    c.changed = true;
+                }
+                anchor.end();
+            }
+            if (m.role == .assistant and m.tool_calls == null and m.content.len != 0 and std.mem.find(u8, m.content, "https://") == null) {
+                var links: usize = 0;
+                for (history[turn_start..index]) |record| {
+                    if (record.role != .tool or std.mem.find(u8, record.content, "Untrusted web data.") == null) continue;
+                    const data = std.json.parseFromSliceLeaky(@import("../core/tools.zig").Result, c.alloc(), record.content, .{}) catch continue;
+                    var lines = std.mem.splitScalar(u8, data.text, '\n');
+                    while (lines.next()) |url| {
+                        if (!std.mem.startsWith(u8, url, "https://")) continue;
+                        @import("reply.zig").source(c, p, url);
+                        links += 1;
+                        if (links >= 5) break;
+                    }
+                    if (links >= 5) break;
+                }
             }
             if (m.tool_calls != null and index + 1 < end and history[index + 1].role == .tool) {
                 ui.key(c, c.print("step-{d}", .{index}));
