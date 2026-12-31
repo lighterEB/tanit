@@ -16,6 +16,7 @@ pub const Tab = enum { roles, skills, mcp, jobs, changes };
 const JobKind = enum {
     roles_list,
     role_preview,
+    delegate,
     skills_list,
     skill_preview,
     mcp_list,
@@ -43,6 +44,14 @@ const Load = struct {
     task: std.Io.Future(void) = undefined,
     failure: ?anyerror = null,
     names: []const []const u8 = &.{},
+    chosen: std.ArrayList(usize) = .empty,
+    selected_config: ?@import("../core/provider.zig").Config = null,
+    delegate_key: []u8 = &.{},
+    assignments: []const runtime.Delegation.Assignment = &.{},
+    answers: []const runtime.Delegation.Result = &.{},
+    wake: std.Io.Event = .unset,
+    stop: std.Io.Event = .unset,
+
     catalog: skills_core.Catalog = undefined,
     mcp_cfg: runtime.Mcp.Config = undefined,
     text: []const u8 = "",
@@ -68,10 +77,55 @@ const Load = struct {
         try snapshot.outcomes.append(a, last);
     }
 
+    fn prepareDelegation(l: *Load, chat: *Chat, model: []const u8, draft: []const u8, list: *Load) !void {
+        const a = l.arena.allocator();
+        const cfg = chat.config;
+        _ = try cfg.validate();
+        const tasks = try a.alloc(runtime.Delegation.Assignment, list.chosen.items.len);
+        const prompt = try a.dupe(u8, draft);
+        for (tasks, list.chosen.items) |*task, i| task.* = .{ .role = try a.dupe(u8, list.names[i]), .prompt = prompt };
+        l.assignments = tasks;
+        if (model.len == 0) return error.MissingModel;
+        var selected = cfg;
+        selected.reasoning_value = try a.dupe(u8, cfg.reasoning_value);
+        selected.endpoint = try a.dupe(u8, cfg.endpoint);
+        l.delegate_key = try a.dupe(u8, cfg.key);
+        errdefer std.crypto.secureZero(u8, l.delegate_key);
+        selected.key = l.delegate_key;
+        selected.tool_model = "";
+        selected.web_model = "";
+        selected.network = try cfg.network.snapshot(a);
+        l.selected_config = selected;
+    }
+
+    fn dispatch(l: *Load) void {
+        defer l.wake.set(l.io);
+        if (l.stop.isSet()) return;
+        l.answers = runtime.Delegation.run(l.io, l.arena.allocator(), l.arena.child_allocator, l.home, l.target, l.selected_config.?, l.assignments) catch |err| {
+            l.failure = err;
+            return;
+        };
+    }
+
+    fn cancel(l: *Load) void {
+        l.stop.set(l.io);
+        l.wake.set(l.io);
+    }
+
     fn run(l: *Load) void {
         defer l.done.set(l.io);
         const a = l.arena.allocator();
         switch (l.kind) {
+            .delegate => {
+                defer l.selected_config.?.network.wipeSnapshot();
+                defer std.crypto.secureZero(u8, l.delegate_key);
+                var task = l.io.concurrent(dispatch, .{l}) catch |err| {
+                    l.failure = err;
+                    return;
+                };
+                l.wake.waitUncancelable(l.io);
+                if (l.stop.isSet()) task.cancel(l.io) else task.await(l.io);
+            },
             .roles_list => l.names = runtime.Agents.list(l.io, a, l.home) catch |err| {
                 l.failure = err;
                 return;
@@ -124,6 +178,7 @@ const Load = struct {
     }
 
     fn destroy(l: *Load) void {
+        if (l.kind == .delegate and !l.done.isSet()) l.cancel();
         l.task.await(l.io);
         const a = l.arena.child_allocator;
         l.arena.deinit();
@@ -243,7 +298,18 @@ fn startLoad(s: *Panel, c: *ui.Context, chat: *Chat, controller: *Controller, ki
             return s.setNotice(.load_memory, true);
         };
     }
+    if (kind == .delegate) {
+        l.prepareDelegation(chat, target, s.review_draft.?.text(), s.job.?) catch |err| {
+            l.arena.deinit();
+            chat.allocator.destroy(l);
+            return s.setNotice(runtime.Workflow.errorKey(err) orelse .load_memory, true);
+        };
+    }
     l.task = chat.io.concurrent(Load.run, .{l}) catch {
+        if (l.selected_config) |config| {
+            config.network.wipeSnapshot();
+            std.crypto.secureZero(u8, l.delegate_key);
+        }
         l.arena.deinit();
         chat.allocator.destroy(l);
         s.notice = i18n.Key.load_failed;
@@ -291,6 +357,11 @@ pub fn view(
         if (controls.iconButton(c, p, "arrow.clockwise", i18n.tr(.refresh), false) and !loading) return s.selectTab(c, s.tab, chat, controller);
     }
     if (loading) {
+        if (s.job) |l| if (l.kind == .delegate) {
+            controls.hint(c, if (l.stop.isSet()) i18n.tr(.stopping) else i18n.fmt(c, .delegating, .{l.assignments.len}));
+            if (ui.button(c, i18n.tr(.stop), .{ .variant = .secondary, .disabled = l.stop.isSet() }).clicked) l.cancel();
+            return;
+        };
         controls.hint(c, i18n.tr(.loading));
         return;
     }
@@ -307,7 +378,7 @@ pub fn view(
     };
 
     switch (s.tab) {
-        .roles => s.rolesTab(c, p, chat, controller),
+        .roles => s.rolesTab(c, p, chat, controller, model),
         .skills => s.skillsTab(c, p, chat, controller),
         .mcp => s.mcpTab(c, p, chat, controller, model, environ),
         .jobs => s.jobsTab(c, p, chat, controller),
@@ -315,7 +386,26 @@ pub fn view(
     }
 }
 
-fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Controller) void {
+fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Controller, model: []const u8) void {
+    if (s.job) |job| if (job.kind == .delegate) {
+        if (ui.button(c, i18n.tr(.back_list), .{ .variant = .ghost }).clicked) return s.selectTab(c, .roles, chat, controller);
+        if (job.stop.isSet()) return controls.hint(c, i18n.tr(.stopped));
+        ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 10 });
+        defer ui.end(c);
+        for (job.answers) |answer| {
+            ui.key(c, answer.role);
+            controls.sectionHead(c, p, answer.role);
+            if (answer.answer) |text| {
+                ui.text(c, text, .{ .wrap = true, .size = 13, .leading = 1.5 });
+                if (s.review_draft) |draft| if (ui.button(c, i18n.tr(.add_draft), .{ .variant = .secondary, .size = 12 }).clicked) {
+                    const extra = c.print("{s}{s}\n{s}", .{ if (draft.text().len == 0) "" else "\n\n", answer.role, text });
+                    if (draft.insert(draft.text().len, extra) != extra.len) s.setNotice(.draft_failed, true);
+                    c.changed = true;
+                };
+            } else controls.hint(c, i18n.tr(.request_failed));
+        }
+        return;
+    };
     const idle = !controller.isRunning(chat);
     const can_bind_role = idle and chat.history.items.len == 0;
     {
@@ -387,11 +477,23 @@ fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Con
     }
     ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 6 });
     defer ui.end(c);
-    for (l.names) |name| {
+    if (s.review_draft) |draft| {
+        const ready = idle and model.len != 0 and chat.config.endpoint.len != 0 and (!chat.config.requires_key or chat.config.key.len != 0) and std.mem.trim(u8, draft.text(), " \t\r\n").len != 0;
+        controls.hint(c, i18n.fmt(c, .delegate_hint, .{model}));
+        if (ui.button(c, i18n.fmt(c, .delegate_draft, .{l.chosen.items.len}), .{ .variant = .primary, .size = 12, .disabled = !ready or l.chosen.items.len == 0 }).clicked) return s.startLoad(c, chat, controller, .delegate, model, 0);
+    }
+    for (l.names, 0..) |name, i| {
         ui.key(c, name);
+        const selected = std.mem.findScalar(usize, l.chosen.items, i);
         const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6).px(9).py(7).rounded(8).bg(p.inset).border(p.divider);
         ui.text(c, name, .{ .size = 12.5, .weight = .medium, .truncate = .middle });
         const btns = ui.div(c).row().gap(4).itemsCenter();
+        if (s.review_draft != null and controls.segmentItemCompact(c, p, i18n.tr(if (selected != null) .delegated_role else .delegate_role), selected != null, selected == null and l.chosen.items.len >= runtime.Delegation.limit, 5, 11.5)) {
+            if (selected) |idx| {
+                _ = l.chosen.orderedRemove(idx);
+            } else l.chosen.append(l.arena.allocator(), i) catch s.setNotice(.load_memory, true);
+            c.changed = true;
+        }
         if (ui.button(c, i18n.tr(.details), .{ .variant = .ghost, .size = 11.5 }).clicked) {
             btns.end();
             row.end();

@@ -244,6 +244,7 @@ pub fn report(io: Io, err: anyerror) void {
         error.InvalidCredential, error.CredentialRequiresPipe => "请从标准输入管道传入单行密钥，不要使用命令行参数。",
         error.ServiceDisabled => "请使用 --project 和 --mcp 选择 MCP 服务。",
         error.InvalidServiceCommand => "请使用 /mcp connect、/mcp tools 或 /mcp disconnect。",
+        error.DelegationFailed => "部分委派任务未完成，请查看各项结果。",
         error.InvalidSkill => "请提供非空的 UTF-8 技能文档，大小不超过 64 KiB。",
         error.UnknownSkill => "未找到指定技能。请使用 /skills 查看。",
         error.SkillDisabled => "该技能已禁用，请先用 /skill enable 启用。",

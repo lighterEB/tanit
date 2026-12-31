@@ -40,6 +40,7 @@ const help =
     \\  [--with-brief] 仅本轮发送已保存的事实、摘要和任务。交互模式使用 /brief 预览、/send 发送。
     \\tanit models [--json] [--timeout 秒]
     \\tanit skills [--project 目录] [--json] | install|update 名称 < SKILL.md | remove 名称 --confirm
+    \\tanit delegate 角色 "任务" [角色 "任务" ...]  并行处理最多四项任务，输出 JSON，不调用工具。
     \\tanit agents [--json] | create|update|enable|disable|show 名称 | copy 原名 新名
     \\tanit credentials set|status|delete --confirm（设置密钥请用管道）
     \\  密钥以明文保存在用户目录中，优先使用 TANIT_API_KEY。
@@ -98,7 +99,9 @@ fn run(init: std.process.Init) !void {
             return error.InvalidConfig;
         return @import("cli/credentials.zig").manage(io, init.gpa, try config.location(arena, init.environ_map), args[2..], endpoint, model, protocol);
     }
-    var opts = try Options.parse(args[1..]);
+    const delegating = args.len >= 2 and std.mem.eql(u8, args[1], "delegate");
+    if (delegating and (args.len < 4 or args.len % 2 != 0 or args.len > 2 + 2 * runtime.Delegation.limit)) return error.InvalidArguments;
+    var opts = try Options.parse(if (delegating) args[1..1] else args[1..]);
     if ((opts.ask != null or opts.service != null) and
         (!try Io.File.stdin().isTty(io) or !try Io.File.stderr().isTty(io)))
     {
@@ -129,6 +132,15 @@ fn run(init: std.process.Init) !void {
         }
     }
     const profile = providers.active;
+    if (delegating) {
+        var tasks: [runtime.Delegation.limit]runtime.Delegation.Assignment = undefined;
+        const selected = tasks[0 .. (args.len - 2) / 2];
+        for (selected, 0..) |*task, i| task.* = .{ .role = args[2 + 2 * i], .prompt = args[3 + 2 * i] };
+        const results = try runtime.Delegation.run(io, arena, init.gpa, env.home, profile.model, profile.providerForModel(profile.model, null, false), selected);
+        try jsonLine(init, results);
+        for (results) |r| if (r.failure != null) return error.DelegationFailed;
+        return;
+    }
     var constraints: runtime.Workflow.Constraints = .{
         .ask = opts.ask,
         .read = opts.read,

@@ -221,7 +221,7 @@ The first send binds history to a SHA-256 fingerprint of the exact URL. Chat che
 
 ## Remaining integration work
 
-- **M2:** Qualify model-specific budgets and tool use against authorized live services on the shared runtime. Role selection does not provide multi-agent orchestration.
+- **M2:** Qualify model-specific budgets and tool use against authorized live services on the shared runtime. Explicit delegation in `runtime/delegation.zig` validates up to four roles before launching isolated single-request turns on the active model. Workers share no history, tools or service connections. Results retain input order and individual failures.
 - **M3:** Windows CI exercises native command and background job cancellation. Verify interrupted multi-file changes, review and recovery across both hosts; retain hands-on process cleanup checks in the [platform matrix](progress.md#verification-by-platform).
 
 Full editor integration and a separately embedded browser are future desktop features. The main interface remains native NanoUI. See the [design guide](design.md) for the target visual specification and interactive reference prototype.

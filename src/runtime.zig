@@ -9,6 +9,7 @@ pub const model_policy = @import("core/model_policy.zig");
 pub const templates = @import("core/templates.zig");
 pub const guidance = @import("core/guidance.zig");
 
+pub const Delegation = @import("runtime/delegation.zig");
 pub const Agents = @import("runtime/agents.zig");
 pub const Brief = @import("runtime/brief.zig");
 pub const Changes = @import("runtime/changes.zig");

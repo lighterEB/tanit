@@ -52,6 +52,13 @@ from stdin. `copy FROM TO`, `show NAME`, `enable NAME` and `disable NAME` also r
 lists qualified names such as `user:review` and `project:lint`; an empty list denies all, omission preserves
 normal selection. `limits` caps cumulative `requests`, `operations`, `output` (tokens) and `seconds` per task.
 
+Use `tanit delegate review "Check this proposal" editor "Polish this paragraph"` with one to four
+existing roles. Each role makes one independent request to the active model with its instructions and
+the supplied text. Each request may incur charges. Workers have no tools, MCP access or chat history.
+The JSON array follows input order and includes successful answers even when a sibling fails (exit 1).
+In the desktop Roles panel, select roles to send each the same draft text. Add individual answers back
+to the draft for review.
+
 `tools` is a ceiling, not a grant. Requesting a disallowed tool fails before sending. The optional `model` must
 match the active model exactly. Set `enabled` to false to deactivate a profile. A saved CLI session must reopen
 with the same role name; the current profile is reloaded and no grants or service connections are restored.
