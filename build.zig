@@ -11,6 +11,9 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         });
+        const options = b.addOptions();
+        options.addOption(bool, "ui_playback", b.option(bool, "ui-playback", "Include layout and navigation playback in desktop tests") orelse true);
+        root.addOptions("desktop_test_options", options);
         root.addImport("nanoui", nanoui.module("nanoui"));
         root.addAnonymousImport("tanit-logo", .{ .root_source_file = b.path("assets/icons/light/Tanit-1024.png") });
         root.addAnonymousImport("tanit-dark", .{ .root_source_file = b.path("assets/icons/dark/Tanit-1024.png") });
@@ -52,6 +55,7 @@ pub fn build(b: *std.Build) void {
     run_cli.addPassthruArgs();
     b.step("run-cli", "Run the headless Tanit CLI").dependOn(&run_cli.step);
     const test_step = b.step("test", "Run core, runtime, CLI and desktop tests");
+    const compile_tests = b.step("compile-tests", "Compile test binaries without running them");
     const core_test = b.step("test-core", "Run the agent core, runtime and CLI tests without the desktop");
     const runtime_test = b.step("test-runtime", "Run the host-agnostic runtime tests");
     for ([_]?*std.Build.Module{ core, runtime, desktop, cli_module }) |entry| {
@@ -73,6 +77,7 @@ pub fn build(b: *std.Build) void {
             else => {},
         }
         const tests = b.addTest(.{ .root_module = module });
+        compile_tests.dependOn(&tests.step);
         const run_tests = b.addRunArtifact(tests);
         test_step.dependOn(&run_tests.step);
         if (module == core or module == runtime or module == cli_module) core_test.dependOn(&run_tests.step);

@@ -277,7 +277,9 @@ Quit Tanit before replacing a package. Copy the entire settings directory to a p
 | `zig build` | Build the application in `zig-out/bin/`. |
 | `zig build run` | Build and launch Tanit. |
 | `zig build package` | Assemble the desktop package with its icon and license notices. |
-| `zig build test` | Run the test suite. |
+| `zig build test` | Run the full Zig suite including desktop interaction playback. |
+| `zig build test -Dui-playback=false` | Run the Zig suite used for pushes and pull requests. |
+| `zig build compile-tests` | Compile test binaries without executing them. |
 | `zig build test-core -Dheadless=true` | Run the agent tests without configuring the desktop. |
 | `zig build cli` | Install the separate console executable. |
 | `python3 tests/cli.py` | Run the headless loopback scenarios after building the CLI. |

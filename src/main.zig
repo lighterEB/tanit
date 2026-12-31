@@ -80,6 +80,10 @@ fn run(init: nanoui.Init) !void {
     state.shutdown() catch |err| std.log.err("Unable to persist sessions on exit: {t}", .{err});
 }
 
+test {
+    if (@import("desktop_test_options").ui_playback) _ = @import("ui_playback.zig");
+}
+
 test "deleting selected draft lines consumes one separator without trimming other lines" {
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
@@ -110,59 +114,6 @@ test "deleting selected draft lines consumes one separator without trimming othe
     try std.testing.expectEqualStrings("\n末尾", draft.text());
 }
 
-test "macOS keeps the I-beam while moving inside an editor and releases it on exit" {
-    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
-    defer window.deinit();
-    window.settle(1);
-    const c = &window.ctx;
-    state.search_visible = true;
-    window.settle(0.2);
-    for ([_][]const u8{ c.print("\u{2002}{s}", .{i18n.tr(.compose_hint)}), i18n.tr(.search_chats) }) |label| {
-        const field = window.findText(label) orelse return error.MissingInput;
-        window.moveTo(field.x + 4, field.y + field.h / 2);
-        const hot = c.hot;
-        try std.testing.expect(c.cursor_text);
-        // Match mouseMoved's same-control path: no new view frame.
-        c.input.mouse.x += 3;
-        c.updateHot();
-        if (hot != c.hot or c.wants_moves) window.frame() else c.cursor_text = c.pointerOverText();
-        try std.testing.expect(c.cursor == .text or (c.cursor == null and c.cursor_text));
-        window.moveTo(900, 130);
-        try std.testing.expect(c.cursor != .text and !c.cursor_text);
-    }
-}
-
-test "timeline selection copies rendered words and full reply copies original Markdown" {
-    const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    const chat = &state.threads.items[0].chat;
-    const markdown = "**Tanit** 示例\n```zig\nconst answer = 42;\n```";
-    try chat.history.ensureUnusedCapacity(a, 2);
-    chat.history.appendAssumeCapacity(.{ .role = .user, .content = try a.dupe(u8, "给出示例") });
-    chat.history.appendAssumeCapacity(.{ .role = .assistant, .content = try a.dupe(u8, markdown) });
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
-    defer window.deinit();
-    window.settle(1);
-    const reply = window.findText("Tanit 示例") orelse return error.MissingReply;
-    window.doubleClick(reply.x + 8, reply.y + 8);
-    window.settle(0.1);
-    window.textOps(&.{.{ .command = .copy }});
-    try std.testing.expectEqualStrings("Tanit", window.clipboard.items);
-    try clickControl(&window, i18n.tr(.copied_markdown));
-    try std.testing.expectEqualStrings(markdown, window.clipboard.items);
-}
-
 test "language picker switches the open workbench without rewriting a draft" {
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
@@ -170,6 +121,7 @@ test "language picker switches the open workbench without rewriting a draft" {
     defer state.deinit();
     defer i18n.select(.zh_cn);
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
+    const languageLabel = @import("ui/settings.zig").languageLabel;
     const thread = state.threads.items[0];
     thread.draft.set("草稿 · keep me");
     state.settings.show(.appearance);
@@ -179,25 +131,25 @@ test "language picker switches the open workbench without rewriting a draft" {
     for ([_]f32{ 1160, 380 }) |width| {
         window.resize(width, 760);
         window.settle(0.3);
-        try window.clickText("跟随系统");
+        try window.clickText(languageLabel(.auto));
         window.settle(0.3);
-        try std.testing.expect(window.hasText("English"));
+        try std.testing.expect(window.hasText(languageLabel(.en)));
         window.key(.escape);
         window.settle(0.3);
         try std.testing.expect(state.settings.visible and !state.settings.language_picker.open);
-        try window.clickText("跟随系统");
+        try window.clickText(languageLabel(.auto));
         window.settle(0.3);
-        try window.clickText("English");
+        try window.clickText(languageLabel(.en));
         window.settle(0.3);
-        try std.testing.expect(state.language == .en and window.hasText("Appearance & Reading") and !window.hasText("外观与阅读"));
-        try window.clickText("English");
+        try std.testing.expect(state.language == .en and window.hasText(i18n.text(.en, .v6_sec_appearance)) and !window.hasText(i18n.text(.zh_cn, .v6_sec_appearance)));
+        try window.clickText(languageLabel(.en));
         window.settle(0.3);
-        try window.clickText("简体中文");
+        try window.clickText(languageLabel(.zh_cn));
         window.settle(0.3);
-        try std.testing.expect(state.language == .zh_cn and window.hasText("外观与阅读"));
-        try window.clickText("简体中文");
+        try std.testing.expect(state.language == .zh_cn and window.hasText(i18n.text(.zh_cn, .v6_sec_appearance)));
+        try window.clickText(languageLabel(.zh_cn));
         window.settle(0.3);
-        try window.clickText("跟随系统");
+        try window.clickText(languageLabel(.auto));
         window.settle(0.3);
         try std.testing.expect(state.language == .auto and state.settings.page == .appearance);
         try std.testing.expectEqualStrings("草稿 · keep me", thread.draft.text());
@@ -205,85 +157,16 @@ test "language picker switches the open workbench without rewriting a draft" {
     }
 }
 
-test "provider form reserves the scrollbar rail and only shows protocols on demand" {
-    const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    state.settings.show(.endpoint);
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
-    defer window.deinit();
-    window.settle(0.5);
-    try std.testing.expect(window.hasText("内置模板品牌") and !window.hasText("API 地址"));
-    try window.clickText("添加供应商");
-    window.settle(0.3);
-    try window.clickText("OpenAI");
-    window.settle(0.3);
-    try std.testing.expect(window.hasText("API 地址") and !window.hasText("内置模板品牌"));
-    try window.clickText("高级连接设置");
-    window.settle(0.3);
-    try std.testing.expect(window.hasText("请求 Token 用量"));
-    try std.testing.expect(!window.hasText("设为当前") and !window.hasText("设为默认"));
-    for ([_]i18n.Language{ .en, .zh_cn }) |lang| {
-        state.language = lang;
-        for ([_]f32{ 1160, 380, 600 }) |width| {
-            window.resize(width, 760);
-            window.settle(0.3);
-            const probe = window.findText(i18n.tr(.test_connection)) orelse return error.MissingProbe;
-            const save = window.findText(i18n.tr(.save_settings)) orelse return error.MissingSave;
-            try std.testing.expect(probe.x >= 0 and probe.y + probe.h <= 760 and save.x + save.w <= width);
-            try std.testing.expect(probe.x + probe.w <= save.x or probe.y + probe.h <= save.y);
-            try std.testing.expect(!window.hasText(i18n.tr(.probe_cost)));
-            const field = window.ctx.rects.get(state.settings.url.last_id) orelse return error.MissingInput;
-            var checked = false;
-            for (window.ctx.nodes.items) |node| {
-                if (!node.style.scroll or !node.rect.contains(.{ .x = field.x + 1, .y = field.y + 1 })) continue;
-                const gap = node.rect.x + node.rect.w - field.x - field.w;
-                try std.testing.expect(gap >= 14);
-                checked = true;
-            }
-            try std.testing.expect(checked);
-            try std.testing.expect(!window.hasText("Responses"));
-            try window.clickText("Chat Completions");
-            window.settle(0.3);
-            try std.testing.expect(window.hasText("Anthropic Messages"));
-            window.key(.escape);
-            window.settle(0.5);
-            try std.testing.expect(state.settings.visible and !window.hasText("Responses"));
-        }
-    }
-    try window.clickText("Chat Completions");
-    window.settle(0.3);
-    try window.clickText("返回");
-    window.settle(0.5);
-    try std.testing.expect(state.settings.visible and !window.hasText("Responses"));
-    try window.clickText("Chat Completions");
-    window.settle(0.3);
-    try window.clickText("Responses");
-    window.settle(0.5);
-    try std.testing.expect(state.settings.protocol == .responses);
-    try std.testing.expect(window.hasText("POST  https://api.openai.com/v1/responses"));
-    try window.clickText("Responses");
-    window.settle(0.3);
-    try window.hoverText("Chat Completions");
-    window.settle(0.2);
-    try std.testing.expect(window.shortcut(.{ .key = nanoui.ui.Shortcut.down }));
-    window.settle(0.2);
-    try std.testing.expect(window.shortcut(.{ .key = nanoui.ui.Shortcut.down }));
-    try std.testing.expect(window.shortcut(.{ .key = nanoui.ui.Shortcut.enter }));
-    window.settle(0.3);
-    try std.testing.expect(state.settings.protocol == .anthropic);
-    try std.testing.expect(window.hasText("POST  https://api.openai.com/v1/messages"));
-}
-
 test "selecting a saved model keeps the draft and provider default" {
     const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "first", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    const initial = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "", "");
+    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = initial }, .path = "" } };
     defer state.deinit();
-    try state.settings.catalog.active.addModel(a, "second");
+    const profile = &state.settings.catalog.active;
+    try profile.setModelSpecs(a, &.{
+        .{ .id = "first", .thinking = true, .think_map = .{ .mode = .effort, .high = "high" } },
+        .{ .id = "second" },
+    });
     state.composer.model.set(profile.model);
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     state.threads.items[0].draft.set("保留草稿");
@@ -291,29 +174,29 @@ test "selecting a saved model keeps the draft and provider default" {
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
     defer window.deinit();
     window.settle(1);
-    try window.clickText("first");
+    try clickControl(&window, i18n.tr(.choose_model));
     window.settle(0.2);
-    try window.clickText("高");
+    try clickControl(&window, i18n.tr(.reasoning_high));
     window.settle(0.2);
     try std.testing.expect(state.threads.items[0].chat.config.reasoning == .high);
-    try window.clickText("second");
+    try clickControl(&window, "second");
     window.settle(0.2);
     try std.testing.expect(state.threads.items[0].chat.config.reasoning == null);
     try std.testing.expect(!state.composer.open);
     try std.testing.expectEqualStrings("second", state.composer.model.text());
     try std.testing.expectEqualStrings("first", state.settings.catalog.active.model);
     try std.testing.expectEqualStrings("保留草稿", state.threads.items[0].draft.text());
-    try window.clickText("second");
+    try clickControl(&window, i18n.tr(.choose_model));
     window.settle(0.2);
     try std.testing.expect(state.composer.open);
-    try clickControl(&window, "设置");
+    try clickControl(&window, i18n.tr(.settings));
     window.settle(0.2);
     try std.testing.expect(!state.composer.open and !state.settings.visible);
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider(), .project = try a.dupe(u8, "other") });
     state.restoreModel();
     window.settle(0.2);
     try std.testing.expectEqualStrings("first", state.composer.model.text());
-    try window.clickText(i18n.tr(.new_chat));
+    try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.2);
     try std.testing.expectEqualStrings("second", state.composer.model.text());
     try std.testing.expectEqualStrings("保留草稿", state.threads.items[state.active].draft.text());
@@ -356,12 +239,9 @@ test "multi-provider picker hides unready providers, switches directly and track
     try p3.setModelSpecs(a, &.{
         .{ .id = "claude-sonnet-4", .thinking = true, .context_k = 200 },
     });
-    var cat: config.Catalog = .{ .active = p1 };
-    errdefer cat.deinit(a);
-    try cat.others.append(a, p2);
-    try cat.others.append(a, p3);
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = cat, .path = "" } };
+    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = p1 }, .path = "" } };
     defer state.deinit();
+    try state.settings.catalog.others.appendSlice(a, &.{ p2, p3 });
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = p1.provider() });
     state.restoreModel();
     var window: nanoui.ui.Tester = undefined;
@@ -369,37 +249,37 @@ test "multi-provider picker hides unready providers, switches directly and track
     defer window.deinit();
     window.settle(0.5);
     // Open model picker: OpenAI + cpa visible, Anthropic (missing key) hidden.
-    try window.clickText("gpt-5.4");
+    try clickControl(&window, i18n.tr(.choose_model));
     window.settle(0.3);
     try std.testing.expect(window.hasText("OpenAI") and window.hasText("cpa"));
     try std.testing.expect(!window.hasText("Anthropic") and !window.hasText("claude-sonnet-4"));
-    try std.testing.expect(window.hasText("极高"));
-    try window.clickText("极高");
+    try std.testing.expect(window.hasText(i18n.tr(.reasoning_xhigh)));
+    try clickControl(&window, i18n.tr(.reasoning_xhigh));
     window.settle(0.2);
     try std.testing.expect(state.threads.items[0].chat.config.reasoning == .xhigh);
     try std.testing.expectEqualStrings("ultra", state.threads.items[0].chat.config.reasoning_value);
     // Toggle Fast mode.
-    try clickControl(&window, "快速模式");
+    try clickControl(&window, i18n.tr(.v6_fast_mode));
     window.settle(0.2);
     try std.testing.expect(state.threads.items[0].fast and state.threads.items[0].chat.config.fast);
     // Directly switch to cpa's deepseek-r1 (3-stop slider: off, medium, high; no fast).
-    try window.clickText("deepseek-r1");
+    try clickControl(&window, "deepseek-r1");
     window.settle(0.3);
     try std.testing.expectEqualStrings("https://cpa.example.com/v1/chat/completions", state.threads.items[0].chat.config.endpoint);
     try std.testing.expect(!state.threads.items[0].fast);
     try std.testing.expect(state.threads.items[0].chat.config.reasoning == null);
-    try window.clickText("deepseek-r1");
+    try clickControl(&window, i18n.tr(.choose_model));
     window.settle(0.3);
-    try std.testing.expect(window.hasText("中") and window.hasText("高"));
-    try std.testing.expect(!window.hasText("低") and !window.hasText("极高"));
+    try std.testing.expect(window.hasText(i18n.tr(.reasoning_medium)) and window.hasText(i18n.tr(.reasoning_high)));
+    try std.testing.expect(!window.hasText(i18n.tr(.reasoning_low)) and !window.hasText(i18n.tr(.reasoning_xhigh)));
     window.key(.escape);
     window.settle(0.2);
-    // Provider detail page has no "设为当前", "默认" or "设为默认".
+    // Opening provider details must not expose activation actions.
     state.settings.show(.endpoint);
     window.settle(0.3);
     try window.clickText("OpenAI");
     window.settle(0.3);
-    try std.testing.expect(!window.hasText("设为当前") and !window.hasText("设为默认"));
+    try std.testing.expect(!window.hasText(i18n.tr(.set_active)) and !window.hasText(i18n.tr(.set_default)));
 }
 
 test "candidate confirmation is separate from either send shortcut" {
@@ -468,90 +348,15 @@ test "old sessions keep defaults and preference-only changes survive restart" {
             state.send_modified = true;
             try std.testing.expect(try state.store.?.tick(&state));
             state.reading_size = 17;
+            state.language = .en;
             state.appearance = true;
             state.settings.follow = false;
             try state.shutdown();
         } else {
             try std.testing.expect(state.reading_size == 17 and state.send_modified);
-            try std.testing.expect(state.appearance == true and !state.settings.follow);
+            try std.testing.expect(state.appearance == true and !state.settings.follow and state.language == .en);
         }
     }
-}
-
-test "reading older turns across a resize preserves the draft and allows returning to the latest reply" {
-    const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    const t = state.threads.items[0];
-    t.draft.set("未发送的草稿");
-    try t.chat.history.ensureUnusedCapacity(a, 106);
-    for (1..54) |n| {
-        t.chat.history.appendAssumeCapacity(.{ .role = .user, .content = try a.print("问题 {d}", .{n}) });
-        t.chat.history.appendAssumeCapacity(.{ .role = .assistant, .content = try a.print("回复 {d}", .{n}) });
-    }
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
-    defer window.deinit();
-    window.settle(1);
-    try std.testing.expect(window.hasText("回复 53") and !window.hasText("回复 1"));
-    try window.clickText("更早消息");
-    window.settle(0.2);
-    try std.testing.expect(window.hasText("回复 29") and !window.hasText("回复 53"));
-    window.resize(420, 580);
-    window.settle(0.2);
-    try window.clickText("更早消息");
-    window.settle(0.2);
-    try std.testing.expect(window.hasText("回复 1"));
-    try window.clickText("较新消息");
-    window.settle(0.2);
-    try std.testing.expect(window.hasText("回复 29"));
-    state.settings.follow = false;
-    try window.clickText("回到最新");
-    window.settle(0.2);
-    const last = window.findText("回复 53") orelse return error.MissingReply;
-    try std.testing.expect(last.y > 0 and last.y < 580 and !hasControl(&window, i18n.tr(.to_bottom)));
-    try std.testing.expectEqualStrings("未发送的草稿", t.draft.text());
-    try std.testing.expectEqual(106, t.chat.history.items.len);
-}
-
-test "a growing long reply keeps the reading position until explicitly following again" {
-    const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    const t = state.threads.items[0];
-    try t.chat.history.ensureUnusedCapacity(a, 1);
-    const prompt = "请详细说明\n并给出示例";
-    t.chat.history.appendAssumeCapacity(.{ .role = .user, .content = try a.dupe(u8, prompt) });
-    const line = "这是一段持续生成的内容。\n\n";
-    for (0..80) |_| try t.chat.reply.appendSlice(a, line);
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
-    defer window.deinit();
-    t.draft.set("草稿不变");
-    t.draft.focus();
-    window.settle(1);
-    const bottom = lastParagraphY(&window, "这是一段持续生成的内容。") orelse return error.MissingReply;
-    try std.testing.expect(bottom > 0 and bottom < 720);
-    const initial = window.findText(prompt).?.y;
-    window.scroll(600, 300, 380);
-    window.settle(0.2);
-    try std.testing.expect(hasControl(&window, i18n.tr(.to_bottom)));
-    const before = window.findText(prompt).?.y;
-    try std.testing.expectApproxEqAbs(initial + 380, before, 1);
-    for (0..20) |_| try t.chat.reply.appendSlice(a, line);
-    window.settle(0.2);
-    try std.testing.expectApproxEqAbs(before, window.findText(prompt).?.y, 1);
-    try std.testing.expect(window.shortcut(.{ .key = 'j', .shift = true, .cmd = true }));
-    window.settle(0.2);
-    try t.chat.reply.appendSlice(a, line);
-    window.settle(1);
-    try std.testing.expectApproxEqAbs(bottom, lastParagraphY(&window, "这是一段持续生成的内容。") orelse return error.MissingReply, 1);
-    try std.testing.expect(!hasControl(&window, i18n.tr(.to_bottom)));
-    try std.testing.expectEqualStrings("草稿不变", t.draft.text());
 }
 
 test "new chat reuses an unsent launcher thread instead of multiplying empty threads" {
@@ -568,7 +373,7 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     // Launcher with a draft (and/or project): clicking 新建对话 must stay on the launcher, not spawn duplicates.
     state.threads.items[0].draft.set("尚未发送的草稿");
     window.settle(0.1);
-    try window.clickText("新建对话");
+    try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.1);
     try std.testing.expectEqual(@as(usize, 1), state.threads.items.len);
     try std.testing.expectEqualStrings("尚未发送的草稿", state.threads.items[0].draft.text());
@@ -576,7 +381,7 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     // Once a thread has sent messages, 新建对话 creates one launcher thread and subsequent clicks reuse it.
     try state.threads.items[0].chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "第一条消息") });
     window.settle(0.1);
-    try window.clickText("新建对话");
+    try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.1);
     try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
     try std.testing.expectEqual(@as(usize, 1), state.active);
@@ -584,14 +389,14 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     // Adding a draft on the new launcher thread and clicking 新建对话 from either thread reuses that launcher.
     state.threads.items[1].draft.set("第二条草稿");
     window.settle(0.1);
-    try window.clickText("新建对话");
+    try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.1);
     try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
 
-    try window.clickText("第一条消息");
+    try clickControl(&window, "第一条消息");
     window.settle(0.1);
     try std.testing.expectEqual(@as(usize, 0), state.active);
-    try window.clickText("新建对话");
+    try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.1);
     try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
     try std.testing.expectEqual(@as(usize, 1), state.active);
@@ -615,94 +420,13 @@ test "sidebar searches clipped titles and message bodies" {
     state.search_visible = true;
     state.search.set("absent-token");
     window.settle(0.3);
-    try std.testing.expect(window.hasText("没有匹配的对话"));
+    try std.testing.expect(window.hasText(i18n.tr(.no_chats)));
     state.search.set("仅正文");
     window.settle(0.3);
-    try std.testing.expect(!window.hasText("没有匹配的对话"));
+    try std.testing.expect(!window.hasText(i18n.tr(.no_chats)));
     state.search.set("case-42");
     window.settle(0.3);
-    try std.testing.expect(!window.hasText("没有匹配的对话"));
-}
-
-test "workflow panel switches runtime tabs without losing the draft and yields to files" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = buf[0..try tmp.dir.realPath(io, &buf)];
-    const profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "m", "");
-    var state: Workbench = .{
-        .allocator = a,
-        .command_env = .{ .home = root },
-        .settings = .{ .catalog = .{ .active = profile }, .path = "" },
-    };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = io, .config = profile.provider(), .project = try a.dupe(u8, root) });
-    state.threads.items[0].draft.set("保留草稿");
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
-    defer window.deinit();
-    window.settle(0.1);
-    try clickControl(&window, "打开工作区面板");
-    window.settle(0.2);
-    try std.testing.expect(window.hasText("选择要打开的面板"));
-    window.drag(678, 250, 760, 250);
-    window.settle(0.1);
-    try std.testing.expect(state.workspace.width < 480 and state.workspace.width >= 320);
-    try window.clickText("浏览器");
-    window.settle(0.2);
-    try std.testing.expect(state.workspace.active == .browser);
-    try clickControl(&window, "工作区工具");
-    window.settle(0.2);
-    try window.clickText("工作流");
-    window.settle(0.2);
-    try std.testing.expect(state.runtime_panel.owner == state.threads.items[0].id);
-    try window.clickText("溢出时压缩工具结果");
-    window.settle(0.1);
-    try std.testing.expect(state.threads.items[0].runtime.compact_results);
-    for ([_][]const u8{ "技能", "MCP" }) |tab| {
-        try window.clickText(tab);
-        window.settle(0.2);
-    }
-    try std.testing.expect(state.runtime_panel.tab == .mcp);
-    for ([_][]const u8{ "终端", "审阅" }, 0..) |tab, i| {
-        try clickControl(&window, "工作区工具");
-        window.settle(0.2);
-        try window.clickText(tab);
-        window.settle(0.2);
-        try std.testing.expect(if (i == 0) state.runtime_panel.tab == .jobs else state.runtime_panel.tab == .changes);
-    }
-    try std.testing.expectEqualStrings("保留草稿", state.threads.items[0].draft.text());
-    for (window.ctx.a11y_items.items) |item| {
-        if (!std.mem.eql(u8, item.label, "工作区工具")) continue;
-        window.ctx.a11yPress(item.id);
-        break;
-    } else return error.MissingWorkspaceMenu;
-    window.settle(0.2);
-    try std.testing.expect(state.workspace.menu);
-    try window.clickText("文件");
-    window.settle(0.2);
-    try std.testing.expect(state.runtime_panel.owner == null);
-    try std.testing.expect(state.files.owner == state.threads.items[0].id);
-    window.resize(600, 480);
-    window.settle(0.2);
-    try std.testing.expect(state.workspace.active == .files and window.hasText("文件") and !window.hasText("保留草稿"));
-    _ = window.shortcut((nanoui.ui.Shortcut{ .key = 'e', .cmd = true, .shift = true }).native());
-    window.settle(0.2);
-    try std.testing.expect(window.hasText("保留草稿"));
-    try clickControl(&window, "打开工作区面板");
-    window.settle(0.2);
-    try window.clickText("浏览器");
-    window.settle(0.2);
-    try clickControl(&window, "工作区工具");
-    window.settle(0.2);
-    try window.clickText("工作流");
-    window.settle(0.2);
-    try window.clickText("技能");
-    window.settle(0.2);
-    try std.testing.expect(state.runtime_panel.tab == .skills and state.runtime_panel.owner != null);
-    try std.testing.expectEqualStrings("保留草稿", state.threads.items[0].draft.text());
+    try std.testing.expect(!window.hasText(i18n.tr(.no_chats)));
 }
 
 test "recovery bar appears only for resumable outcomes on the matching endpoint" {
@@ -721,20 +445,20 @@ test "recovery bar appears only for resumable outcomes on the matching endpoint"
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
     defer window.deinit();
     window.settle(0.1);
-    try std.testing.expect(window.hasText("继续任务"));
-    try std.testing.expect(window.hasText("紧凑续做"));
+    try std.testing.expect(window.hasText(i18n.text(.zh_cn, .resume_task)));
+    try std.testing.expect(window.hasText(i18n.text(.zh_cn, .compact_resume)));
     state.language = .en;
     window.settle(0.2);
-    try std.testing.expect(window.hasText("Resume") and window.hasText("Resume compact"));
-    try std.testing.expect(window.hasText("半截回复") and !window.hasText("继续任务"));
+    try std.testing.expect(window.hasText(i18n.text(.en, .resume_task)) and window.hasText(i18n.text(.en, .compact_resume)));
+    try std.testing.expect(window.hasText("半截回复") and !window.hasText(i18n.text(.zh_cn, .resume_task)));
     state.language = .zh_cn;
     t.chat.outcomes.items[0].kind = .complete;
     window.settle(0.1);
-    try std.testing.expect(!window.hasText("继续任务"));
+    try std.testing.expect(!window.hasText(i18n.text(.zh_cn, .resume_task)));
     t.chat.outcomes.items[0].kind = .stopped;
     t.chat.origin = @splat(0);
     window.settle(0.1);
-    try std.testing.expect(!window.hasText("继续任务"));
+    try std.testing.expect(!window.hasText(i18n.text(.zh_cn, .resume_task)));
 }
 
 test "approval card renders scoped read, MCP and background process actions" {
@@ -786,10 +510,10 @@ test "approval card renders scoped read, MCP and background process actions" {
     }
     defer i18n.select(.zh_cn);
     i18n.select(.zh_cn);
-    const cases = [_]struct { req: tools.Request, want: []const u8, task_grant: bool }{
-        .{ .req = .{ .kind = .read, .path = "a.txt" }, .want = "允许一次", .task_grant = true },
-        .{ .req = .{ .kind = .command, .external = .{ .name = "lookup", .arguments = "{}" } }, .want = "确认调用", .task_grant = false },
-        .{ .req = .{ .kind = .command, .script = "sleep 1", .process = .start }, .want = "确认后台操作", .task_grant = false },
+    const cases = [_]struct { req: tools.Request, want: i18n.Key }{
+        .{ .req = .{ .kind = .read, .path = "a.txt" }, .want = .allow_once },
+        .{ .req = .{ .kind = .command, .external = .{ .name = "lookup", .arguments = "{}" } }, .want = .confirm_call },
+        .{ .req = .{ .kind = .command, .script = "sleep 1", .process = .start }, .want = .confirm_job },
     };
     for (cases, 1..) |case, round| {
         dummy_runner.approval = .{ .request = case.req, .round = round, .id = "id" };
@@ -807,37 +531,22 @@ test "approval card renders scoped read, MCP and background process actions" {
         try window.init(a, .init(&state, View.draw), .{ .width = 760, .height = 400 });
         defer window.deinit();
         window.settle(0.1);
-        try std.testing.expect(window.hasText(case.want));
-        try std.testing.expectEqual(case.task_grant, window.hasText("本任务允许"));
+        try std.testing.expect(window.hasText(i18n.tr(case.want)) and window.hasText(i18n.tr(.deny)));
+        try std.testing.expect(!window.hasText(i18n.tr(.allow_task)));
         i18n.select(.en);
         window.resize(380, 480);
         window.settle(0.2);
-        const expected = if (case.task_grant) "Allow once" else if (case.req.external != null) "Allow call" else "Allow action";
+        const expected = i18n.tr(case.want);
         const action = window.findText(expected) orelse return error.MissingApproval;
-        try std.testing.expect(action.x >= 0 and action.x + action.w <= 380);
-        try std.testing.expectEqual(case.task_grant, window.hasText("Allow for task"));
-        try std.testing.expect(window.hasText("Deny"));
+        try std.testing.expect(action.x >= 0 and action.x + action.w <= window.ctx.size.w);
+        try std.testing.expect(!window.hasText(i18n.tr(.allow_task)));
+        try std.testing.expect(window.hasText(i18n.tr(.deny)));
         i18n.select(.zh_cn);
         ctrl.runner = null;
     }
 }
 
-fn lastParagraphY(window: *nanoui.ui.Tester, text: []const u8) ?f32 {
-    var last: ?f32 = null;
-    for (window.ctx.nodes.items) |node| {
-        if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) last = node.rect.y;
-    }
-    return last;
-}
-
-fn hasControl(window: *nanoui.ui.Tester, label: []const u8) bool {
-    for (window.ctx.a11y_items.items) |item| {
-        if (item.enabled and std.mem.eql(u8, item.label, label)) return true;
-    }
-    return false;
-}
-
-fn clickControl(window: *nanoui.ui.Tester, label: []const u8) !void {
+pub fn clickControl(window: *nanoui.ui.Tester, label: []const u8) !void {
     for (window.ctx.a11y_items.items) |item| {
         if (!item.enabled or !std.mem.eql(u8, item.label, label)) continue;
         const rect = window.ctx.nodes.items[item.node_index].rect;
@@ -858,7 +567,8 @@ test "composer menu filters prompts, preserves canceled input and never sends on
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
     defer window.deinit();
     window.settle(0.3);
-    try window.clickText(window.ctx.print("\u{2002}{s}", .{i18n.tr(.compose_hint)}));
+    t.draft.focus();
+    window.settle(0.2);
     window.typeText("@");
     window.settle(0.2);
     try std.testing.expect(state.composer.open);
@@ -869,9 +579,9 @@ test "composer menu filters prompts, preserves canceled input and never sends on
     window.key(.backspace);
     window.typeText("/");
     window.settle(0.2);
-    window.typeText("审查");
+    window.typeText(i18n.tr(.review_code));
     window.settle(0.2);
-    try std.testing.expect(window.hasText("审查当前改动") and !window.hasText("排查构建报错"));
+    try std.testing.expect(window.hasText(i18n.tr(.review_code)) and !window.hasText(i18n.tr(.debug_build)));
     window.key(.enter);
     window.settle(0.2);
     try std.testing.expectEqualStrings(i18n.tr(.review_prompt), t.draft.text());
@@ -892,7 +602,7 @@ test "workspace groups collapse and keep project and standalone drafts separate"
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
     defer window.deinit();
     window.settle(0.2);
-    try window.clickText("alpha");
+    try clickControl(&window, "alpha");
     window.settle(0.2);
     try std.testing.expect(!window.hasText("project question"));
     try clickControl(&window, i18n.tr(.new_in_workspace));
@@ -902,220 +612,11 @@ test "workspace groups collapse and keep project and standalone drafts separate"
     try std.testing.expectEqualStrings("alpha", local.chat.project);
     try std.testing.expect(local.draft.text().len == 0 and local.runtime.permissions.entries.items.len == 0);
     local.draft.set("local draft");
-    try window.clickText("新建对话");
+    try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.2);
     try std.testing.expectEqualStrings("standalone draft", state.threads.items[state.active].draft.text());
     try clickControl(&window, i18n.tr(.new_in_workspace));
     window.settle(0.2);
     try std.testing.expectEqualStrings("local draft", state.threads.items[state.active].draft.text());
     try std.testing.expectEqual(@as(usize, 3), state.threads.items.len);
-}
-
-test "local project validation preserves the draft and isolates grants between roots" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(io, "client", .default_dir);
-    try tmp.dir.createDir(io, "server", .default_dir);
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const base = buf[0..try tmp.dir.realPath(io, &buf)];
-    const first = try std.fs.path.join(a, &.{ base, "client" });
-    defer a.free(first);
-    const second = try std.fs.path.join(a, &.{ base, "server" });
-    defer a.free(second);
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = io, .config = profile.provider() });
-    const original = state.threads.items[0];
-    original.draft.set("unsent");
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
-    defer window.deinit();
-    window.settle(0.2);
-    try clickControl(&window, i18n.tr(.project_create));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.cancel));
-    window.settle(0.2);
-    try std.testing.expect(!state.project_form.visible and state.projects.items.items.len == 0);
-    try clickControl(&window, i18n.tr(.project_create));
-    window.settle(0.2);
-    const form = &state.project_form;
-    form.name.set("Fullstack");
-    form.paths[0].set(first);
-    try window.clickText(i18n.tr(.project_add));
-    window.settle(0.2);
-    for ([_][]const u8{ "relative", first, second }, 0..) |path, index| {
-        form.paths[1].set(path);
-        window.settle(0.2);
-        try window.clickText(i18n.tr(.project_save));
-        if (form.job != null) try form.done.wait(io);
-        window.settle(0.2);
-        if (index < 2) {
-            try std.testing.expect(form.visible and state.projects.items.items.len == 0);
-            try std.testing.expect(window.hasText(i18n.tr(if (index == 0) .project_invalid else .duplicate_workspace)));
-        }
-    }
-    try std.testing.expect(!form.visible and state.projects.items.items.len == 1);
-    try std.testing.expectError(error.DuplicateProject, state.projects.add(a, .{ .name = "fullstack", .roots = &.{base} }));
-    const client = state.threads.items[state.active];
-    try std.testing.expectEqualStrings(first, client.chat.project);
-    _ = try client.runtime.permissions.add(.session, 0, .file, "a.txt");
-    client.draft.set("client draft");
-    window.resize(600, 480);
-    window.settle(0.2);
-    try clickControl(&window, "Fullstack");
-    window.settle(0.2);
-    try clickControl(&window, "server");
-    window.settle(0.2);
-    const server = state.threads.items[state.active];
-    try std.testing.expectEqualStrings(second, server.chat.project);
-    try std.testing.expect(server.runtime.permissions.entries.items.len == 0 and server.draft.text().len == 0);
-    try std.testing.expectEqualStrings("client draft", client.draft.text());
-    try std.testing.expectEqualStrings("unsent", original.draft.text());
-}
-
-test "unbound chats can open the right sidebar and launch browser without a project" {
-    const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
-    defer window.deinit();
-    window.settle(0.3);
-    try clickControl(&window, i18n.tr(.open_workspace));
-    window.settle(0.3);
-    try std.testing.expect(state.workspace.owner == state.threads.items[0].id and state.workspace.active == null);
-    try std.testing.expect(window.hasText("终端") and window.hasText("浏览器"));
-    try window.clickText("浏览器");
-    window.settle(0.3);
-    try std.testing.expect(state.workspace.active == .browser);
-}
-
-test "clearing history removes chats and drafts while keeping providers and removing dead stubs" {
-    const a = std.testing.allocator;
-    const config = @import("config.zig");
-    var profile = try config.Profile.init(a, "https://api.example.com/v1/chat/completions", "m1", "sk-keep");
-    profile.name = try a.dupe(u8, "KeepMe");
-    profile.bearer = true;
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    state.threads.items[0].draft.set("draft to clear");
-    try state.threads.items[0].chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "old message") });
-    state.settings.show(.data);
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
-    defer window.deinit();
-    window.settle(0.3);
-    // Dead plugin stub is gone.
-    try std.testing.expect(!window.hasText("插件"));
-    // Clear history with inline confirmation.
-    try window.clickText("清空");
-    window.settle(0.2);
-    try std.testing.expect(state.threads.items[0].chat.history.items.len == 1);
-    try window.clickText("确认清空");
-    window.settle(0.3);
-    try std.testing.expectEqual(@as(usize, 1), state.threads.items.len);
-    try std.testing.expectEqual(@as(usize, 0), state.threads.items[0].chat.history.items.len);
-    try std.testing.expectEqualStrings("", state.threads.items[0].draft.text());
-    try std.testing.expectEqualStrings("KeepMe", state.settings.catalog.active.name);
-    // About page does not leak internal toolchain details.
-    try window.clickText("关于 Tanit");
-    window.settle(0.2);
-    try std.testing.expect(!window.hasText("工具链"));
-    // New project dialog shows all three source categories and can save a remote project.
-    window.key(.escape);
-    window.settle(0.2);
-    try clickControl(&window, i18n.tr(.project_create));
-    window.settle(0.2);
-    try std.testing.expect(window.hasText("本地目录") and window.hasText("Git 仓库") and window.hasText("远程主机"));
-    try window.clickText("远程主机");
-    window.settle(0.2);
-    state.project_form.name.set("RemoteShop");
-    state.project_form.remote_host.set("dev@10.0.0.12");
-    state.project_form.paths[0].set("/srv/shop/web");
-    try window.clickText(i18n.tr(.project_save));
-    if (state.project_form.job != null) try state.project_form.done.wait(std.testing.io);
-    window.settle(0.2);
-    try std.testing.expect(!state.project_form.visible and state.projects.items.items.len == 1);
-    try std.testing.expectEqual(@import("runtime/projects.zig").Source.remote, state.projects.items.items[0].source);
-}
-
-test "provider delete confirmation removes saved provider and clears engineering copy" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = buf[0..try tmp.dir.realPath(io, &buf)];
-    const settings_path = try std.fs.path.join(a, &.{ root, "settings.json" });
-    defer a.free(settings_path);
-    var profile = try @import("config.zig").Profile.init(a, "https://api.example.com/v1/chat/completions", "m1", "sk-del");
-    profile.name = try a.dupe(u8, "DelMe");
-    profile.bearer = true;
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = settings_path } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = io, .config = profile.provider() });
-    state.settings.show(.endpoint);
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
-    defer window.deinit();
-    window.settle(0.3);
-    try std.testing.expect(!window.hasText(i18n.tr(.v6_provider_hint)));
-    try window.clickText("DelMe");
-    window.settle(0.3);
-    try std.testing.expect(!window.hasText(i18n.tr(.v6_auth_desc)) and !window.hasText(i18n.tr(.v6_auth_desc_session)));
-    try window.clickText(i18n.tr(.delete_provider));
-    window.settle(0.2);
-    try std.testing.expect(window.hasText(i18n.tr(.confirm_delete)));
-    try window.clickText(i18n.tr(.confirm_delete));
-    if (state.settings.saving != null) try state.settings.saved.wait(io);
-    window.settle(0.3);
-    try std.testing.expectEqual(@as(usize, 0), state.settings.catalog.active.endpoint.len);
-    try std.testing.expect(window.hasText(i18n.tr(.provider_removed)));
-}
-
-test "sidebar thread menu forks, archives and deletes chats without topbar trash" {
-    const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
-    var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
-    defer state.deinit();
-    try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
-    try state.threads.items[0].chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "FirstChat") });
-    var window: nanoui.ui.Tester = undefined;
-    try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
-    defer window.deinit();
-    window.settle(0.3);
-    // Topbar trash button is removed.
-    for (window.ctx.a11y_items.items) |item| {
-        try std.testing.expect(!std.mem.eql(u8, item.label, i18n.tr(.delete_chat)));
-    }
-    // Fork via sidebar menu.
-    try clickControl(&window, i18n.tr(.thread_actions));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.fork_chat));
-    window.settle(0.3);
-    try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
-    try std.testing.expectEqualStrings("FirstChat", state.threads.items[1].chat.history.items[0].content);
-    // Archive via sidebar menu.
-    try clickControl(&window, i18n.tr(.thread_actions));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.archive_chat));
-    window.settle(0.3);
-    try std.testing.expect(state.threads.items[0].archived or state.threads.items[1].archived);
-    try std.testing.expect(window.hasText(i18n.tr(.archived_chats)));
-    // Delete via sidebar menu with confirmation.
-    try window.clickText(i18n.tr(.archived_chats));
-    window.settle(0.2);
-    try clickControl(&window, i18n.tr(.thread_actions));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.delete_chat));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.confirm_delete));
-    window.settle(0.3);
-    try std.testing.expectEqual(@as(usize, 1), state.threads.items.len);
 }

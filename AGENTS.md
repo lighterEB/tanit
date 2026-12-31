@@ -54,6 +54,7 @@
 - When fixing a defect, first reproduce the reported behavior and identify its root cause. Then apply the fix and verify the original scenario.
 - Test observable behavior rather than implementation details. Avoid redundant tests for getters, simple pass-throughs, constants, and behavior already covered by the framework.
 - Use mocks only when necessary. Mocked results do not establish that a real integration works.
+- Keep routine desktop checks focused on user actions, persisted state and permission boundaries. Prefer shortcuts, accessibility actions and localized catalog keys over literal labels, placeholder spacing and coordinates. Keep layout-sensitive playback in `src/ui_playback.zig` for explicit review. See [UI checks](docs/development.md#ui-checks).
 - Reuse and improve existing tests before adding new ones. Not every code change needs a new test.
 - After making changes, run the applicable builds and tests and verify the affected behavior.
 - Verify UI, input method, window management, and platform integration issues through hands-on interaction on the affected platforms. Screenshots and unit tests cannot replace these checks.
