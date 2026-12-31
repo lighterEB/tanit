@@ -148,7 +148,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert run('--max-output-tokens', '222') == '正文\n'
         assert calls[0]['max_output_tokens'] == 222 and 'max_tokens' not in calls[0]
         run('--reasoning-effort', 'medium', '--max-output-tokens', '123')
-        assert calls[0]['reasoning'] == {'effort': 'medium'} and calls[0]['max_output_tokens'] == 123
+        assert calls[0]['reasoning'] == {'effort': 'medium', 'summary': 'auto'} and calls[0]['max_output_tokens'] == 123
         command = ['chat', '--project', '.', '--allow-read', 'allowed.txt', '--json']
         mode = 'read'
         result = json.loads(run(*command, '--skill', 'selected', '--instructions', '--max-output-tokens', '111'))
@@ -156,7 +156,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert all('max_output_tokens' not in r for r in calls)
         assert result['reads'] == 1 and result['requests'] == 2 and result['text'] == '校验通过'
         first, second = calls
-        assert all(s in first['messages'][0]['content'] for s in ('project-rule', 'skill-rule', '任务'))
+        user, = [m for m in first['messages'] if m['role'] == 'user']
+        assert all(s in user['content'] for s in ('project-rule', 'skill-rule', '任务'))
         tool, = first['tools']
         assert tool['function']['name'] == 'read_file'
         assert tool['function']['parameters']['properties']['path']['enum'] == ['allowed.txt']

@@ -134,11 +134,13 @@ test "provider form reserves the scrollbar rail and only shows protocols on dema
 
 test "reading older turns across a resize preserves the draft and allows returning to the latest reply" {
     const a = std.testing.allocator;
-    const profile = try @import("config.zig").Profile.init(a, "", "", "");
+    const profile = try @import("config.zig").Profile.init(a, "https://example.invalid/v1/chat/completions", "fixture", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
     defer state.deinit();
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     const t = state.threads.items[0];
+    state.restoreModel();
+    t.chat.origin = t.chat.destination();
     t.draft.set("未发送的草稿");
     try t.chat.history.ensureUnusedCapacity(a, 106);
     for (1..54) |n| {
@@ -242,9 +244,10 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     try window.clickText(i18n.tr(.workflow));
     window.settle(0.2);
     try std.testing.expect(state.runtime_panel.owner == state.threads.items[0].id);
+    const before_toggle = state.threads.items[0].runtime.compact_results;
     try window.clickText(i18n.tr(.compact_results));
     window.settle(0.1);
-    try std.testing.expect(state.threads.items[0].runtime.compact_results);
+    try std.testing.expect(state.threads.items[0].runtime.compact_results != before_toggle);
     for ([_][]const u8{ i18n.tr(.skills), "MCP" }) |tab| {
         try window.clickText(tab);
         window.settle(0.2);
@@ -279,9 +282,8 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     window.settle(0.2);
     try window.clickText(i18n.tr(.ws_browser));
     window.settle(0.2);
-    try clickControl(&window, i18n.tr(.workspace_tools));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.workflow));
+    // The workflow tab is already open. Its menu entry has the same label.
+    try clickControl(&window, i18n.tr(.workflow));
     window.settle(0.2);
     try window.clickText(i18n.tr(.skills));
     window.settle(0.2);
@@ -442,7 +444,7 @@ test "clearing history removes chats and drafts while keeping providers and remo
     try std.testing.expectEqual(@import("runtime/projects.zig").Source.remote, state.projects.items.items[0].source);
 }
 
-test "provider delete confirmation removes saved provider and clears engineering copy" {
+test "provider details disclose key storage and require confirmation before deletion" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -465,7 +467,7 @@ test "provider delete confirmation removes saved provider and clears engineering
     try std.testing.expect(!window.hasText(i18n.tr(.v6_provider_hint)));
     try window.clickText("DelMe");
     window.settle(0.3);
-    try std.testing.expect(!window.hasText(i18n.tr(.v6_auth_desc)) and !window.hasText(i18n.tr(.v6_auth_desc_session)));
+    try std.testing.expect(window.hasText(i18n.tr(.v6_auth_desc)) and !window.hasText(i18n.tr(.v6_auth_desc_session)));
     try window.clickText(i18n.tr(.delete_provider));
     window.settle(0.2);
     try std.testing.expect(window.hasText(i18n.tr(.confirm_delete)));

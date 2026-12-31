@@ -167,8 +167,8 @@ test "selecting a saved model keeps the draft and provider default" {
         .{ .id = "first", .thinking = true, .think_map = .{ .mode = .effort, .high = "high" } },
         .{ .id = "second" },
     });
-    state.composer.model.set(profile.model);
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
+    state.restoreModel();
     state.threads.items[0].draft.set("保留草稿");
     var window: nanoui.ui.Tester = undefined;
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });

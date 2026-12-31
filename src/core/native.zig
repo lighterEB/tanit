@@ -242,7 +242,8 @@ test "native encoding supports custom effort, fast tier and anthropic thinking b
     defer a.free(anth_plain);
     try std.testing.expect(std.mem.find(u8, anth_plain, "thinking") == null);
     try std.testing.expect(std.mem.find(u8, anth_plain, "\"max_tokens\":4096") != null);
-    const anth_budget = try encode(a, .anthropic, "m", &msgs, null, 4096, .high, .budget, "8192", false);
+    try std.testing.expectError(error.InvalidConfig, encode(a, .anthropic, "m", &msgs, null, 4096, .high, .budget, "8192", false));
+    const anth_budget = try encode(a, .anthropic, "m", &msgs, null, null, .high, .budget, "8192", false);
     defer a.free(anth_budget);
     try std.testing.expect(std.mem.find(u8, anth_budget, "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192}") != null);
     try std.testing.expect(std.mem.find(u8, anth_budget, "\"max_tokens\":9216") != null);
