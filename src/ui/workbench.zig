@@ -988,10 +988,14 @@ fn elapsedRow(c: *ui.Context, p: Palette, outcome: Chat.Outcome, records: []cons
     row.end();
     if (state.open) {
         ui.text(c, i18n.fmt(c, .task_activity, .{ task.requests, task.operations }), .{ .size = 12.5, .color = c.theme.muted, .wrap = true });
-        for (records, 0..) |record, i| {
-            if (record.summary) |text| summaryText(c, text);
-            toolActivity(c, p, records, i);
-        }
+        activityDetails(c, p, records);
+    }
+}
+
+fn activityDetails(c: *ui.Context, p: Palette, records: []const Message) void {
+    for (records, 0..) |record, i| {
+        if (record.summary) |text| summaryText(c, text);
+        toolActivity(c, p, records, i);
     }
 }
 
@@ -1019,13 +1023,41 @@ fn activityRow(c: *ui.Context, p: Palette, icon: []const u8, title: []const u8, 
     return state.open;
 }
 
-fn summaryBlock(c: *ui.Context, p: Palette, turn: usize, summary: []const u8, busy: bool) void {
+fn activeBlock(c: *ui.Context, p: Palette, t: *Thread, first: usize) void {
+    const chat = &t.chat;
+    const records = chat.history.items[first..];
+    const summary = chat.summary.items;
+    const pending = t.runtime.pendingApproval() != null or chat.stopping();
+    const busy = !pending and (chat.reply.items.len == 0 or chat.running_web != null or chat.running_command);
+    const label = if (!busy)
+        i18n.tr(if (summary.len != 0) .summary_label else .turn_activity)
+    else if (chat.running_web) |action|
+        i18n.tr(if (action.native) .native_search else if (action.search) .feed_web_search else .feed_web_fetch)
+    else if (chat.running_command)
+        i18n.tr(.running_command)
+    else
+        i18n.tr(if (summary.len != 0) .thinking_now else .preparing_reply);
+    const details = summary.len != 0 or for (records) |record| {
+        if (record.role == .tool or record.tool_calls != null or record.summary != null) break true;
+    } else false;
+    if (!details) {
+        if (busy) shimmer(c, label);
+        return;
+    }
+    ui.key(c, c.print("active-{d}", .{first}));
+    const group = ui.div(c).column().wFull().gap(5);
+    defer group.end();
+    if (!activityRow(c, p, "cpu", label, "", null, busy)) return;
+    activityDetails(c, p, records);
+    if (summary.len != 0) summaryText(c, summary);
+}
+
+fn summaryBlock(c: *ui.Context, p: Palette, turn: usize, summary: []const u8) void {
     if (summary.len == 0) return;
     ui.key(c, c.print("summary-{d}", .{turn}));
     const group = ui.div(c).column().wFull().gap(4);
     defer group.end();
-    if (!activityRow(c, p, "cpu", i18n.tr(if (busy) .thinking_now else .summary_label), "", null, busy)) return;
-    summaryText(c, summary);
+    if (activityRow(c, p, "cpu", i18n.tr(.summary_label), "", null, false)) summaryText(c, summary);
 }
 
 fn summaryText(c: *ui.Context, summary: []const u8) void {
@@ -1905,6 +1937,8 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     var outcome_index: usize = 0;
     while (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end <= first_visible) outcome_index += 1;
     var turn_start = first_visible;
+    const live = end == history.len and (t.chat.job != null or t.chat.reply.items.len != 0);
+    const live_start = @max(if (turns.len > 0) turns[turns.len - 1] else first_visible, if (t.chat.outcomes.last()) |o| o.end else 0);
     var activity_start = first_visible;
     for (history[first_visible..end], first_visible..) |m, index| {
         if (m.role == .user and index > turn_start) {
@@ -1913,13 +1947,13 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         }
         if (m.role == .user) activity_start = index;
         const next_outcome = if (outcome_index < t.chat.outcomes.items.len) t.chat.outcomes.items[outcome_index] else null;
-        const grouped = if (next_outcome) |o| o.end <= end and o.task != null and o.task.?.elapsed_ms != null else false;
+        const grouped = if (next_outcome) |o| o.end <= end and o.task != null and o.task.?.elapsed_ms != null else live and index >= live_start;
         const finishes = next_outcome != null and next_outcome.?.end == index + 1;
         const final_reply = finishes and m.role == .assistant and m.tool_calls == null;
         if (final_reply) elapsedRow(c, p, next_outcome.?, history[activity_start .. index + 1]);
         if (m.role != .tool) {
             if (!grouped) {
-                if (m.summary) |summary| summaryBlock(c, p, turn_start, summary, false);
+                if (m.summary) |summary| summaryBlock(c, p, turn_start, summary);
             }
             if (m.content.len != 0 or m.role == .user) {
                 ui.key(c, c.print("message-{d}", .{index}));
@@ -1991,23 +2025,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             ui.text(c, reason, .{ .size = 12, .color = if (outcome.kind == .failed) c.theme.danger else c.theme.muted, .wrap = true });
         }
     }
-    if (end == history.len and t.chat.job != null) {
-        const waiting = t.chat.reply.items.len == 0;
-        const tool_active = t.chat.running_web != null or t.chat.running_command;
-        const pending = t.runtime.pendingApproval() != null or t.chat.stopping();
-        const thinking = waiting and !pending and !tool_active and t.chat.summary.items.len != 0;
-        summaryBlock(c, p, turn_start, t.chat.summary.items, thinking);
-        if (!pending and !thinking and (waiting or tool_active)) {
-            const live = ui.div(c).row().wFull().h(26).itemsCenter().gap(7).clip();
-            defer live.end();
-            if (t.chat.running_web) |action| {
-                shimmer(c, i18n.tr(if (action.native) .native_search else if (action.search) .feed_web_search else .feed_web_fetch));
-                ui.text(c, Thread.preview(c, action.text), .{ .size = 13, .color = p.hint, .truncate = .middle });
-            } else {
-                shimmer(c, i18n.tr(if (t.chat.running_command) .running_command else .preparing_reply));
-            }
-        }
-    }
+    if (live) activeBlock(c, p, t, live_start);
     if (end == history.len and t.chat.reply.items.len > 0) replyBody(c, p, t.chat.reply.items);
     if (end != history.len or !t.runtime.isRunning(&t.chat)) {
         s.writtenFiles(c, t, turn_start, history[turn_start..end]);

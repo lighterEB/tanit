@@ -550,6 +550,7 @@ pub const strings = .{
     .task_under_second = Pair{ .zh_cn = "用时不到 1秒", .en = "Took less than 1s" },
     .task_activity = Pair{ .zh_cn = "模型请求 {d} 次 · 工具调用 {d} 次", .en = "Model requests · {d}    Tool calls · {d}" },
     .preparing_reply = Pair{ .zh_cn = "正在准备回复…", .en = "Preparing a reply…" },
+    .turn_activity = Pair{ .zh_cn = "执行过程", .en = "Activity" },
     .thinking_now = Pair{ .zh_cn = "思考中…", .en = "Thinking…" },
     .tool_arguments = Pair{ .zh_cn = "调用参数", .en = "Arguments" },
     .summary_label = Pair{ .zh_cn = "思考摘要", .en = "Reasoning summary" },

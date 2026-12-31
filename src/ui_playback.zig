@@ -52,18 +52,29 @@ test "timeline selection copies rendered words and full reply copies original Ma
         .{ .role = .assistant, .content = markdown, .summary = "示例摘要" },
     };
     try chat.history.ensureUnusedCapacity(a, records.len);
-    for (records) |record| chat.history.appendAssumeCapacity(try record.clone(a));
+    for (records[0..3]) |record| chat.history.appendAssumeCapacity(try record.clone(a));
+    try chat.reply.appendSlice(a, "正在输出正文");
+    try chat.summary.appendSlice(a, "示例摘要");
     var window: nanoui.ui.Tester = undefined;
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
     defer window.deinit();
     window.settle(1);
-    try std.testing.expect(!window.hasText("12:34") and !window.hasText("示例摘要"));
-    try clickControl(&window, i18n.tr(.feed_clock));
-    window.settle(0.1);
-    try std.testing.expect(window.hasText("12:34") and !window.hasText("示例摘要"));
+    try std.testing.expect(!hasControl(&window, i18n.tr(.feed_clock)) and !window.hasText("示例摘要"));
+    try std.testing.expect(window.hasText("正在输出正文"));
     try clickControl(&window, i18n.tr(.summary_label));
     window.settle(0.1);
-    try std.testing.expect(window.hasText("12:34") and window.hasText("示例摘要"));
+    try std.testing.expect(window.hasText("示例摘要") and !window.hasText("12:34"));
+    try clickControl(&window, i18n.tr(.feed_clock));
+    window.settle(0.1);
+    try std.testing.expect(window.hasText("12:34"));
+    try clickControl(&window, i18n.tr(.summary_label));
+    window.settle(0.1);
+    try std.testing.expect(!hasControl(&window, i18n.tr(.feed_clock)) and !window.hasText("12:34"));
+    chat.reply.clearRetainingCapacity();
+    chat.summary.clearRetainingCapacity();
+    chat.history.appendAssumeCapacity(try records[3].clone(a));
+    try chat.outcomes.append(a, .{ .end = records.len, .kind = .complete, .task = .{ .elapsed_ms = 251000, .requests = 2, .operations = 1 } });
+    window.settle(0.2);
     const reply = window.findText("Tanit 示例") orelse return error.MissingReply;
     window.doubleClick(reply.x + 8, reply.y + 8);
     window.settle(0.1);
@@ -71,8 +82,6 @@ test "timeline selection copies rendered words and full reply copies original Ma
     try std.testing.expectEqualStrings("Tanit", window.clipboard.items);
     try clickControl(&window, i18n.tr(.copied_markdown));
     try std.testing.expectEqualStrings(markdown, window.clipboard.items);
-
-    try chat.outcomes.append(a, .{ .end = records.len, .kind = .complete, .task = .{ .elapsed_ms = 251000, .requests = 2, .operations = 1 } });
     window.settle(0.2);
     const duration = window.findText("用时 4分钟 11秒") orelse return error.MissingDuration;
     try std.testing.expect(duration.y < window.findText("Tanit 示例").?.y and !window.hasText("示例摘要"));
