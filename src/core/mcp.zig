@@ -29,6 +29,8 @@ reader: Io.File.Reader,
 buffer: [limit]u8 = undefined,
 available: std.ArrayList([]const u8) = .empty,
 id: i64 = 0,
+list_changed: bool = false,
+refresh_failed: bool = false,
 
 fn contains(items: []const []const u8, value: []const u8) bool {
     for (items) |item| if (std.mem.eql(u8, item, value)) return true;
@@ -205,6 +207,7 @@ fn run(self: *Client, tmp: Allocator, params: ?[]const u8) !Result {
         return err;
     };
     const result = try task.await(io);
+    if (self.refresh_failed) self.disconnect();
     try io.checkCancel();
     return result;
 }
@@ -223,6 +226,14 @@ fn exchange(self: *Client, tmp: Allocator, params: ?[]const u8, done: *Io.Event)
             if (i != 0) try text.append(tmp, '\n');
             try text.appendSlice(tmp, (try field(block, "text", .string)).string);
         }
+        // Never replay a completed call. Refresh only the advertised names and
+        // drop the connection if the new list cannot be validated.
+        if (self.list_changed) {
+            self.refreshNames(tmp, &budget) catch |err| switch (err) {
+                error.Canceled, error.OutOfMemory => return err,
+                else => self.refresh_failed = true,
+            };
+        }
         return .{ .text = text.items, .failed = failed.bool };
     }
     const init = try self.request(tmp, &budget, "initialize", try std.json.Stringify.valueAlloc(tmp, .{
@@ -239,9 +250,17 @@ fn exchange(self: *Client, tmp: Allocator, params: ?[]const u8, done: *Io.Event)
     if (self.http) |*http| {
         try http.notify(initialized);
     } else try self.child.stdin.?.writeStreamingAll(self.io, initialized);
+    try self.refreshNames(tmp, &budget);
+    return .{ .text = "", .failed = false };
+}
+
+fn refreshNames(self: *Client, tmp: Allocator, budget: *usize) !void {
+    self.list_changed = false;
+    for (self.available.items) |name| self.allocator.free(name);
+    self.available.clearRetainingCapacity();
     var page: []const u8 = "{}";
     for (0..64) |_| {
-        const list = try self.request(tmp, &budget, "tools/list", page);
+        const list = try self.request(tmp, budget, "tools/list", page);
         const tools = try field(list, "tools", .array);
         for (tools.array.items) |tool| {
             const name = (try field(tool, "name", .string)).string;
@@ -251,7 +270,7 @@ fn exchange(self: *Client, tmp: Allocator, params: ?[]const u8, done: *Io.Event)
             try self.available.ensureUnusedCapacity(self.allocator, 1);
             self.available.appendAssumeCapacity(try self.allocator.dupe(u8, name));
         }
-        const cursor = list.object.get("nextCursor") orelse return .{ .text = "", .failed = false };
+        const cursor = list.object.get("nextCursor") orelse return;
         if (cursor != .string) return error.InvalidFrame;
         page = try std.json.Stringify.valueAlloc(tmp, .{ .cursor = cursor.string }, .{});
     }
@@ -314,6 +333,7 @@ fn parseReply(self: *Client, tmp: Allocator, line: []const u8) !?Value {
         if (notification != .string or !std.mem.startsWith(u8, notification.string, "notifications/") or
             obj.contains("id") or obj.contains("result") or obj.contains("error")) return error.InvalidFrame;
         if (obj.contains("params")) _ = try field(msg, "params", .object);
+        if (std.mem.eql(u8, notification.string, "notifications/tools/list_changed")) self.list_changed = true;
         return null;
     }
     if ((try field(msg, "id", .integer)).integer != self.id) return error.MismatchedId;

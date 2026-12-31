@@ -459,16 +459,18 @@ fn mcpTab(
         return;
     }
     if (chat.mcp) |client| {
-        if (client.connected()) {
+        if (controller.isRunning(chat) or client.connected()) {
             const box = ui.div(c).column().wFull().p(10).gap(6).rounded(9).bg(p.inset).border(p.divider);
             ui.text(c, i18n.fmt(c, .mcp_connected, .{controller.mcp_name orelse "MCP"}), .{ .size = 12.5, .weight = .semibold });
-            const names = client.names();
-            if (names.len == 0) {
-                ui.text(c, i18n.tr(.no_allowed_tools), .{ .size = 12, .color = p.hint });
-            } else {
-                for (names) |name| ui.text(c, c.print("• {s}", .{name}), .{ .size = 12, .mono = true, .color = c.theme.muted });
+            if (!controller.isRunning(chat)) {
+                const names = client.names();
+                if (names.len == 0) {
+                    ui.text(c, i18n.tr(.no_allowed_tools), .{ .size = 12, .color = p.hint });
+                } else {
+                    for (names) |name| ui.text(c, c.print("• {s}", .{name}), .{ .size = 12, .mono = true, .color = c.theme.muted });
+                }
             }
-            if (ui.button(c, i18n.tr(.disconnect), .{ .variant = .secondary, .size = 12 }).clicked) {
+            if (ui.button(c, i18n.tr(.disconnect), .{ .variant = .secondary, .size = 12, .disabled = controller.isRunning(chat) }).clicked) {
                 controller.disconnectMcp(chat);
                 s.setNotice(i18n.Key.disconnected, false);
             }

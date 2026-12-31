@@ -91,6 +91,10 @@ const McpConnectJob = struct {
 
     fn destroy(job: *McpConnectJob) void {
         job.task.await(job.io);
+        job.release();
+    }
+
+    fn release(job: *McpConnectJob) void {
         if (job.client) |client| client.close();
         std.crypto.secureZero(u8, job.token);
         job.network.wipeSnapshot();
@@ -110,9 +114,9 @@ tracking: Changes.Tracking,
 manager: ?*Manager = null,
 brief: Brief = .{},
 role: ?[]u8 = null,
-mcp_name: ?[]u8 = null,
+mcp_name: ?[]const u8 = null,
 mcp_config: ?Mcp.Config = null,
-mcp_arena: std.heap.ArenaAllocator,
+mcp_connection: ?*McpConnectJob = null,
 mcp_owns_tool_model: bool = false,
 workflow_arena: std.heap.ArenaAllocator,
 runner: ?Turn.Runner = null,
@@ -134,7 +138,6 @@ pub fn init(a: Allocator, io: Io, project: []const u8, home: ?[]const u8, env: c
         .permissions = .{ .allocator = a, .root = project },
         .skills = Skills.init(a, io, project, home),
         .tracking = .{ .arena = .init(a) },
-        .mcp_arena = .init(a),
         .workflow_arena = .init(a),
     };
 }
@@ -161,8 +164,6 @@ pub fn deinit(self: *Controller, chat: *Chat) void {
     self.tracking.deinit();
     self.brief.deinit(self.allocator);
     if (self.role) |name| self.allocator.free(name);
-    if (self.mcp_name) |name| self.allocator.free(name);
-    self.mcp_arena.deinit();
     self.workflow_arena.deinit();
 }
 
@@ -172,6 +173,8 @@ pub fn syncProject(self: *Controller, chat: *Chat) void {
     self.skills.roots.project = chat.project;
     if (!changed) return;
     self.permissions.setMode(.ask);
+    self.skills.clear();
+    self.disconnectMcp(chat);
     self.tracking.deinit();
     self.tracking = .{ .arena = .init(self.allocator) };
     if (self.manager) |m| {
@@ -243,6 +246,7 @@ pub fn startMcpConnect(
     if (chat.toolRoot().len == 0) return error.MissingProject;
     if (cfg.token_env != null and (token.len == 0 or token.len > 4096 or std.mem.eql(u8, token, chat.config.key)))
         return error.MissingServiceToken;
+    self.syncProject(chat);
     self.disconnectMcp(chat);
     self.mcp_error = null;
     const job = try self.allocator.create(McpConnectJob);
@@ -284,18 +288,16 @@ pub fn startMcpConnect(
 }
 
 pub fn disconnectMcp(self: *Controller, chat: *Chat) void {
-    if (chat.mcp) |client| client.close();
+    if (self.runner != null or chat.job != null) return;
     chat.mcp = null;
     if (self.mcp_owns_tool_model) {
         chat.config.tool_model = "";
         self.mcp_owns_tool_model = false;
     }
-    if (self.mcp_name) |old| {
-        self.allocator.free(old);
-        self.mcp_name = null;
-    }
+    self.mcp_name = null;
     self.mcp_config = null;
-    _ = self.mcp_arena.reset(.retain_capacity);
+    if (self.mcp_connection) |job| job.release();
+    self.mcp_connection = null;
 }
 
 fn finishMcpJob(self: *Controller, chat: *Chat) void {
@@ -303,41 +305,20 @@ fn finishMcpJob(self: *Controller, chat: *Chat) void {
     if (!job.done.isSet()) return;
     self.mcp_job = null;
     job.task.await(self.io);
-    defer {
-        std.crypto.secureZero(u8, job.token);
-        job.network.wipeSnapshot();
-        job.arena.deinit();
-        self.allocator.destroy(job);
-    }
-    if (job.failure) |err| {
-        if (job.client) |client| client.close();
-        self.mcp_error = err;
+    if (job.client == null or job.failure != null or !std.mem.eql(u8, job.project, chat.toolRoot())) {
+        self.mcp_error = job.failure orelse error.ServiceConnectFailed;
+        job.release();
         return;
     }
-    const client = job.client orelse {
-        self.mcp_error = error.ServiceConnectFailed;
-        return;
-    };
+    // Both transports borrow configuration and HTTP also borrows the proxy
+    // snapshot. Keep the owning arena alive until after Client.close().
+    self.mcp_connection = job;
     self.mcp_error = null;
-    if (chat.config.tool_model.len == 0) self.mcp_owns_tool_model = true;
-    chat.mcp = client;
-    self.mcp_name = self.allocator.dupe(u8, job.name) catch null;
-    _ = self.mcp_arena.reset(.retain_capacity);
-    const ma = self.mcp_arena.allocator();
-    if (self.mcp_owns_tool_model) {
-        chat.config.tool_model = ma.dupe(u8, job.model) catch "";
-    }
-    const allowed_tools = ma.alloc([]const u8, job.cfg.tools.len) catch return;
-    for (job.cfg.tools, allowed_tools) |src, *dst| dst.* = ma.dupe(u8, src) catch return;
-    const argv = ma.alloc([]const u8, job.cfg.argv.len) catch return;
-    for (job.cfg.argv, argv) |src, *dst| dst.* = ma.dupe(u8, src) catch return;
-    self.mcp_config = .{
-        .argv = argv,
-        .url = if (job.cfg.url) |u| ma.dupe(u8, u) catch null else null,
-        .token_env = if (job.cfg.token_env) |t| ma.dupe(u8, t) catch null else null,
-        .tools = allowed_tools,
-        .timeout = job.cfg.timeout,
-    };
+    self.mcp_name = job.name;
+    self.mcp_config = job.cfg;
+    chat.mcp = job.client;
+    self.mcp_owns_tool_model = chat.config.tool_model.len == 0;
+    if (self.mcp_owns_tool_model) chat.config.tool_model = job.model;
 }
 
 fn startBaselineJob(self: *Controller, chat: *const Chat) !void {
@@ -384,7 +365,7 @@ fn sink(self: *Controller) Turn.EventSink {
 }
 
 pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []const u8, mode: Turn.Mode) !void {
-    if (self.isRunning(chat)) return error.Busy;
+    if (self.isRunning(chat) or self.mcpConnecting()) return error.Busy;
     self.syncProject(chat);
     const trimmed_model = std.mem.trim(u8, model, " \t\r\n");
     self.skills.allowed = null;

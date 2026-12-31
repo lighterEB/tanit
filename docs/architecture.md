@@ -141,6 +141,9 @@ bounded and correlated. A session ID stays in memory for subsequent requests and
 and deadline. Calls run serially on the worker. The CLI joins active work before releasing the client. MCP uses the
 existing command-side invalidation and cost boundary, but its eligibility is independent of shell access. Check grants
 never approve MCP. Only the intersection of configured and advertised names reaches the model via `mcp_call`.
+The desktop retains the connection configuration until the client closes. A tools list change notification
+during a call triggers a filtered refresh before the next operation. Refresh failure closes the connection
+without replaying the completed operation.
 
 For persistent CLI turns, a published tool pair blocks the next request until the host saves the checkpoint.
 On shutdown the host sets the stop flag and wakes that barrier under the publication mutex. The worker still

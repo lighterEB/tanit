@@ -74,7 +74,8 @@ class Peer(BaseHTTPRequestHandler):
             assert 'id' not in msg
             return self.reply(status=200 if mode == 'bad-ack' else 202)
         if method == 'tools/list':
-            result = dict(tools=[dict(name=name, inputSchema=dict(type='object')) for name in ('echo', 'hidden')])
+            names = ('hidden',) if 'tools/call' in requests else ('echo', 'hidden')
+            result = dict(tools=[dict(name=name, inputSchema=dict(type='object')) for name in names])
         else:
             assert method == 'tools/call' and msg['params'] == dict(name='echo', arguments=dict(text='hi'))
             result = dict(content=[dict(type='text', text='peer:hi')])
@@ -85,6 +86,8 @@ class Peer(BaseHTTPRequestHandler):
         def chunk(data):
             self.wfile.write(b'%x\r\n' % len(data) + data + b'\r\n')
         chunk(b': heartbeat\r\n\r\ndata: {"jsonrpc":"2.0","method":"notifications/message"}\n\n')
+        if method == 'tools/call':
+            chunk(b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n')
         if mode == 'timeout':
             time.sleep(4)
             return
@@ -144,9 +147,10 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert 'hidden' not in interact('/mcp tools')
         interact('hello', True)
         assert json.loads(models[-1]['messages'][-1]['content']) == dict(status='success', text='peer:hi')
+        assert '[]' in interact('/mcp tools')
         interact('/mcp disconnect')
         init = ['initialize', 'notifications/initialized', 'tools/list']
-        assert requests == init + ['tools/call', 'DELETE'], requests
+        assert requests == init + ['tools/call', 'tools/list', 'DELETE'], requests
         for secret in (token, sid):
             assert secret not in str(models) and secret not in session.read_text()
         for mode in ('redirect', 'bad-ack', 'wrong-id', 'oversize', 'timeout'):

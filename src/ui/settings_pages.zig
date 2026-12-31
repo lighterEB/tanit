@@ -194,7 +194,7 @@ fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
                 if (i > 0) controls.divider(c, p);
                 const row = Settings.rowInfo(c, name, "");
                 defer row.end();
-                if (thread.chat.mcp) |client| if (client.connected() and std.mem.eql(u8, controller.mcp_name orelse "", name)) badge(c, p, tr(.mcp_online));
+                if (thread.chat.mcp) |client| if ((controller.isRunning(&thread.chat) or client.connected()) and std.mem.eql(u8, controller.mcp_name orelse "", name)) badge(c, p, tr(.mcp_online));
             }
         },
         else => unreachable,
