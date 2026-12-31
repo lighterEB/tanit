@@ -103,15 +103,21 @@ For hands-on verification, repeat the silent-stream scenario with an interactive
 
 ## UI checks
 
-After `zig build package`, run `python3 tests/desktop_languages.py OUTPUT_DIR` on macOS or `python tests/desktop_languages.py OUTPUT_DIR` on Windows. The packaged app uses disposable profiles and renders both themes in both languages. Check restart, draft retention and fallback from an unknown preference. `TANIT_UI_LANGUAGE=zh-CN` or `en` overrides the detected system language for playback only when the saved choice is `auto`. Existing Chinese selectors set it explicitly. Test actual system language detection separately without this variable.
+Push and pull request CI runs `zig build test -Dui-playback=false`. It checks input and send behavior, authorization choices, model selection, language switching, search and session recovery alongside the core and CLI suites. Keep assertions about what users can do and what survives restart in this path. Prefer keyboard commands, accessibility actions and saved results. Use catalog keys for localized controls and pin the fixture locale. Keep exact strings for user content and protocol values.
 
-Run the [format, build, and test commands](../README.md#development-commands), then capture a scripted text input check in a disposable profile set to Simplified Chinese:
+Run `zig build test` or start CI manually to include `src/ui_playback.zig`. This also exercises specific navigation paths, pointer interaction, scrolling and geometry. Use it when changing those surfaces. A failed interaction needs investigation before changing a selector or expected result. Keep failures visible. `zig build compile-tests` builds the full suite without running it.
+
+After `zig build` and `zig build package`, `tests/package.py` uses NanoUI shortcuts to create an unsent draft and continue editing it in the packaged app. It verifies that an unknown language preference falls back to automatic, the draft survives and nothing is sent. Language switching and preference persistence are covered by the Zig suite.
+
+Capture screenshots on demand with NanoUI. Use a disposable profile without credentials. For example, on macOS from a clean shell:
 
 ```sh
-TANIT_UI_LANGUAGE=zh-CN zig build run -- --nanoui-snapshot=zig-out/input.png '--nanoui-script=click: 输入消息，点击 + 或键入 / @ 调用命令、技能、MCP 与文件…;type:你好;mods:shift;key:enter;mods:;type:Tanit'
+profile=$(mktemp -d)
+HOME="$profile" TANIT_UI_LANGUAGE=en zig-out/bin/tanit-desktop --nanoui-snapshot=zig-out/english.png
+HOME="$profile" TANIT_UI_LANGUAGE=zh-CN zig-out/bin/tanit-desktop --nanoui-dark --nanoui-snapshot=zig-out/chinese-dark.png
 ```
 
-Inspect `zig-out/input.png` for focus, layout, and rendering of both Chinese and Latin text. The script targets the Simplified Chinese placeholder including its leading U+2002 space. It does not exercise an input method's candidate list.
+On Windows, set `APPDATA` to the disposable directory and use `zig-out/bin/tanit-desktop.exe`. Inspect the changed surfaces in both themes and languages. Check system detection separately with `TANIT_UI_LANGUAGE` unset. Use `--nanoui-script` with a snapshot for offscreen input or `--nanoui-play` on macOS for real-window playback.
 
 On each target platform, manually check Chinese text composition and candidate selection, window resizing, and shutdown. Verify the app icon in the macOS Dock or Windows taskbar and title bar when testing icon integration. Record native results separately in the [verification log](progress.md).
 

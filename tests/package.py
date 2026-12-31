@@ -44,13 +44,23 @@ def check_windows(folder):
 def check_draft(binary, packaged):
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('TANIT_', 'NANOUI_'))}
-        env.update(TANIT_UI_LANGUAGE='zh-CN', APPDATA=home, HOME=home)
+        env.update(APPDATA=home, HOME=home)
         session = Path(home) / ('Tanit' if os.name == 'nt' else 'Library/Application Support/Tanit') / 'sessions.json'
-        script = 'click:\u2002输入消息，点击 + 或键入 / @ 调用命令、技能、MCP 与文件…;type:打包验证'
-        for app, steps in [(binary, script), (packaged, 'click:打包验证;chord:cmd+,;click:常规;key:escape')]:
+        # New chat focuses the unsent draft, including after a restart.
+        for app, steps, expected in [
+            (binary, 'chord:cmd+n;type:打包验证', '打包验证'),
+            (packaged, 'chord:cmd+n;key:end;type:OK', '打包验证OK'),
+        ]:
             subprocess.run([app, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + steps],
                            env=env, check=True, timeout=12)
-            assert json.loads(session.read_text(encoding='utf-8'))['threads'][0]['draft'] == '打包验证'
+            saved = json.loads(session.read_text(encoding='utf-8'))
+            thread, = saved['threads']
+            assert thread['draft'] == expected and not thread['messages']
+            assert saved['language'] == 'auto' and not session.with_name('settings.json').exists()
+            if app == binary:
+                # The packaged app must recover an unknown preference without losing the draft.
+                saved['language'] = 'future-locale'
+                session.write_text(json.dumps(saved), encoding='utf-8')
 
 
 if os.name == 'nt':

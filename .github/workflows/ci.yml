@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Manual runs include layout-sensitive desktop interactions.
+env:
+  UI_PLAYBACK: ${{ github.event_name == 'workflow_dispatch' }}
+
 jobs:
   macos:
     runs-on: macos-15
@@ -23,8 +27,8 @@ jobs:
           git diff --check
       - name: Build native desktop and CLI
         run: zig build
-      - name: Run Zig unit tests
-        run: zig build test --summary all
+      - name: Run Zig tests
+        run: zig build test -Dui-playback="$UI_PLAYBACK" --summary all
       - name: Package and verify macOS app
         run: |
           zig build package
@@ -36,8 +40,6 @@ jobs:
           zig build package -Dtarget=x86_64-windows --prefix zig-out/windows
       - name: Verify macOS bundle and Windows PE package
         run: python3 tests/package.py zig-out/windows/Tanit
-      - name: Verify language switching and capture both themes in each locale
-        run: python3 tests/desktop_languages.py ci-artifacts
       - name: Run headless CLI and transport suites
         run: |
           python3 tests/cli.py
@@ -50,13 +52,12 @@ jobs:
           python3 tests/cli_policy.py
           python3 tests/mcp_http.py
           python3 tests/benchmark.py --suite standard
-      - name: Upload macOS snapshots and app bundles
+      - name: Upload macOS app bundles
         uses: actions/upload-artifact@v4
         with:
           name: macos-ci-artifacts
           retention-days: 7
           path: |
-            ci-artifacts/
             zig-out/Tanit.app
             zig-out/intel/Tanit.app
 
@@ -76,18 +77,14 @@ jobs:
         run: zig fmt --check build.zig build.zig.zon src
       - name: Build headless CLI
         run: zig build -Dheadless=true
-      - name: Run core, runtime and CLI tests
-        run: zig build test-core -Dheadless=true --summary all
       - name: Build desktop, run tests and package
         shell: bash
         run: |
           zig build
-          zig build test --summary all
+          zig build test -Dui-playback="$UI_PLAYBACK" --summary all
           zig build package
       - name: Verify Windows package and retained draft
         run: python tests/package.py zig-out/Tanit
-      - name: Verify language switching and capture both themes in each locale
-        run: python tests/desktop_languages.py ci-artifacts
       - name: Run cross-platform CLI suites
         shell: bash
         run: |
@@ -95,11 +92,9 @@ jobs:
           python tests/cli_turns.py
           python tests/cli_agents.py
           python tests/benchmark.py --suite standard
-      - name: Upload Windows snapshots and package
+      - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
           name: windows-ci-artifacts
           retention-days: 7
-          path: |
-            ci-artifacts/
-            zig-out/Tanit
+          path: zig-out/Tanit
