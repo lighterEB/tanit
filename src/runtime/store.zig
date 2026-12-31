@@ -15,6 +15,7 @@ const Thread = struct {
     origin: ?[32]u8 = null,
     project: []const u8 = "",
     chat_dir_id: ?[16]u8 = null,
+    permission_mode: @import("../core/permissions.zig").Mode = .ask,
     visited: i64 = 0,
     role: ?[]const u8 = null,
     brief: ?[]const Brief.Entry = null,
@@ -166,6 +167,10 @@ pub fn restore(s: *Store, app: anytype) !void {
             if (@hasField(@TypeOf(app.*), "storage_warning")) app.storage_warning = .remote_detached;
         } else current.chat.project = try s.a.dupe(u8, t.project);
         current.runtime.syncProject(&current.chat);
+        // Restore only after binding the original tool root. New roots start in Ask mode.
+        if (!detached and (t.project.len != 0 or t.chat_dir_id != null)) {
+            current.runtime.permissions.setMode(t.permission_mode);
+        }
         current.visited = t.visited;
         if (@hasField(@TypeOf(current.*), "archived")) current.archived = t.archived;
         if (t.role) |name| current.runtime.role = try s.a.dupe(u8, name);
@@ -236,6 +241,7 @@ fn revision(app: anytype) u64 {
         std.hash.autoHash(&hash, t.visited);
         if (@hasField(@TypeOf(t.*), "archived")) std.hash.autoHash(&hash, t.archived);
         hash.update(t.chat.project);
+        std.hash.autoHash(&hash, t.runtime.permissions.mode);
         if (t.runtime.role) |r| hash.update(r);
         std.hash.autoHash(&hash, t.runtime.brief.entries.items.len);
         std.hash.autoHash(&hash, t.runtime.tracking.base != null);
@@ -327,6 +333,7 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
             .origin = chat.origin,
             .project = try a.dupe(u8, chat.project),
             .chat_dir_id = if (chat.project.len == 0) chat.chat_dir_id else null,
+            .permission_mode = t.runtime.permissions.mode,
             .visited = t.visited,
             .role = if (t.runtime.role) |r| try a.dupe(u8, r) else null,
             .brief = brief_copy,
