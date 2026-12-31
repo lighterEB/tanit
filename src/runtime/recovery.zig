@@ -62,7 +62,9 @@ fn previousContent(a: Allocator, earlier: []const Message, req: tools.Request) !
         const result = earlier[i];
         if (result.role == .user) return error.UnknownBaseline;
         if (result.role != .tool) continue;
-        const call = earlier[i - 1].tool_calls.?[0];
+        const calls = earlier[i - 1].tool_calls orelse return error.InvalidRecord;
+        if (calls.len != 1 or earlier[i - 1].role != .assistant or !std.mem.eql(u8, calls[0].id, result.tool_call_id orelse return error.InvalidRecord)) return error.InvalidRecord;
+        const call = calls[0];
         if (call.function.arguments.len > 128 * 1024) return error.InvalidRecord;
         const op = try tools.Request.parse(a, call);
         if (op.kind == .command) return error.UnknownBaseline;

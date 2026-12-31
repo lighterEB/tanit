@@ -20,6 +20,18 @@ pub const Entry = struct {
 };
 pub const Stamp = struct { size: u64, mtime: i96 };
 
+pub fn cloneBaseline(a: std.mem.Allocator, base: Baseline) !Baseline {
+    const entries = try a.alloc(Entry, base.entries.len);
+    for (base.entries, entries) |src, *dst| {
+        dst.* = .{
+            .path = try a.dupe(u8, src.path),
+            .xy = src.xy,
+            .stamp = src.stamp,
+        };
+    }
+    return .{ .source = base.source, .entries = entries, .limited = base.limited };
+}
+
 pub fn checkPath(path: []const u8) !void {
     try workspace.validate(path);
     var parts = std.mem.splitScalar(u8, path, '/');

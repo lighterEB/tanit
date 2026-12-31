@@ -347,7 +347,8 @@ fn finishBaselineJob(self: *Controller) void {
     job.task.await(self.io);
     self.tracking.arena.deinit();
     self.tracking.arena = job.arena;
-    self.tracking.base = job.base;
+    self.tracking.base = job.base orelse .{ .source = .unavailable };
+    self.checkpoint_urgent = true;
     self.allocator.destroy(job);
 }
 
@@ -423,11 +424,6 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
     chat.compact_results = self.compact_results;
     chat.manager = if (self.background) self.manager else null;
     const continuing = mode == .continuation or mode == .handoff;
-    if (self.track_changes and !continuing and chat.project.len != 0) {
-        self.startBaselineJob(chat) catch |err| {
-            std.log.err("Baseline capture start failed: {t}", .{err});
-        };
-    }
     const turn: Turn = .{
         .chat = chat,
         .policy = .{
@@ -453,6 +449,18 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
         chat.failure = err;
         return err;
     };
+    // Tool execution waits for the host to approve. Capture the initial state
+    // after a successful send and before polling can grant the first operation.
+    if (!continuing) {
+        self.tracking.deinit();
+        self.tracking = .{ .arena = .init(self.allocator) };
+        if (self.track_changes and chat.project.len != 0) {
+            self.startBaselineJob(chat) catch |err| {
+                std.log.err("Baseline capture start failed: {t}", .{err});
+                self.tracking.base = .{ .source = .unavailable };
+            };
+        }
+    }
     self.runner = runner;
     self.last_phase = null;
 }
@@ -461,6 +469,7 @@ pub fn poll(self: *Controller, chat: *Chat) !bool {
     self.finishBaselineJob();
     self.finishMcpJob(chat);
     if (self.runner) |*runner| {
+        runner.hold_approvals = self.baseline_job != null;
         const st = runner.poll(self.sink()) catch |err| {
             runner.cancel();
             chat.finish() catch {};
@@ -523,7 +532,7 @@ pub fn shutdown(self: *Controller, chat: *Chat) !void {
 }
 
 pub fn isRunning(self: *const Controller, chat: *const Chat) bool {
-    return self.runner != null or chat.job != null;
+    return self.runner != null or chat.job != null or self.baseline_job != null;
 }
 
 pub fn canResume(self: *const Controller, chat: *const Chat) bool {
@@ -618,10 +627,12 @@ test "controller enforces role ceilings, clears queued skills and auto-approves 
 
     var server_task = try io.concurrent(fixture.serve, .{&listener});
     defer server_task.cancel(io) catch {};
+    ctrl.track_changes = true;
     try ctrl.startTurn(&chat, "m1", "读两次", .normal);
     var approvals: usize = 0;
     while (try ctrl.poll(&chat)) {
         if (ctrl.pendingApproval()) |req| {
+            try std.testing.expect(ctrl.tracking.base.?.source == .files);
             approvals += 1;
             try ctrl.grantReadAndApprove(&chat, req.round, .task);
         } else {

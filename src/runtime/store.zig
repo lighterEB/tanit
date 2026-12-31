@@ -178,7 +178,7 @@ pub fn restore(s: *Store, app: anytype) !void {
             for (entries) |entry| try current.runtime.brief.add(s.a, entry, false);
         }
         if (t.changes) |base| {
-            if (!detached) current.runtime.tracking.base = try cloneBaseline(current.runtime.tracking.arena.allocator(), base);
+            if (!detached) current.runtime.tracking.base = try changes.cloneBaseline(current.runtime.tracking.arena.allocator(), base);
         }
         current.draft.set(t.draft);
         if (current.draft.text().len != t.draft.len) return error.OutOfMemory;
@@ -211,18 +211,6 @@ pub fn restore(s: *Store, app: anytype) !void {
     app.send_modified = data.send_modified;
     app.language = @import("../i18n.zig").Language.parse(data.language);
     s.last = revision(app);
-}
-
-fn cloneBaseline(a: std.mem.Allocator, base: changes.Baseline) !changes.Baseline {
-    const entries = try a.alloc(changes.Entry, base.entries.len);
-    for (base.entries, entries) |src, *dst| {
-        dst.* = .{
-            .path = try a.dupe(u8, src.path),
-            .xy = src.xy,
-            .stamp = src.stamp,
-        };
-    }
-    return .{ .source = base.source, .entries = entries, .limited = base.limited };
 }
 
 // Completed messages are immutable. Do not rehash their contents on every frame.
@@ -337,7 +325,7 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
             .visited = t.visited,
             .role = if (t.runtime.role) |r| try a.dupe(u8, r) else null,
             .brief = brief_copy,
-            .changes = if (t.runtime.tracking.base) |b| try cloneBaseline(a, b) else null,
+            .changes = if (t.runtime.tracking.base) |b| try changes.cloneBaseline(a, b) else null,
             .draft = try a.dupe(u8, t.draft.text()),
             .model = if (@hasField(@TypeOf(t.*), "selected_model") and t.selected_model.text().len > 0) try a.dupe(u8, t.selected_model.text()) else null,
             .provider_origin = if (@hasField(@TypeOf(t.*), "pending_provider") and t.pending_provider != null) t.pending_provider else if (@hasField(@TypeOf(t.*), "provider_endpoint") and chat.origin == null and t.provider_endpoint.text().len > 0) blk: {

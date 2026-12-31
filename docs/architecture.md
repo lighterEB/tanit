@@ -181,6 +181,9 @@ only the approved check is eligible until it exits 1. A later successful check i
 
 With CLI `--compact-results`, when older turns cannot free enough space, rebuild the outbound current turn from its original tool pairs. Reserve the user message, assistant calls and small results before sharing space among larger results. Mark omitted UTF-8 bytes and retain the full local transcript. `compacted_results` counts affected results per JSONL request. The budget applies to canonical encoded messages, not the protocol-specific HTTP body.
 
+For tracked desktop turns, baseline capture starts after dispatch and gates approval while streaming
+and cancellation remain active. Background reviews own a snapshot of the latest task evidence.
+
 Edits require an approved read of that path in this turn, one nonempty unique match, a writable regular file with a single link and the same bytes immediately before replacement. A save consumes that path's baseline; commands invalidate all baselines. No multi-file transaction or rollback is promised. Creates use atomic no-clobber publication. Writes exclude `.git` components. Atomic replacement is not compare-and-swap: external writers can still race the final rename and extended attributes are not preserved. Use trusted projects only.
 CLI multi-edits match all 2–8 original spans independently before one save. A line-range read of up to 64 KiB
 from a file up to 4 MiB invalidates that path's baseline, even if the selected lines cover the entire file.

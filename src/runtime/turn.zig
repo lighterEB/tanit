@@ -229,6 +229,7 @@ pub const Runner = struct {
     cursor: Cursor,
     last_history_len: usize,
     awaiting_checkpoint: bool = false,
+    hold_approvals: bool = false,
     approval: ?agent.Approval = null,
     timed_out: bool = false,
     defer_end: bool = false,
@@ -317,6 +318,7 @@ pub const Runner = struct {
         if (chat.job != null) {
             if (!chat.stopping()) {
                 if (chat.approval) |approval| {
+                    if (self.hold_approvals) return .running;
                     if (self.approval == null or self.approval.?.round != approval.round) {
                         try sink.emit(.{ .tool_request = .{
                             .round = self.cursor.round,

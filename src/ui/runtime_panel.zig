@@ -49,6 +49,25 @@ const Load = struct {
     change_report: runtime.Changes.Report = .{},
     recovery_summary: runtime.Recovery.Summary = .{},
 
+    // The next turn can replace both the baseline and the history buffer.
+    fn prepareReport(l: *Load, chat: *const Chat, controller: *Controller) !void {
+        const a = l.arena.allocator();
+        const snapshot = try a.create(Chat);
+        snapshot.* = .{ .io = l.io, .allocator = a, .config = .{ .endpoint = "", .key = "" } };
+        snapshot.command_env.system_root = l.system_root;
+        l.chat = snapshot;
+        if (l.kind == .changes_report) {
+            if (controller.tracking.base) |base| l.baseline = try @import("../core/changes.zig").cloneBaseline(a, base);
+        }
+        var last = chat.outcomes.last() orelse return;
+        const start = Chat.Outcome.continuationStart(chat.outcomes.items);
+        const messages = chat.history.items[start..last.end];
+        try snapshot.history.ensureTotalCapacity(a, messages.len);
+        for (messages) |m| snapshot.history.appendAssumeCapacity(try m.clone(a));
+        last.end = messages.len;
+        try snapshot.outcomes.append(a, last);
+    }
+
     fn run(l: *Load) void {
         defer l.done.set(l.io);
         const a = l.arena.allocator();
@@ -206,8 +225,6 @@ fn startLoad(s: *Panel, c: *ui.Context, chat: *Chat, controller: *Controller, ki
         .home = undefined,
         .system_root = chat.command_env.system_root,
         .project = undefined,
-        .chat = if (kind == .changes_report or kind == .recovery_report) chat else null,
-        .baseline = if (kind == .changes_report) controller.tracking.base else null,
         .manager = if (kind == .job_output) controller.manager else null,
         .job_id = job_id,
     };
@@ -219,6 +236,13 @@ fn startLoad(s: *Panel, c: *ui.Context, chat: *Chat, controller: *Controller, ki
     };
     l.home = if (controller.home) |h| (a.dupe(u8, h) catch null) else null;
     l.project = a.dupe(u8, chat.project) catch "";
+    if (kind == .changes_report or kind == .recovery_report) {
+        l.prepareReport(chat, controller) catch {
+            l.arena.deinit();
+            chat.allocator.destroy(l);
+            return s.setNotice(.load_memory, true);
+        };
+    }
     l.task = chat.io.concurrent(Load.run, .{l}) catch {
         l.arena.deinit();
         chat.allocator.destroy(l);
