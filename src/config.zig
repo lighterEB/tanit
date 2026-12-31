@@ -652,3 +652,60 @@ test "profile model specs round-trip, handle missing keys and map capabilities" 
     defer cat_rem0.deinit(a);
     try std.testing.expectEqual(@as(usize, 0), cat_rem0.active.endpoint.len);
 }
+
+test "credentials file persists keys separately with 0600 mode and cleans up on remove" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buf[0..try tmp.dir.realPath(io, &buf)];
+    const settings_path = try std.fs.path.join(a, &.{ root, "settings.json" });
+    defer a.free(settings_path);
+    const key = "fixture-key";
+    const p = try Profile.init(a, "https://api.example.com/v1/chat/completions", "m-sec", key);
+    defer p.deinit(a);
+
+    var empty: Catalog = .{ .active = try Profile.init(a, "", "", "") };
+    defer empty.deinit(a);
+    var saved = try empty.candidate(a, null, p, false, .{});
+    defer saved.deinit(a);
+    try saved.save(a, io, settings_path);
+
+    const settings_bytes = try tmp.dir.readFileAlloc(io, "settings.json", a, .limited(storage.limit));
+    defer a.free(settings_bytes);
+    try std.testing.expect(std.mem.find(u8, settings_bytes, key) == null);
+
+    const cred_bytes = try tmp.dir.readFileAlloc(io, "credentials.json", a, .limited(storage.credentials_limit));
+    defer a.free(cred_bytes);
+    try std.testing.expect(std.mem.find(u8, cred_bytes, key) != null);
+    try std.testing.expect(std.mem.find(u8, cred_bytes, "api.example.com") == null);
+
+    if (@import("builtin").os.tag != .windows) {
+        const st = try tmp.dir.statFile(io, "credentials.json", .{});
+        try std.testing.expectEqual(@as(u32, 0o600), st.permissions.toMode() & 0o777);
+    }
+
+    var env = std.process.Environ.Map.init(a);
+    defer env.deinit();
+    var reloaded = try load(a, io, settings_path, &env);
+    defer reloaded.deinit(a);
+    try std.testing.expect(reloaded.active.isReady());
+    try std.testing.expectEqualStrings(key, reloaded.active.key);
+
+    // Removing the last keyed provider deletes credentials.json automatically.
+    var cleared = try reloaded.remove(a, 0, .{});
+    defer cleared.deinit(a);
+    try cleared.save(a, io, settings_path);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "credentials.json", .{}));
+
+    // Switching a provider to no-auth also removes credentials.json.
+    const p_noauth = try Profile.init(a, p.endpoint, p.model, "");
+    defer p_noauth.deinit(a);
+    try saved.save(a, io, settings_path);
+    _ = try tmp.dir.statFile(io, "credentials.json", .{});
+    var updated = try saved.candidate(a, 0, p_noauth, false, .{});
+    defer updated.deinit(a);
+    try updated.save(a, io, settings_path);
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "credentials.json", .{}));
+}
