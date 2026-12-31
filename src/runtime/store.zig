@@ -22,6 +22,10 @@ const Thread = struct {
     changes: ?changes.Baseline = null,
     messages: []const Message,
     compact_history: bool = false,
+    compact_results: bool = true,
+    track_changes: bool = false,
+    fast: bool = false,
+    reasoning: ?@import("../config.zig").Reasoning = null,
     message_minutes: []const ?u16 = &.{},
     requests: []const Sent = &.{},
     outcomes: []const Outcome = &.{},
@@ -139,6 +143,8 @@ pub fn restore(s: *Store, app: anytype) !void {
             app.settings.catalog.active.provider();
         try app.start(.{ .allocator = s.a, .io = s.io, .config = init_cfg, .origin = t.origin, .chat_dir_id = t.chat_dir_id });
         const current = app.threads.items[app.active];
+        current.chat.config.reasoning = t.reasoning;
+        if (@hasField(@TypeOf(current.*), "fast")) current.fast = t.fast;
         if (@hasField(@TypeOf(current.*), "selected_model")) {
             if (t.model) |m| {
                 current.selected_model.set(m);
@@ -156,7 +162,7 @@ pub fn restore(s: *Store, app: anytype) !void {
                     current.provider_endpoint.set(prof.endpoint);
                     current.provider_protocol = prof.protocol;
                     if (current.selected_model.text().len > 0) {
-                        current.chat.config = prof.providerForModel(current.selected_model.text(), null, false);
+                        current.chat.config = prof.providerForModel(current.selected_model.text(), t.reasoning, t.fast);
                     }
                 }
             }
@@ -183,6 +189,8 @@ pub fn restore(s: *Store, app: anytype) !void {
         current.draft.set(t.draft);
         if (current.draft.text().len != t.draft.len) return error.OutOfMemory;
         current.chat.compact_history = t.compact_history;
+        current.runtime.compact_results = t.compact_results;
+        current.runtime.track_changes = !detached and t.project.len != 0 and t.track_changes;
         try current.chat.history.ensureTotalCapacity(s.a, t.messages.len);
         for (t.messages) |m| current.chat.history.appendAssumeCapacity(try m.clone(s.a));
         if (@hasField(@TypeOf(current.*), "message_minutes")) {
@@ -234,6 +242,10 @@ fn revision(app: anytype) u64 {
         std.hash.autoHash(&hash, t.runtime.brief.entries.items.len);
         std.hash.autoHash(&hash, t.runtime.tracking.base != null);
         std.hash.autoHash(&hash, t.chat.compact_history);
+        std.hash.autoHash(&hash, t.runtime.compact_results);
+        std.hash.autoHash(&hash, t.runtime.track_changes);
+        std.hash.autoHash(&hash, t.chat.config.reasoning);
+        if (@hasField(@TypeOf(t.*), "fast")) std.hash.autoHash(&hash, t.fast);
         std.hash.autoHash(&hash, t.chat.history.items.len);
         std.hash.autoHash(&hash, t.chat.reply.items.len);
         std.hash.autoHash(&hash, t.chat.sent_requests.items.len);
@@ -338,6 +350,10 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
             } else null,
             .messages = messages,
             .compact_history = chat.compact_history,
+            .compact_results = t.runtime.compact_results,
+            .track_changes = t.runtime.track_changes,
+            .reasoning = chat.config.reasoning,
+            .fast = if (@hasField(@TypeOf(t.*), "fast")) t.fast else false,
             .message_minutes = if (@hasField(@TypeOf(t.*), "message_minutes")) try a.dupe(?u16, t.message_minutes.items) else &.{},
             .requests = requests,
             .outcomes = try a.dupe(Outcome, chat.outcomes.items),
@@ -392,6 +408,7 @@ test "store restores legacy snapshots and persists role, brief and baseline with
         visited: i64 = 0,
         chat: FakeChat,
         runtime: Controller,
+        fast: bool = false,
         draft: FakeDraft = .{},
     };
     const FakeApp = struct {
@@ -463,6 +480,10 @@ test "store restores legacy snapshots and persists role, brief and baseline with
     try app1.projects.add(a, .{ .name = "Work", .roots = &.{root} });
     t.runtime.syncProject(&t.chat);
     try t.runtime.setRole(&t.chat, "review");
+    t.runtime.track_changes = true;
+    t.runtime.compact_results = false;
+    t.fast = true;
+    t.chat.config.reasoning = .high;
     try t.runtime.brief.add(a, .{ .kind = .fact, .text = "关键事实" }, false);
     const entry = try t.runtime.tracking.arena.allocator().dupe(u8, "a.txt");
     const entries = try t.runtime.tracking.arena.allocator().alloc(changes.Entry, 1);
@@ -476,6 +497,8 @@ test "store restores legacy snapshots and persists role, brief and baseline with
     try store.restore(&app2);
     const r = app2.threads.items[0];
     try std.testing.expect(app2.language == .en);
+    try std.testing.expect(r.fast and r.chat.config.reasoning == .high);
+    try std.testing.expect(r.runtime.track_changes and !r.runtime.compact_results);
     try std.testing.expectEqualStrings("Work", app2.projects.find(root).?.name);
     try std.testing.expectEqualStrings("review", r.runtime.role.?);
     try std.testing.expectEqual(@as(usize, 1), r.runtime.brief.entries.items.len);

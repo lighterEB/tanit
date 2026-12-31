@@ -221,6 +221,7 @@ fn forkThreadById(s: *Workbench, fork: Fork) !void {
     dst.provider_protocol = src.provider_protocol;
     dst.fast = src.fast;
     dst.chat.compact_history = src.chat.compact_history;
+    dst.runtime.compact_results = src.runtime.compact_results;
     dst.pending_provider = src.pending_provider;
     if (src.runtime.role) |role| dst.runtime.role = try a.dupe(u8, role);
     for (src.runtime.brief.entries.items) |entry| try dst.runtime.brief.add(a, entry, false);

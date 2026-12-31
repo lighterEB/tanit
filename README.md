@@ -159,7 +159,9 @@ The shorter of `--timeout` and the remaining task time applies, including tool a
 time between turns. `/status` reports active time and the remaining allowance. After a task timeout, reopen with
 a larger cumulative limit to continue. Older snapshots without elapsed time cannot enforce a retroactive time cap.
 
-`--compact-results` only changes outgoing tool evidence when the current turn would overflow. Older identical successful
+With `--compact-results` or desktop result compaction enabled, a new turn can shorten older successful
+tool results when this retains more complete turns. If the current turn alone would overflow, Tanit also
+compacts its outgoing evidence. Older identical successful
 full reads of the same path become short references. After a successful edit and a fresh full read, the older
 version can also be replaced by a marker before larger results share space as head/tail excerpts.
 No extra inference runs. The local history keeps both originals. JSONL `request.compacted_results` counts references and

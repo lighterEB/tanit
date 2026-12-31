@@ -28,14 +28,36 @@ pub const Input = struct {
 
 // Only shorten old messages in the outgoing copy. Preserve indices and tool pairs.
 pub fn compact(a: Allocator, prior: usize, history: []const Message) ![]const Message {
+    return shorten(a, prior, history, true);
+}
+
+// Only use automatic excerpts when they recover at least one whole turn.
+// User messages and assistant text remain verbatim unless explicitly compacted.
+pub fn fitHistory(a: Allocator, history: []const Message, prior: usize, budget: usize, draft: ?[]const u8) ![]const Message {
+    const first = try start(history, budget, draft);
+    if (first == 0) return history;
+    const candidate = try shorten(a, prior, history, false);
+    if (try start(candidate, budget, draft) < first) return candidate;
+    return history;
+}
+
+fn start(history: []const Message, budget: usize, draft: ?[]const u8) !usize {
+    return if (draft) |text| context.preview(history, text, budget) else context.first(history, budget);
+}
+
+fn shorten(a: Allocator, prior: usize, history: []const Message, manual: bool) ![]const Message {
     const messages = try a.dupe(Message, history);
     for (messages[0..prior]) |*m| {
         if (m.role == .tool) {
             if (m.content.len > 1024) {
-                const result = std.json.parseFromSliceLeaky(@import("../tools.zig").Result, a, m.content, .{ .ignore_unknown_fields = true }) catch continue;
+                const result = std.json.parseFromSliceLeaky(@import("../tools.zig").Result, a, m.content, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+                    error.OutOfMemory => return err,
+                    else => continue,
+                };
+                if (!manual and result.status != .success) continue;
                 m.content = try std.json.Stringify.valueAlloc(a, .{ .status = result.status, .text = try excerpt(a, result.text, 768) }, .{});
             }
-        } else if (m.tool_calls == null) {
+        } else if (manual and m.tool_calls == null) {
             m.content = try excerpt(a, m.content, if (m.role == .user) 2048 else 1536);
         }
     }

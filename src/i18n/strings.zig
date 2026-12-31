@@ -289,7 +289,7 @@ pub const strings = .{
     .clear_role_failed = Pair{ .zh_cn = "无法清除角色。", .en = "Couldn't clear the role." },
     .role_locked = Pair{ .zh_cn = "对话开始后角色已锁定；如需切换请新建对话。", .en = "Start a new chat to change the role." },
     .compact_results = Pair{ .zh_cn = "溢出时压缩工具结果", .en = "Shorten large tool results" },
-    .compact_info = Pair{ .zh_cn = "仅在本轮超过发送上限时摘录较早结果，本地历史保持完整。", .en = "Only shorten older results when the message limit is exceeded. Full results stay on this device." },
+    .compact_info = Pair{ .zh_cn = "发送内容超限时摘录工具结果，尽量保留更多轮对话。本地原文不变。", .en = "Shorten tool results when needed to fit more turns. Local history stays intact." },
     .grants = Pair{ .zh_cn = "临时授权", .en = "Temporary permissions" },
     .no_grants = Pair{ .zh_cn = "当前没有临时授权。", .en = "No temporary permissions." },
     .task_scope = Pair{ .zh_cn = "本任务", .en = "This task" },

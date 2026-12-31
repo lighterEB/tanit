@@ -12,7 +12,14 @@ pub const Verification = enum { missing, passed, failed, stale };
 // The request task owns the transcript. Only complete pairs are published to the UI.
 pub fn run(j: anytype) !void {
     const arena = j.arena.allocator();
-    if (j.compact_history) j.messages = try @import("context/builder.zig").compact(arena, j.messages.len - 1, j.messages);
+    const builder = @import("context/builder.zig");
+    if (j.compact_history) {
+        j.messages = try builder.compact(arena, j.messages.len - 1, j.messages);
+    } else if (j.compact_results and j.task_start == null and j.messages.len > 1) {
+        const selected = try builder.fitHistory(arena, j.messages, j.messages.len - 1, j.budget, null);
+        j.compact_history = selected.ptr != j.messages.ptr;
+        j.messages = selected;
+    }
     const offset = if (j.handoff) j.messages.len - 1 else 0;
     var window = try @import("context.zig").Window.init(j.messages[offset..], j.budget);
     window.start += offset;

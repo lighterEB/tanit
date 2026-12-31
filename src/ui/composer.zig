@@ -225,7 +225,7 @@ pub fn draw(
     };
     // Menu actions can replace the draft buffer. Read it before drawing
     // those actions in the stacked layout.
-    if (!running) previewBudget(c, chat, message);
+    if (!running) previewBudget(c, chat, message, controller.compact_results);
     const separate_mode = width < 410;
     if (separate_mode) _ = menu.modeChip(c, p, draft);
     const bar = ui.div(c).row().itemsCenter().gap(4).h(29);
@@ -296,7 +296,7 @@ pub fn draw(
     }
 }
 
-fn previewBudget(c: *ui.Context, chat: *Chat, message: []const u8) void {
+fn previewBudget(c: *ui.Context, chat: *Chat, message: []const u8, auto_compact: bool) void {
     if (message.len > 0) {
         const preview = c.state(struct {
             hash: u64 = 0,
@@ -304,13 +304,14 @@ fn previewBudget(c: *ui.Context, chat: *Chat, message: []const u8) void {
             budget: usize = 0,
             omitted: ?usize = null,
         }, "context-preview");
-        const hash = std.hash.Wyhash.hash(@intFromPtr(chat) ^ @as(usize, @intFromBool(chat.compact_history)), message);
+        const hash = std.hash.Wyhash.hash(@intFromPtr(chat) ^ (if (auto_compact) @as(usize, 2) else 0) ^ @as(usize, @intFromBool(chat.compact_history)), message);
         const budget = chat.config.budget();
         if (preview.hash != hash or preview.count != chat.history.items.len or preview.budget != budget) {
             preview.hash = hash;
             preview.count = chat.history.items.len;
             preview.budget = budget;
-            const history = if (chat.compact_history) @import("../core/context/builder.zig").compact(c.alloc(), chat.history.items.len, chat.history.items) catch chat.history.items else chat.history.items;
+            const builder = @import("../core/context/builder.zig");
+            const history = if (chat.compact_history) builder.compact(c.alloc(), chat.history.items.len, chat.history.items) catch chat.history.items else if (auto_compact) builder.fitHistory(c.alloc(), chat.history.items, chat.history.items.len, budget, message) catch chat.history.items else chat.history.items;
             preview.omitted = @import("../core/context.zig").preview(history, message, budget) catch null;
         }
         if (preview.omitted) |count| {

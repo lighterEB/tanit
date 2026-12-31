@@ -282,6 +282,19 @@ test "context omits whole turns and counts escaped JSON including delimiters" {
     defer std.testing.allocator.free(combined);
     try std.testing.expectEqual(2, try preview(&messages, draft.content, combined.len));
     try std.testing.expectEqual(messages.len, try preview(&messages, draft.content, combined.len - 1));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var history = messages[2..].* ++ .{draft};
+    const original = try std.json.Stringify.valueAlloc(a, .{ .status = "success", .text = large_draft[0..] }, .{});
+    history[2].content = original;
+    const fit = @import("context/builder.zig").fitHistory;
+    const selected = try fit(a, &history, 3, 4096, null);
+    try std.testing.expectEqual(0, try first(selected, 4096));
+    try std.testing.expectEqualStrings(original, history[2].content);
+    try std.testing.expectEqualStrings(draft.content, selected[3].content);
+    const planned = try fit(a, history[0..3], 3, 4096, draft.content);
+    try std.testing.expectEqualStrings(selected[2].content, planned[2].content);
 }
 
 test "plain message sizes match JSON for controls, escaping, Unicode and invalid bytes" {

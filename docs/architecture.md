@@ -179,7 +179,8 @@ approved and charged paths. Explicit attachments use the same concurrent reader 
 Other tools stay serial. Incomplete calls and duplicate IDs within a turn never execute. With `--require-repro`,
 only the approved check is eligible until it exits 1. A later successful check is still mandatory.
 
-With CLI `--compact-results`, when older turns cannot free enough space, rebuild the outbound current turn from its original tool pairs. Reserve the user message, assistant calls and small results before sharing space among larger results. Mark omitted UTF-8 bytes and retain the full local transcript. `compacted_results` counts affected results per JSONL request. The budget applies to canonical encoded messages, not the protocol-specific HTTP body.
+With result compaction enabled, new turns can excerpt successful historical tool results if doing so
+retains more whole turns. Continuations preserve their required history. With CLI `--compact-results`, when older turns cannot free enough space, rebuild the outbound current turn from its original tool pairs. Reserve the user message, assistant calls and small results before sharing space among larger results. Mark omitted UTF-8 bytes and retain the full local transcript. `compacted_results` counts affected results per JSONL request. The budget applies to canonical encoded messages, not the protocol-specific HTTP body.
 
 For tracked desktop turns, baseline capture starts after dispatch and gates approval while streaming
 and cancellation remain active. Background reviews own a snapshot of the latest task evidence.
