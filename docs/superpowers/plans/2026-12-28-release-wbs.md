@@ -80,10 +80,10 @@ First candidate means the proposed dedicated workflow, not first existence of un
 
 | Existing starting points | Change boundary | Existing regression entry points |
 | --- | --- | --- |
-| `src/ui/settings.zig`, `src/ui/theme.zig`, `src/ui/workbench.zig`, `src/ui/composer.zig` | Navigation, preferences, drafts, input and session selection | `tests/settings.py`, `tests/sessions.py`, `tests/stream_chat.py` |
-| `src/config.zig`, `src/ui/providers.zig`, `src/core/discovery.zig`, `src/core/provider.zig` | Provider identity, migration, discovery and network consumers | `tests/discovery.py`, `tests/settings.py`, `tests/outcomes.py` |
-| `src/core/chat.zig`, `src/core/context.zig`, `src/core/command.zig` | Turn policy, budgets and execution; keep UI out of core | `tests/agent.py`, `tests/instructions.py`, `tests/outcomes.py` |
-| `src/ui/project.zig`, `src/ui/files.zig`, `src/ui/editor.zig` | Project scope, file review and local edits | `tests/files.py`, `tests/editor.py` |
+| `src/ui/settings.zig`, `src/ui/theme.zig`, `src/ui/workbench.zig`, `src/ui/composer.zig` | Navigation, preferences, drafts, input and session selection | `src/main.zig` desktop checks, `tests/package.py` |
+| `src/config.zig`, `src/ui/providers.zig`, `src/core/discovery.zig`, `src/core/provider.zig` | Provider identity, migration, discovery and network consumers | `zig build test-core`, desktop acceptance in `docs/development.md` |
+| `src/core/chat.zig`, `src/core/context.zig`, `src/core/command.zig` | Turn policy, budgets and execution; keep UI out of core | `tests/cli_tools.py`, `tests/cli_turns.py` |
+| `src/ui/project.zig`, `src/ui/files.zig`, `src/ui/editor.zig` | Project scope, file review and local edits | Desktop file and editor acceptance in `docs/development.md` |
 | `build.zig`, `assets/packaging/` | Staged package and migration checks | `tests/package.py` |
 
 ## Stage 1 — Reliable desktop
@@ -121,7 +121,7 @@ First candidate means the proposed dedicated workflow, not first existence of un
 
 **Research reference — Oppi, not a runtime dependency.** [README](https://github.com/huggingface/oppi/blob/7d7bc5109da6b84e429b53865659b7a4a81addbd/README.md) · [extension](https://github.com/huggingface/oppi/blob/7d7bc5109da6b84e429b53865659b7a4a81addbd/extension/oppi.ts) · [scripted scenarios](https://github.com/huggingface/oppi/blob/7d7bc5109da6b84e429b53865659b7a4a81addbd/tests/scenarios.py). Oppi replaces Pi's prompt and four tools; Pi still owns model interaction, sessions, reasoning replay and compaction. Keep Pi as the loop reference. Do not import unattended instructions, guess background intent from signal masks, retain full logs by default or transfer benchmark claims to Tanit.
 
-**Experiment protocol (M2/M4 → 2.3, 3.4):** Start with `tests/agent.py` and `tests/outcomes.py`; compare the next request and actual file/process state, not the rendered card alone. Run one change at a time against the same task, project snapshot, authorized model, tool cap and byte budget. Record completion, repeat calls, encoded bytes, reported tokens if available, elapsed time and safety failures in the verification log. Scripted results establish formatting only; repeat live runs before claiming efficiency gains. Reject any approval, privacy or cleanup regression. These are research decisions, not committed feature changes.
+**Experiment protocol (M2/M4 → 2.3, 3.4):** Start with `tests/cli_tools.py` and `tests/cli_turns.py`; compare the next request and actual file/process state, not the rendered card alone. Run one change at a time against the same task, project snapshot, authorized model, tool cap and byte budget. Record completion, repeat calls, encoded bytes, reported tokens if available, elapsed time and safety failures in the verification log. Scripted results establish formatting only; repeat live runs before claiming efficiency gains. Reject any approval, privacy or cleanup regression. These are research decisions, not committed feature changes.
 
 #### 1.7 · Execution boundary · Baseline · Needs: 1.6
 - [ ] 1.7.a Review destination, input and proposed action; exercise denial, path escape and cancellation with no unauthorized change or orphan process.
