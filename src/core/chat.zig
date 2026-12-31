@@ -84,22 +84,13 @@ pub fn finish(self: *Chat) !void {
 }
 
 pub fn destination(self: *const Chat) [32]u8 {
-    var digest: [32]u8 = undefined;
-    var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    // Keep the original endpoint-only digest for existing chat sessions.
-    if (self.config.protocol != .chat) {
-        hash.update(@tagName(self.config.protocol));
-        hash.update("\x00");
-    }
-    hash.update(self.config.endpoint);
-    hash.final(&digest);
-    return digest;
+    return self.config.protocol.destination(self.config.endpoint);
 }
 
 pub fn changedEndpoint(self: *const Chat) bool {
     if (self.history.items.len == 0) return false;
     const origin = self.origin orelse return true;
-    return !std.mem.eql(u8, &origin, &self.destination());
+    return !self.config.protocol.matchesService(self.config.endpoint, origin);
 }
 
 pub fn toolRoot(self: *const Chat) []const u8 {
@@ -154,7 +145,7 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     errdefer _ = self.history.pop();
     self.job = try Job.start(self, uri, name, tools, brief);
     self.summary.clearRetainingCapacity();
-    if (self.origin == null) self.origin = self.destination();
+    self.origin = self.destination();
     self.failure = null;
     self.verification = if (self.required_check != null) .missing else null;
     self.tool_failures = 0;
@@ -369,7 +360,7 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
     }
 }
 
-test "same endpoint cannot replay history under another protocol" {
+test "protocol changes retain history but different service paths require approval" {
     const a = std.testing.allocator;
     var chat: Chat = .{
         .allocator = a,
@@ -384,9 +375,18 @@ test "same endpoint cannot replay history under another protocol" {
     try std.testing.expect(!chat.changedEndpoint());
     for ([_]provider.Protocol{ .responses, .anthropic, .chat }) |protocol| {
         chat.config.protocol = protocol;
-        try std.testing.expectError(error.EndpointChanged, chat.send("model", "继续"));
+        try std.testing.expect(!chat.changedEndpoint());
         chat.origin = chat.destination();
     }
+    chat.origin = provider.Protocol.chat.destination("https://example.invalid/team/v1/chat/completions");
+    chat.config.protocol = .responses;
+    chat.config.endpoint = "https://example.invalid/team/v1/responses";
+    try std.testing.expect(!chat.changedEndpoint());
+    for ([_][]const u8{ "https://example.invalid/other/v1/responses", "https://example.invalid:8443/team/v1/responses", "https://other.invalid/team/v1/responses" }) |url| {
+        chat.config.endpoint = url;
+        try std.testing.expectError(error.EndpointChanged, chat.send("model", "继续"));
+    }
+    try std.testing.expectEqual(@as(usize, 1), chat.history.items.len);
 }
 
 test "per-send tool budget allows repeated reads but stops consecutive identical failures before approval" {

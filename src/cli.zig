@@ -36,7 +36,8 @@ const help =
     \\  [--attach 相对路径] 最多四份项目文本附件，按参数顺序发送内容。不授予工具权限。
     \\  [--batch-read] 配合 --ask-tools read 并发读取 2 至 4 份文件，每份单独批准并计入预算。
     \\  [--reasoning-effort low|medium|high] 仅用于支持推理强度的 Chat、Responses 或 Gemini 模型。
-    \\  [--session 文件] 明文保存对话，再次指定时会把历史发送给同一模型。不会恢复工具授权。
+    \\  [--session 文件] 明文保存对话，再次指定时会把历史发送给当前模型。不会恢复工具授权。
+    \\  [--allow-session-transfer] 允许将会话历史发送到新的服务地址。
     \\  [--with-brief] 仅本轮发送已保存的事实、摘要和任务。交互模式使用 /brief 预览、/send 发送。
     \\tanit models [--json] [--timeout 秒]
     \\tanit skills [--project 目录] [--json] | install|update 名称 < SKILL.md | remove 名称 --confirm
@@ -221,7 +222,7 @@ fn run(init: std.process.Init) !void {
             try text.appendSlice(arena, block);
         }
     }
-    var session = if (opts.session) |path| try Session.open(&chat, path, root, profile.model, opts.role) else null;
+    var session = if (opts.session) |path| try Session.open(&chat, path, root, profile.model, opts.role, opts.allow_transfer) else null;
     defer if (session) |*s| s.close(&chat);
     var tracking: runtime.Changes.Tracking = .{
         .arena = .init(init.gpa),

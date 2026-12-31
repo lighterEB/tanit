@@ -85,8 +85,7 @@ terminal read and joins the worker before snapshotting. The CLI does not persist
   holds session-only switches and explicit, one-turn resource snapshots (`cli/skills.zig` adapts terminal output and commands). The context overlay is never stored
   as part of the user prompt. Model replies and tools may independently reproduce or disclose selected content.
 
-Optional CLI snapshots bind a protocol-aware endpoint fingerprint, model and canonical project to messages
-and outcomes. They share `src/core/session.zig` with the desktop for turn outcomes, absolute boundaries and message-pair validation,
+Optional CLI snapshots store the last connection and model alongside messages and outcomes. The role and canonical project stay fixed. A changed service requires explicit transfer consent. The first checkpoint after changing connections or models writes a full snapshot to keep the routing information current. They share `src/core/session.zig` with the desktop for turn outcomes, absolute boundaries and message-pair validation,
 not the disk store. Desktop snapshots can contain legacy history or an active tail; CLI snapshots and incremental
 suffixes require complete turn coverage. A sidecar lock excludes other
 CLI writers. Initial publication is create-only; replacement checks identity, size and timestamps before

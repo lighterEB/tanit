@@ -96,13 +96,14 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     calls = []
     mode = 'plain'
+    gateway = 'v1'
 
     def run(*args, ok=True):
         calls.clear()
         protocol = {'overlap': 'anthropic', 'start_only': 'anthropic', 'responses': 'responses'}.get(mode, 'chat')
         env['TANIT_PROTOCOL'] = protocol
         path = {'anthropic': 'messages', 'responses': 'responses', 'chat': 'chat/completions'}[protocol]
-        env['TANIT_ENDPOINT'] = f'http://127.0.0.1:{server.server_port}/v1/{path}'
+        env['TANIT_ENDPOINT'] = f'http://127.0.0.1:{server.server_port}/{gateway}/{path}'
         r = subprocess.run([cli, *args], cwd=root, env=env, input='任务\n继续', encoding='utf-8',
                            capture_output=True, timeout=8)
         assert r.returncode == (0 if ok else 1), (args, r.returncode, r.stderr)
@@ -200,11 +201,23 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert len(json.loads(session.read_text())['messages']) == 8
         assert 'SessionMismatch' in run('chat', '--session', str(session), ok=False) and not calls
         env['TANIT_MODEL'] = 'other'
-        assert 'SessionMismatch' in run(*resume, ok=False) and not calls
+        mode = 'responses'
+        run(*resume)
+        assert calls[0]['model'] == 'other'
+        assert any(item.get('type') == 'function_call_output' for item in calls[0]['input'])
         env['TANIT_MODEL'] = 'fixture'
         mode = 'overlap'
-        assert 'SessionMismatch' in run(*resume, ok=False) and not calls
+        run(*resume)
+        assert any('tool_result' in str(m) for m in calls[0]['messages'])
         mode = 'plain'
+        gateway = 'other/v1'
+        before = session.read_bytes()
+        assert 'SessionTransferRequired' in run(*resume, ok=False) and not calls
+        assert session.read_bytes() == before
+        run(*resume, '--allow-session-transfer')
+        assert calls[0]['messages'][2]['tool_call_id'] == saved['messages'][2]['tool_call_id']
+        run(*resume)
+        gateway = 'v1'
         saved['messages'][2]['tool_call_id'] = 'wrong'
         broken = json.dumps(saved)
         session.write_text(broken)

@@ -4,6 +4,7 @@ const Allocator = std.mem.Allocator;
 pub const Call = struct {
     id: []const u8,
     signature: ?[]const u8 = null,
+    signature_scope: ?[32]u8 = null,
     continuation: ?bool = null,
     type: enum { function } = .function,
     function: struct { name: []const u8, arguments: []const u8 },
@@ -72,6 +73,7 @@ pub const Slot = struct {
     closed: bool = false,
     args_done: bool = false,
     signature: ?[]const u8 = null,
+    signature_scope: ?[32]u8 = null,
     continuation: ?bool = null,
     stream_id: std.ArrayList(u8) = .empty,
     id: std.ArrayList(u8) = .empty,
@@ -115,6 +117,6 @@ pub const Slot = struct {
         };
         defer parsed.deinit();
         if (parsed.value != .object) return error.InvalidToolCall;
-        return .{ .signature = b.signature, .continuation = b.continuation, .id = b.id.items, .function = .{ .name = b.name.items, .arguments = b.args.items } };
+        return .{ .signature = b.signature, .signature_scope = b.signature_scope, .continuation = b.continuation, .id = b.id.items, .function = .{ .name = b.name.items, .arguments = b.args.items } };
     }
 };

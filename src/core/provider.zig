@@ -44,6 +44,7 @@ pub const Message = struct {
             errdefer if (signature) |v| a.free(v);
             list[0] = .{
                 .signature = signature,
+                .signature_scope = call.signature_scope,
                 .continuation = call.continuation,
                 .id = id,
                 .function = .{ .name = name, .arguments = try a.dupe(u8, call.function.arguments) },
@@ -95,6 +96,36 @@ pub const Protocol = enum {
 
     pub fn suffix(self: Protocol) []const u8 {
         return self.metadata().suffix;
+    }
+
+    // Preserve the exact lookup keys used by existing desktop and CLI snapshots.
+    fn fingerprint(self: Protocol, base: []const u8, tail: []const u8) [32]u8 {
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        if (self != .chat) {
+            hash.update(@tagName(self));
+            hash.update("\x00");
+        }
+        hash.update(base);
+        hash.update(tail);
+        return hash.finalResult();
+    }
+
+    pub fn destination(self: Protocol, endpoint: []const u8) [32]u8 {
+        return self.fingerprint(endpoint, "");
+    }
+
+    // Only the adapter suffix may change. Keep gateway paths and ports exact.
+    pub fn matchesService(self: Protocol, endpoint: []const u8, origin: [32]u8) bool {
+        if (endpoint.len == 0) return false;
+        if (std.mem.eql(u8, &origin, &self.destination(endpoint))) return true;
+        const suffix_bytes = self.suffix();
+        for (std.enums.values(Protocol)) |other| {
+            if (other == self) continue;
+            if (std.mem.eql(u8, &origin, &other.destination(endpoint))) return true;
+            if (std.mem.endsWith(u8, endpoint, suffix_bytes) and
+                std.mem.eql(u8, &origin, &other.fingerprint(endpoint[0 .. endpoint.len - suffix_bytes.len], other.suffix()))) return true;
+        }
+        return false;
     }
 
     pub fn supportsReasoning(self: Protocol) bool {

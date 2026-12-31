@@ -96,7 +96,11 @@ pub fn encode(a: Allocator, messages: []const provider.Message, catalog: ?Catalo
                 if (msg.content.len != 0) try json.write(.{ .text = msg.content });
                 const args = try std.json.parseFromSlice(std.json.Value, a, call.function.arguments, .{});
                 defer args.deinit();
-                try json.write(.{ .functionCall = .{ .name = call.function.name, .args = args.value }, .thoughtSignature = call.signature });
+                const same_model = if (call.signature_scope) |scope| std.mem.eql(u8, &scope, &j.signature_scope) else false;
+                try json.write(.{
+                    .functionCall = .{ .name = call.function.name, .args = args.value },
+                    .thoughtSignature = if (same_model) call.signature else null,
+                });
                 i += 2;
             }
             try endParts(&json);
@@ -151,7 +155,10 @@ pub fn accept(s: *@This(), a: Allocator, e: Event, sink: anytype) !bool {
             const args = try std.json.Stringify.valueAlloc(a, call.args, .{});
             defer a.free(args);
             try slot.append(a, .{ .index = index, .id = id, .function = .{ .name = call.name, .arguments = args } });
-            if (part.thoughtSignature) |v| slot.signature = try a.dupe(u8, v);
+            if (part.thoughtSignature) |v| {
+                slot.signature = try a.dupe(u8, v);
+                slot.signature_scope = sink.signature_scope;
+            }
             if (index != 0) slot.continuation = true;
         }
         if (part.text) |text| {

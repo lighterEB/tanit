@@ -23,6 +23,7 @@ allocator: std.mem.Allocator,
 io: std.Io,
 uri: std.Uri,
 protocol: provider.Protocol,
+signature_scope: [32]u8,
 key: []const u8,
 network: @import("network.zig").Settings,
 model: []const u8,
@@ -113,7 +114,11 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
     errdefer a.free(label);
     const j = try a.create(Job);
     errdefer a.destroy(j);
+    var scope = std.crypto.hash.sha2.Sha256.init(.{});
+    scope.update(&chat.destination());
+    scope.update(name);
     j.* = .{
+        .signature_scope = scope.finalResult(),
         .allocator = a,
         .io = chat.io,
         .uri = uri,

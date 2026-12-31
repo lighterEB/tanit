@@ -19,6 +19,7 @@ usage: bool = false,
 budget: ?u16 = null,
 ask: ?tools.Enabled = null,
 session: ?[]const u8 = null,
+allow_transfer: bool = false,
 max_calls: ?usize = null,
 max_requests: ?usize = null,
 task: @import("../core/task.zig").Limits = .{},
@@ -57,6 +58,8 @@ pub fn parse(args: []const [:0]const u8) !Options {
             break;
         } else if (eq(u8, opt, "--user-instructions")) {
             o.user_instructions = true;
+        } else if (eq(u8, opt, "--allow-session-transfer")) {
+            o.allow_transfer = true;
         } else if (eq(u8, opt, "--compact-results")) {
             o.compact = true;
         } else if (eq(u8, opt, "--background")) {
@@ -198,7 +201,7 @@ fn setValue(o: *Options, opt: []const u8, value: []const u8) !void {
 fn validate(o: *const Options) !void {
     if (o.json and o.jsonl) return error.InvalidArguments;
     if (o.ask != null and o.read != null) return error.InvalidArguments;
-    if (o.with_brief and (o.command != .chat or o.session == null)) return error.InvalidArguments;
+    if ((o.with_brief or o.allow_transfer) and (o.command != .chat or o.session == null)) return error.InvalidArguments;
     if (o.require_repro and (o.check == null or (o.max_calls orelse agent.max_calls) < 2)) return error.InvalidArguments;
     if (o.multi_edit and (o.ask == null or !o.ask.?.contains(.edit))) return error.InvalidArguments;
     if (o.command_timeout != null and (o.ask == null or !o.ask.?.contains(.command))) return error.InvalidArguments;

@@ -50,6 +50,7 @@ const Stamp = struct {
     }
 };
 
+allow_transfer: bool,
 path: []const u8,
 pending_path: []const u8,
 lock: Io.File,
@@ -86,11 +87,12 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
     };
     if (data.version != 1) return error.InvalidSnapshot;
     if (comptime T == Snapshot) {
-        if (!std.mem.eql(u8, &data.origin, &chat.destination()) or
-            !std.mem.eql(u8, s.model, data.model) or
-            !std.mem.eql(u8, s.role orelse "", data.role orelse "") or
+        if (!std.mem.eql(u8, s.role orelse "", data.role orelse "") or
             !std.mem.eql(u8, s.project, data.project)) return error.SessionMismatch;
-        chat.origin = data.origin;
+        if (!s.allow_transfer and !chat.config.protocol.matchesService(chat.config.endpoint, data.origin))
+            return error.SessionTransferRequired;
+        chat.origin = chat.destination();
+        s.incremental = std.mem.eql(u8, &data.origin, &chat.destination()) and std.mem.eql(u8, s.model, data.model);
         if (data.brief) |entries| {
             for (entries) |entry| try s.brief.add(chat.allocator, entry, false);
             if (data.messages.len == 0 and data.outcomes.len == 0) {
@@ -121,7 +123,7 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
     try restore(chat, data.messages, data.outcomes);
 }
 
-pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8, role: ?[]const u8) !Session {
+pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8, role: ?[]const u8, allow_transfer: bool) !Session {
     const a = chat.allocator;
     const io = chat.io;
     const dir = Io.Dir.cwd();
@@ -136,7 +138,7 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8, 
     errdefer lock.close(io);
     const pending_path = try a.print("{s}.pending", .{path});
     errdefer a.free(pending_path);
-    var s: Session = .{ .path = path, .pending_path = pending_path, .lock = lock, .project = root, .model = model, .role = role };
+    var s: Session = .{ .allow_transfer = allow_transfer, .path = path, .pending_path = pending_path, .lock = lock, .project = root, .model = model, .role = role };
     errdefer s.brief.deinit(a);
     s.pending = try Stamp.get(io, pending_path);
     s.baseline = try Stamp.get(io, path);
@@ -145,7 +147,7 @@ pub fn open(chat: *Chat, path: []const u8, root: []const u8, model: []const u8, 
         return s;
     };
     try s.load(chat, Snapshot, path, stamp);
-    s.incremental = chat.history.items.len != 0 and stamp.size >= threshold;
+    s.incremental = s.incremental and chat.history.items.len != 0 and stamp.size >= threshold;
     s.base_messages = chat.history.items.len;
     s.base_turns = chat.outcomes.items.len;
     if (s.pending) |p| try s.load(chat, Pending, pending_path, p);
