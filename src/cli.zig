@@ -49,7 +49,7 @@ const help =
     \\  [--instructions-for 相对目录] 按项目根到目标目录加载 AGENTS.md。
     \\  [--mcp 名称] 选择本地或远程服务。交互终端使用 /mcp connect 确认连接。
     \\在终端直接运行 tanit 开始多轮对话。/status 查看状态，/exit 退出。用 -- 分隔以短横线开头的消息。
-    \\--ask-tools 可选 read,search,edit,create,command，逐次在终端确认。每轮默认最多调用 4 次。
+    \\--ask-tools 可选 read,search,edit,create,command,clock,web，逐次在终端确认。每轮默认最多调用 4 次。
     \\--compact-results 仅在本轮超出发送上限时摘录工具结果。--jsonl 逐行输出事件。--include-usage 请求用量。
     \\通过 TANIT_ENDPOINT、TANIT_MODEL、TANIT_PROTOCOL 和 TANIT_API_KEY 指定连接。
     \\协议：chat（默认）、responses、anthropic。请输入完整端点地址。
@@ -160,6 +160,9 @@ fn run(init: std.process.Init) !void {
     defer permissions.deinit();
     var chat: Chat = .{ .allocator = init.gpa, .io = io, .config = profile.provider(), .read_once = opts.read };
     chat.max_tool_calls = opts.max_calls orelse agent.max_calls;
+    chat.config.web_search = if (opts.ask) |enabled| enabled.contains(.web) else false;
+    if (chat.config.web_search) chat.config.web_model = profile.model;
+    chat.search_endpoint = init.environ_map.get("TANIT_SEARCH_URL");
     chat.max_requests = opts.max_requests;
     chat.range_read = opts.ask != null;
     chat.scoped_search = opts.ask != null;

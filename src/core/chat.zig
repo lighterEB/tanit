@@ -10,6 +10,10 @@ io: std.Io,
 config: provider.Config,
 origin: ?[32]u8 = null,
 project: []const u8 = "",
+compact_history: bool = false,
+running_web: ?@import("web.zig").Action = null,
+pending_image: ?[]const u8 = null,
+search_endpoint: ?[]const u8 = null,
 chat_dir_id: ?[16]u8 = null,
 chat_dir: []const u8 = "",
 command_env: @import("command.zig").Environment = .{},
@@ -41,6 +45,7 @@ restored: ?std.heap.ArenaAllocator = null,
 restored_count: usize = 0,
 sent_requests: std.ArrayList(@import("context.zig").Sent) = .empty,
 outcomes: std.ArrayList(Outcome) = .empty,
+summary: std.ArrayList(u8) = .empty,
 reply: std.ArrayList(u8) = .empty,
 job: ?*Job = null,
 failure: ?anyerror = null,
@@ -107,6 +112,7 @@ pub fn deinit(self: *Chat) void {
         j.supervisor.await(self.io);
         j.destroy();
     }
+    self.summary.deinit(self.allocator);
     self.reply.deinit(self.allocator);
     for (self.history.items[self.restored_count..]) |message| message.deinit(self.allocator);
     if (self.restored) |*arena| arena.deinit();
@@ -131,7 +137,9 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     if (name.len == 0) return error.MissingModel;
     if (std.mem.trim(u8, text, " \t\r\n").len == 0) return error.EmptyMessage;
     const a = self.allocator;
-    const tools = self.max_tool_calls != 0 and (self.toolRoot().len != 0 or self.enabled.contains(.clock)) and std.mem.eql(u8, name, self.config.tool_model);
+    const web = self.config.web_search and self.enabled.contains(.web) and std.mem.eql(u8, name, self.config.web_model);
+    const general = (self.toolRoot().len != 0 or self.enabled.contains(.clock)) and std.mem.eql(u8, name, self.config.tool_model);
+    const tools = self.max_tool_calls != 0 and (web or general);
     const calls = if (tools) self.max_tool_calls else 0;
     try self.history.ensureUnusedCapacity(a, 2 + calls * 2);
     try self.outcomes.ensureUnusedCapacity(a, 1);
@@ -139,9 +147,12 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     try self.sent_requests.ensureUnusedCapacity(a, calls + 1);
     const content = try a.dupe(u8, text);
     errdefer a.free(content);
-    self.history.appendAssumeCapacity(.{ .role = .user, .content = content });
+    const image = if (self.pending_image) |img| try a.dupe(u8, img) else null;
+    errdefer if (image) |img| a.free(img);
+    self.history.appendAssumeCapacity(.{ .role = .user, .content = content, .image = image });
     errdefer _ = self.history.pop();
     self.job = try Job.start(self, uri, name, tools, brief);
+    self.summary.clearRetainingCapacity();
     if (self.origin == null) self.origin = self.destination();
     self.failure = null;
     self.verification = null;
@@ -159,12 +170,13 @@ pub fn decide(self: *Chat, round: usize, approve: bool) void {
     const j = self.job orelse return;
     const current = self.approval orelse return;
     if (current.round != round or j.stop.isSet()) return;
-    if (!j.mutex.tryLock()) return;
+    j.mutex.lockUncancelable(j.io);
     defer j.mutex.unlock(j.io);
     if (j.prompt == null or j.prompt.?.round != round) return;
     self.approval = null;
     j.prompt = null;
     j.approved = approve;
+    self.running_web = if (approve) current.request.web else null;
     self.running_command = approve and current.request.kind == .command;
     j.decision.set(self.io);
 }
@@ -196,7 +208,10 @@ pub fn poll(self: *Chat) !void {
     {
         defer j.mutex.unlock(self.io);
         self.approval = if (done or j.stop.isSet()) null else j.prompt;
-        if (done or j.consumed < j.published) self.running_command = false;
+        if (done or j.consumed < j.published) {
+            self.running_command = false;
+            self.running_web = null;
+        }
         while (j.consumed < j.published) : (j.consumed += 2) {
             if (j.checkpoint_pairs) {
                 self.verification = j.verification;
@@ -210,12 +225,17 @@ pub fn poll(self: *Chat) !void {
             self.reply.clearRetainingCapacity();
         }
         // Only the last published request could have received usage since the previous poll.
-        if (j.recorded > 0) self.sent_requests.lastPtr().?.usage = j.requests[j.recorded - 1].usage;
+        if (j.recorded > 0) {
+            const record = self.sent_requests.lastPtr().?;
+            record.usage = j.requests[j.recorded - 1].usage;
+            record.native_search = j.requests[j.recorded - 1].native_search;
+        }
         while (j.recorded < j.sent_count) : (j.recorded += 1) {
             const r = j.requests[j.recorded];
             std.debug.assert(r.end <= self.history.items.len);
             self.sent_requests.appendAssumeCapacity(try r.clone(self.allocator));
         }
+        try self.summary.appendSlice(self.allocator, j.summary.items[self.summary.items.len..]);
         try self.reply.appendSlice(self.allocator, j.pending.items);
         j.pending.clearRetainingCapacity();
     }
@@ -233,9 +253,12 @@ pub fn poll(self: *Chat) !void {
     self.http_status = j.http_status;
     if (self.reply.items.len > 0) {
         errdefer self.reply.clearRetainingCapacity();
+        const content = try self.reply.toOwnedSlice(self.allocator);
+        errdefer self.allocator.free(content);
         self.history.appendAssumeCapacity(.{
             .role = .assistant,
-            .content = try self.reply.toOwnedSlice(self.allocator),
+            .content = content,
+            .summary = if (self.summary.items.len != 0) try self.summary.toOwnedSlice(self.allocator) else null,
         });
     }
     self.outcomes.appendAssumeCapacity(Outcome.capture(self, self.failure));

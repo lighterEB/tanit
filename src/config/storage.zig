@@ -47,6 +47,10 @@ pub const ModelSpec = struct {
     id: []const u8,
     tools: bool = false,
     web_search: bool = false,
+    vision: bool = false,
+    input_price: ?f64 = null,
+    output_price: ?f64 = null,
+    temperature: ?f64 = null,
     fast: bool = false,
     thinking: bool = false,
     context_k: u32 = 128,
@@ -54,6 +58,11 @@ pub const ModelSpec = struct {
     // Older profiles used 1024 tokens per K. Preserve untouched limits.
     decimal_output: bool = false,
     think_map: ThinkMap = .{},
+
+    pub fn validOutput(self: ModelSpec) bool {
+        const out = self.max_out_k orelse return true;
+        return @as(u64, out) * (if (self.decimal_output) @as(u64, 1000) else 1024) < @as(u64, self.context_k) * 1000;
+    }
 
     pub const max_context_k = 4096;
     pub const max_output_k = 1024;
@@ -71,7 +80,8 @@ pub const ModelSpec = struct {
     pub fn eql(a: ModelSpec, b: ModelSpec) bool {
         return std.mem.eql(u8, a.id, b.id) and
             a.tools == b.tools and
-            a.web_search == b.web_search and
+            a.web_search == b.web_search and a.vision == b.vision and
+            a.input_price == b.input_price and a.output_price == b.output_price and a.temperature == b.temperature and
             a.fast == b.fast and
             a.thinking == b.thinking and
             a.context_k == b.context_k and

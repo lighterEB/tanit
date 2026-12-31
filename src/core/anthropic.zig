@@ -28,7 +28,6 @@ received: bool = false,
 // indices separately; never retain thinking or signature payloads.
 next_index: usize = 0,
 text_index: ?usize = null,
-tool_index: ?usize = null,
 other_index: ?usize = null,
 finished: bool = false,
 
@@ -59,15 +58,15 @@ pub fn accept(s: *@This(), a: std.mem.Allocator, e: Event, sink: anytype) !bool 
         s.next_index += 1;
         const block = e.content_block orelse return error.InvalidStream;
         if (eq(block.type, "tool_use")) {
-            if (b.seen) return error.ParallelCalls;
-            s.tool_index = index;
-            try b.append(a, .{ .index = 0, .id = block.id, .function = .{ .name = block.name } });
+            if (block.id == null or block.name == null) return error.InvalidToolCall;
+            const slot = try b.start(a, index);
+            try slot.append(a, .{ .index = index, .id = block.id, .function = .{ .name = block.name } });
             if (block.input) |input| {
                 if (input != .object) return error.InvalidToolCall;
                 if (input.object.count() != 0) {
                     const args = try std.json.Stringify.valueAlloc(a, input, .{});
                     defer a.free(args);
-                    try b.append(a, .{ .index = 0, .function = .{ .arguments = args } });
+                    try slot.append(a, .{ .index = index, .function = .{ .arguments = args } });
                 }
             }
         } else if (eq(block.type, "text")) {
@@ -80,11 +79,12 @@ pub fn accept(s: *@This(), a: std.mem.Allocator, e: Event, sink: anytype) !bool 
         }
     } else if (eq(e.type, "content_block_delta")) {
         const index = e.index orelse return error.InvalidStream;
-        if (s.text_index != index and s.tool_index != index and s.other_index != index) return error.InvalidStream;
+        const active = b.find(index);
+        if (s.text_index != index and s.other_index != index and (active == null or active.?.closed)) return error.InvalidStream;
         const d = e.delta orelse return error.InvalidStream;
         if (eq(d.type, "input_json_delta")) {
-            if (s.tool_index != index) return error.InvalidToolCall;
-            try b.append(a, .{ .index = 0, .function = .{ .arguments = d.partial_json orelse return error.InvalidStream } });
+            const slot = active orelse return error.InvalidToolCall;
+            try slot.append(a, .{ .index = index, .function = .{ .arguments = d.partial_json orelse return error.InvalidStream } });
         } else if (eq(d.type, "text_delta")) {
             if (s.text_index != index) return error.InvalidStream;
             try s.append(d.text orelse return error.InvalidStream, sink);
@@ -93,8 +93,10 @@ pub fn accept(s: *@This(), a: std.mem.Allocator, e: Event, sink: anytype) !bool 
         const index = e.index orelse return error.InvalidStream;
         if (s.text_index == index) {
             s.text_index = null;
-        } else if (s.tool_index == index) {
-            s.tool_index = null;
+        } else if (b.find(index)) |slot| {
+            if (slot.closed) return error.InvalidStream;
+            if (slot.args.items.len == 0) try slot.append(a, .{ .index = index, .function = .{ .arguments = "{}" } });
+            slot.closed = true;
         } else if (s.other_index == index) {
             s.other_index = null;
         } else return error.InvalidStream;
@@ -103,9 +105,10 @@ pub fn accept(s: *@This(), a: std.mem.Allocator, e: Event, sink: anytype) !bool 
         const d = e.delta orelse return error.InvalidStream;
         const reason = d.stop_reason orelse return false;
         if (eq(reason, "max_tokens") or eq(reason, "model_context_window_exceeded")) return error.Truncated;
-        if (s.finished or s.text_index != null or s.tool_index != null or s.other_index != null) return error.InvalidStream;
-        if (eq(reason, "tool_use") != b.seen) return error.IncompleteToolCall;
-        if (!b.seen and !eq(reason, "end_turn") and !eq(reason, "stop_sequence")) return error.UnsupportedFinish;
+        if (s.finished or s.text_index != null or s.other_index != null) return error.InvalidStream;
+        for (b.slots.items) |slot| if (!slot.closed) return error.InvalidStream;
+        if (eq(reason, "tool_use") != b.seen()) return error.IncompleteToolCall;
+        if (!b.seen() and !eq(reason, "end_turn") and !eq(reason, "stop_sequence")) return error.UnsupportedFinish;
         s.finished = true;
     } else if (eq(e.type, "message_stop")) {
         if (!s.finished) return error.InvalidStream;

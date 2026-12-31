@@ -114,6 +114,8 @@ pub fn start(s: *Workbench, chat: Chat) !void {
         t.provider_protocol = chat.config.protocol;
     }
     t.chat.command_env = s.command_env;
+    t.chat.max_tool_calls = 12;
+    t.chat.search_endpoint = if (s.environ) |env| env.get("TANIT_SEARCH_URL") else null;
     s.next_id += 1;
     s.thread_menu_id = null;
     try s.threads.append(s.allocator, t);
@@ -789,8 +791,9 @@ fn replyBody(c: *ui.Context, p: Palette, content: []const u8) void {
 fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const u8 {
     if (chat.stopping()) return i18n.tr(.stopping);
     if (controller.pendingApproval() != null) return i18n.tr(.awaiting_approval);
+    if (chat.running_web) |action| return c.print("{s} · {s}", .{ i18n.tr(if (action.native) .native_search else if (action.search) .feed_web_search else .feed_web_fetch), Thread.preview(c, action.text) });
     if (chat.running_command) return i18n.tr(.running_command);
-    if (chat.history.items.len != 0 and chat.config.tool_model.len == 0 and chat.failure == null and !controller.isRunning(chat)) return i18n.tr(.tools_off);
+    if (chat.history.items.len != 0 and chat.config.tool_model.len == 0 and !chat.config.web_search and chat.failure == null and !controller.isRunning(chat)) return i18n.tr(.tools_off);
     if (controller.isRunning(chat)) return i18n.tr(if (chat.reply.items.len == 0) .waiting_reply else .generating);
     const err = chat.failure orelse return "";
     if (@import("network_form.zig").failure(err)) |key| return i18n.tr(key);
@@ -799,7 +802,6 @@ fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const 
             error.ToolDenied => i18n.tr(.tool_refused),
             error.ToolLimit => i18n.tr(.turn_tool_limit),
             error.InvalidPath => i18n.tr(.tool_path),
-            error.ParallelCalls => i18n.tr(.serial_only),
             error.InvalidToolCall, error.IncompleteToolCall, error.UnknownTool, error.DuplicateCall => i18n.tr(.bad_tool),
             error.Truncated => i18n.tr(.model_length),
             error.ContextTooLarge => i18n.tr(.turn_too_large),
@@ -1091,16 +1093,49 @@ fn workspaceView(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, full: bo
     }
 }
 
+fn webFailure(result: @import("../core/tools.zig").Result) i18n.Key {
+    return switch (@import("../core/web.zig").Failure.fromResult(result)) {
+        .dns => .web_dns,
+        .address => .web_address,
+        .proxy => .proxy_failed,
+        .timeout => .web_timeout,
+        .access => .web_access,
+        .limited => .web_limited,
+        .redirect => .web_redirect,
+        .empty => .web_empty,
+        .unsupported => .web_format,
+        .connection, .other => .web_failed,
+    };
+}
+
+fn webDetails(c: *ui.Context, p: Palette, record: Message) void {
+    const data = std.json.parseFromSliceLeaky(@import("../core/tools.zig").Result, c.alloc(), record.content, .{}) catch return;
+    const prefix = @import("../core/web.zig").result_prefix;
+    const text = switch (data.status) {
+        .failed => i18n.tr(webFailure(data)),
+        .denied => i18n.tr(.denied),
+        .canceled => i18n.tr(.interrupted),
+        .success => if (std.mem.startsWith(u8, data.text, prefix)) data.text[prefix.len..] else if (std.mem.startsWith(u8, data.text, "Built-in web search authorized")) i18n.tr(.web_authorized) else data.text,
+    };
+    const box = ui.div(c).column().wFull().px(12).py(7).gap(4).rounded(7).bg(p.inset);
+    defer box.end();
+    c.node(box.index).style.selectable = true;
+    ui.text(c, text, .{ .size = 12.5, .color = c.theme.muted, .wrap = true, .leading = 1.45 });
+}
+
 fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
     const tools = @import("../core/tools.zig");
     const calls = request.tool_calls orelse return true;
     if (calls.len != 1 or !std.mem.eql(u8, calls[0].id, result.tool_call_id orelse return true)) return true;
     const call = calls[0];
-    const row = ui.div(c).row().control().wFull().px(11).h(20).itemsCenter().gap(6).rounded(5);
-    defer row.end();
-    const state = c.state(struct { open: bool = false, status: ?i18n.Key = null }, "step");
+    const web_call = std.mem.eql(u8, call.function.name, "web_search") or std.mem.eql(u8, call.function.name, "web_fetch");
+    const row = ui.div(c).row().control().wFull().px(11).h(24).itemsCenter().gap(6).rounded(5);
+    const state = c.state(struct { open: bool = false, status: ?i18n.Key = null, reason: ?i18n.Key = null }, "step");
     if (state.status == null) {
         const parsed = std.json.parseFromSliceLeaky(tools.Result, c.alloc(), result.content, .{}) catch null;
+        if (web_call) if (parsed) |value| {
+            if (value.status == .failed) state.reason = webFailure(value);
+        };
         state.status = if (parsed) |value| switch (value.status) {
             .success => .success,
             .failed => .failure,
@@ -1110,6 +1145,7 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
     }
     const req = tools.Request.parse(c.alloc(), call) catch null;
     const action = if (req) |item| i18n.tr(switch (item.kind) {
+        .web => if (item.web.?.search) .feed_web_search else .feed_web_fetch,
         .clock => .feed_clock,
         .read => .feed_read,
         .search => .feed_search,
@@ -1118,6 +1154,7 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
         .command => .feed_run,
     }) else call.function.name;
     const detail = if (req) |item| blk: {
+        if (item.web) |web| break :blk web.text;
         if (item.kind == .clock) break :blk "";
         if (item.batch) |batch| break :blk std.mem.join(c.alloc(), ", ", batch.paths[0..batch.count]) catch call.function.name;
         if (item.lookup) |lookup| break :blk lookup.query;
@@ -1138,7 +1175,16 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
     ui.text(c, detail, .{ .size = 12.5, .color = p.hint, .truncate = .middle });
     subject.end();
     if (state.status != .success) ui.text(c, i18n.tr(state.status.?), .{ .size = 12, .color = c.theme.danger });
-    if (hit.hovered or hit.focus_visible or state.open) ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = p.hint });
+    if (hit.hovered or hit.focus_visible or state.open or state.reason != null) ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = p.hint });
+    row.end();
+    if (web_call) {
+        if (state.open) webDetails(c, p, result) else if (state.reason) |reason| {
+            const line = ui.div(c).wFull().px(11);
+            ui.text(c, i18n.tr(reason), .{ .size = 12, .color = c.theme.muted, .wrap = true });
+            line.end();
+        }
+        return false;
+    }
     return state.open;
 }
 

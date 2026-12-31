@@ -19,6 +19,7 @@ const escape_cost = blk: {
 };
 
 fn size(message: Message) usize {
+    // The message window covers text. Image bytes have a separate attachment cap.
     // Invalid UTF-8 serializes as a byte array, not a JSON string.
     if (message.role != .tool and message.tool_calls == null and message.tool_call_id == null and
         std.unicode.utf8ValidateSlice(message.content))
@@ -221,6 +222,17 @@ pub const Sent = struct {
     tools: bool,
     usage: ?@import("provider.zig").Usage = null,
     compacted_results: ?usize = null,
+    history_excerpts: ?bool = null,
+    native_search: ?bool = null,
+    input_price: ?f64 = null,
+    output_price: ?f64 = null,
+
+    pub fn estimatedCost(r: Sent) ?f64 {
+        const usage = r.usage orelse return null;
+        const input: f64 = @floatFromInt(usage.prompt_tokens orelse return null);
+        const output: f64 = @floatFromInt(usage.completion_tokens orelse return null);
+        return (input * (r.input_price orelse return null) + output * (r.output_price orelse return null)) / 1e6;
+    }
 
     pub fn clone(r: Sent, a: Allocator) !Sent {
         var copy = r;

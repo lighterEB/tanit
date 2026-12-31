@@ -15,6 +15,22 @@ pub fn encode(
     reasoning_value: []const u8,
     fast: bool,
 ) ![]u8 {
+    return encodeConfigured(a, protocol, model, messages, tools, max_output_tokens, reasoning, reasoning_mode, reasoning_value, fast, null);
+}
+
+pub fn encodeConfigured(
+    a: Allocator,
+    protocol: provider.Protocol,
+    model: []const u8,
+    messages: []const provider.Message,
+    tools: ?@import("tools.zig").Catalog,
+    max_output_tokens: ?u32,
+    reasoning: ?provider.Reasoning,
+    reasoning_mode: provider.ReasoningMode,
+    reasoning_value: []const u8,
+    fast: bool,
+    temperature: ?f64,
+) ![]u8 {
     const anthropic = protocol == .anthropic;
     var out: std.Io.Writer.Allocating = .init(a);
     defer out.deinit();
@@ -24,6 +40,10 @@ pub fn encode(
     try json.write(model);
     try json.objectField("stream");
     try json.write(true);
+    if (temperature != null and reasoning == null) {
+        try json.objectField("temperature");
+        try json.write(temperature);
+    }
     if (anthropic) {
         const budget: ?u32 = if (reasoning != null and reasoning_mode == .budget) blk: {
             const parsed = std.fmt.parseInt(u32, reasoning_value, 10) catch break :blk null;
@@ -31,7 +51,8 @@ pub fn encode(
         } else null;
         const base_max = max_output_tokens orelse provider.Protocol.anthropic.metadata().default_output_tokens.?;
         try json.objectField("max_tokens");
-        try json.write(if (budget) |b| @max(base_max, b +| 1024) else base_max);
+        if (budget) |b| if (max_output_tokens != null and b >= base_max) return error.InvalidConfig;
+        try json.write(if (budget != null and max_output_tokens == null) @max(base_max, budget.? +| 1024) else base_max);
         if (budget) |b| {
             try json.objectField("thinking");
             try json.write(.{ .type = "enabled", .budget_tokens = b });
@@ -39,7 +60,7 @@ pub fn encode(
     } else {
         if (reasoning) |effort| if (reasoning_mode == .effort) {
             try json.objectField("reasoning");
-            try json.write(.{ .effort = if (reasoning_value.len != 0) reasoning_value else @tagName(effort) });
+            try json.write(.{ .effort = if (reasoning_value.len != 0) reasoning_value else @tagName(effort), .summary = "auto" });
         };
         if (fast) {
             try json.objectField("service_tier");
@@ -52,9 +73,17 @@ pub fn encode(
         try json.objectField("store");
         try json.write(false);
     }
+    if (tools != null) {
+        try json.objectField(if (anthropic) "system" else "instructions");
+        try json.write(@import("tools.zig").Catalog.instructions);
+    }
     try json.objectField(if (anthropic) "messages" else "input");
     try json.beginArray();
     for (messages) |m| {
+        if (m.image != null) {
+            if (anthropic) try m.writeImage(&json, .anthropic) else try m.writeImage(&json, .responses);
+            continue;
+        }
         if (m.tool_calls) |items| {
             if (items.len != 1) return error.InvalidToolCall;
             const c = items[0];
@@ -95,6 +124,8 @@ pub fn encode(
             try json.objectField("tool_choice");
             try json.write(.{ .type = "auto", .disable_parallel_tool_use = true });
         } else {
+            try json.objectField("tool_choice");
+            if (catalog.require_search) try json.write(.{ .type = "web_search" }) else try json.write("auto");
             try json.objectField("parallel_tool_calls");
             try json.write(false);
         }
@@ -141,7 +172,7 @@ pub const Tokens = struct {
     }
 };
 
-pub fn consume(comptime Adapter: type, io: std.Io, a: Allocator, reader: *std.Io.Reader, sink: anytype) !?calls.Call {
+pub fn consume(comptime Adapter: type, io: std.Io, a: Allocator, reader: *std.Io.Reader, sink: anytype) !?[]const calls.Call {
     var events = @import("sse.zig").Events.init(a);
     defer events.deinit();
     var state: Adapter = .{};
@@ -155,13 +186,13 @@ pub fn consume(comptime Adapter: type, io: std.Io, a: Allocator, reader: *std.Io
         };
         defer parsed.deinit();
         if (try state.accept(a, parsed.value, sink)) {
-            if (sink.builder.seen) return try sink.builder.finish(a);
+            if (sink.builder.seen()) return try sink.builder.finish(a);
             return if (state.received) null else error.EmptyResponse;
         }
     }
 }
 
-test "native calls reject mixed identities, parallel use and unfinished streams" {
+test "native calls reject mixed identities, duplicate indices and unfinished streams" {
     const Sink = struct {
         builder: calls.Builder = .{},
         pub fn reportUsage(_: *@This(), _: provider.Usage) void {}
@@ -183,9 +214,9 @@ test "native calls reject mixed identities, parallel use and unfinished streams"
     const Messages = @import("anthropic.zig");
     inline for (.{
         .{ Responses, response ++ mixed, error.InvalidToolCall },
-        .{ Responses, response ++ response, error.ParallelCalls },
+        .{ Responses, response ++ response, error.InvalidToolCall },
         .{ Responses, response ++ completed, error.IncompleteToolCall },
-        .{ Messages, message ++ parallel, error.ParallelCalls },
+        .{ Messages, message ++ parallel, error.InvalidToolCall },
         .{ Messages, message ++ unfinished, error.EndOfStream },
     }) |case| {
         var reader = std.Io.Reader.fixed(case[1]);

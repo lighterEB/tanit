@@ -27,8 +27,22 @@ key: []const u8,
 network: @import("network.zig").Settings,
 model: []const u8,
 messages: []const provider.Message,
+user_input: []const u8,
 project: []const u8,
 create_chat_dir: bool,
+web_enabled: bool,
+search_unavailable: bool = false,
+native_web: bool,
+native_search: @import("native_search.zig").Kind = .none,
+search_query: ?[]const u8 = null,
+searched: bool = false,
+search_flushed: usize = 0,
+sources: std.ArrayList([]const u8) = .empty,
+vision: bool,
+input_price: ?f64,
+output_price: ?f64,
+temperature: ?f64,
+search_endpoint: ?[]const u8,
 command_env: @import("command.zig").Environment,
 tools: bool,
 max_tool_calls: usize,
@@ -44,6 +58,7 @@ task_id: usize,
 handoff: bool,
 range_read: bool,
 compact_results: bool,
+compact_history: bool,
 batch_read: bool,
 checkpoint_pairs: bool,
 checkpoint_done: std.Io.Event = .unset,
@@ -78,6 +93,7 @@ requests: [agent.hard_max_calls + 1]@import("context.zig").Sent = undefined,
 sent_count: usize = 0,
 recorded: usize = 0,
 mutex: std.Io.Mutex = .init,
+summary: std.ArrayList(u8) = .empty,
 pending: std.ArrayList(u8) = .empty,
 wake: std.Io.Event = .unset,
 stop: std.Io.Event = .unset,
@@ -107,6 +123,7 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
         .destination_label = label,
         .model = try a.dupe(u8, name),
         .messages = chat.history.items,
+        .user_input = chat.history.items[chat.history.items.len - 1].content,
         .project = chat.toolRoot(),
         .create_chat_dir = chat.project.len == 0 and chat.chat_dir.len != 0,
         .command_env = chat.command_env,
@@ -127,10 +144,18 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
         .task_id = chat.task_id,
         .range_read = chat.range_read and chat.enabled.contains(.read) and chat.read_once == null,
         .compact_results = chat.compact_results,
+        .compact_history = chat.compact_history and !chat.handoff and !chat.continuing,
         .batch_read = chat.batch_read and chat.enabled.contains(.read) and chat.read_once == null,
         .checkpoint_pairs = chat.checkpoint_pairs,
         .read_once = chat.read_once,
-        .enabled = if (chat.toolRoot().len == 0) chat.enabled.intersectWith(.initOne(.clock)) else chat.enabled,
+        .web_enabled = chat.config.web_search and std.mem.eql(u8, name, chat.config.web_model) and !@import("native_search.zig").offline(chat.history.items[chat.history.items.len - 1].content),
+        .native_web = chat.config.native_web,
+        .vision = chat.config.vision,
+        .input_price = chat.config.input_price,
+        .output_price = chat.config.output_price,
+        .temperature = chat.config.temperature,
+        .search_endpoint = chat.search_endpoint,
+        .enabled = if (!std.mem.eql(u8, name, chat.config.tool_model)) chat.enabled.intersectWith(.initOne(.web)) else if (chat.toolRoot().len == 0) chat.enabled.intersectWith(.initMany(&.{ .clock, .web })) else chat.enabled,
         .budget = chat.config.budget(),
         .include_usage = chat.config.include_usage,
         .max_output_tokens = chat.config.max_output_tokens,
@@ -148,10 +173,12 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
     errdefer a.free(j.model);
     errdefer j.arena.deinit();
     const arena = j.arena.allocator();
+    if (j.search_endpoint) |url| j.search_endpoint = try arena.dupe(u8, url);
     j.reasoning_value = try arena.dupe(u8, chat.config.reasoning_value);
     j.network = try chat.config.network.snapshot(arena);
     errdefer j.network.wipeSnapshot();
     j.messages = try @import("context/builder.zig").overlay(arena, j.messages, brief, j.budget);
+    j.tools = @import("tools.zig").Catalog.fromSink(j) != null;
     j.supervisor = try j.io.concurrent(supervise, .{j});
     return j;
 }
@@ -166,6 +193,10 @@ pub fn sent(j: *Job, first: usize, end: usize, bytes: usize) void {
         .model = j.model,
         .destination = j.destination_label,
         .tools = j.tools,
+
+        .input_price = j.input_price,
+        .output_price = j.output_price,
+        .history_excerpts = if (j.compact_history and j.messages.len > 1) true else null,
         .compacted_results = if (j.compacted == 0) null else j.compacted,
     };
     j.sent_count += 1;
@@ -178,8 +209,44 @@ pub fn reportUsage(j: *Job, usage: provider.Usage) void {
     j.requests[j.sent_count - 1].usage = usage;
 }
 
+pub fn confirmSearch(j: *Job) void {
+    j.mutex.lockUncancelable(j.io);
+    defer j.mutex.unlock(j.io);
+    j.requests[j.sent_count - 1].native_search = true;
+    j.updated.set(j.io);
+}
+
+pub fn cite(j: *Job, url: []const u8) !void {
+    if (j.native_search == .none or j.sources.items.len >= 12 or url.len > 4095 or !std.mem.startsWith(u8, url, "https://") or std.mem.findAny(u8, url, " \r\n\t<>") != null) return;
+    for (j.sources.items) |prior| if (std.mem.eql(u8, url, prior)) return;
+    const a = j.arena.allocator();
+    try j.sources.append(a, try a.dupe(u8, url));
+    j.searched = true;
+}
+
+pub fn appendSummary(j: *Job, text: []const u8) !void {
+    try j.mutex.lock(j.io);
+    defer j.mutex.unlock(j.io);
+    if (j.summary.items.len + text.len <= 32768) try j.summary.appendSlice(j.allocator, text);
+    j.updated.set(j.io);
+}
+
 pub fn append(j: *Job, text: []const u8) !void {
     if (j.tools) try j.round_text.appendSlice(j.allocator, text);
+    if (j.search_query != null) {
+        if (j.searched) try j.flushSearch();
+        return;
+    }
+    try j.flushText(text);
+}
+
+pub fn flushSearch(j: *Job) !void {
+    const bytes = j.round_text.items[j.search_flushed..];
+    if (bytes.len != 0) try j.flushText(bytes);
+    j.search_flushed = j.round_text.items.len;
+}
+
+fn flushText(j: *Job, text: []const u8) !void {
     try j.mutex.lock(j.io);
     defer j.mutex.unlock(j.io);
     if (j.stop.isSet()) return error.Canceled;
@@ -253,6 +320,7 @@ pub fn cancel(j: *Job) void {
 
 pub fn destroy(j: *Job) void {
     j.allocator.free(j.destination_label);
+    j.summary.deinit(j.allocator);
     j.pending.deinit(j.allocator);
     j.builder.deinit(j.allocator);
     j.round_text.deinit(j.allocator);

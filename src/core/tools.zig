@@ -61,6 +61,7 @@ fn checkDepth(value: std.json.Value, depth: u8) error{InvalidToolCall}!void {
 
 pub const Request = struct {
     kind: Kind,
+    web: ?@import("web.zig").Action = null,
     batch: ?*const @import("read_batch.zig") = null,
     range: ?LineRange = null,
     path: []const u8 = "",
@@ -99,6 +100,10 @@ pub const Request = struct {
         const kind = variant.kind();
         const options: std.json.ParseOptions = .{ .allocate = .alloc_always };
         const req: Request = switch (variant) {
+            .web_search, .web_fetch => {
+                const action = try @import("web.zig").Action.parse(arena, variant == .web_search, arguments);
+                return .{ .kind = .web, .web = action };
+            },
             .get_current_time => {
                 _ = try std.json.parseFromSliceLeaky(struct {}, arena, arguments, options);
                 return .{ .kind = .clock };
@@ -199,6 +204,7 @@ pub const Request = struct {
         }
         if (b.external != null) return false;
         switch (a.kind) {
+            .web => return a.web.?.search == b.web.?.search and std.mem.eql(u8, a.web.?.text, b.web.?.text),
             .clock => return true,
             .command => return a.process == b.process and a.process_id == b.process_id and
                 std.mem.eql(u8, a.script, b.script),
@@ -226,12 +232,14 @@ pub const Request = struct {
 };
 
 pub const Result = struct {
+    web_failure: ?@import("web.zig").Failure = null,
     status: enum { success, failed, denied, canceled },
     text: []const u8,
 };
 
 pub const Context = struct {
     env: command.Environment,
+    web: @import("web.zig").Service = .{},
     command_timeout: u16 = 60,
     manager: ?*@import("command/manager.zig") = null,
     mcp: ?*@import("mcp.zig") = null,
@@ -242,7 +250,7 @@ pub const Context = struct {
 
     fn apply(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) ![]const u8 {
         switch (req.kind) {
-            .command, .clock => unreachable,
+            .command, .clock, .web => unreachable,
             .search => {
                 const results = try search.run(io, arena, root, req.lookup.?, null);
                 return results.report(arena);
@@ -276,6 +284,7 @@ pub const Context = struct {
     }
 
     pub fn execute(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) !Result {
+        if (req.web) |action| return ctx.web.execute(io, arena, action);
         if (req.kind == .clock) {
             const now = @import("local_time.zig").now() orelse return .{ .status = .failed, .text = "无法读取本机时间。" };
             return .{ .status = .success, .text = try now.text(arena) };

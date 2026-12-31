@@ -154,6 +154,7 @@ pub fn approval(
         defer header.end();
         const left = ui.div(c).row().grow().itemsCenter().gap(7);
         const icon_name: []const u8 = if (is_mcp) "puzzlepiece.extension" else switch (op.kind) {
+            .web => "globe",
             .clock => "clock",
             .read => "doc.text",
             .edit => "pencil",
@@ -173,6 +174,7 @@ pub fn approval(
                 .status => i18n.tr(.approve_status),
             }
         else switch (op.kind) {
+            .web => i18n.tr(if (op.web.?.native) .native_approval else if (op.web.?.fallback) .fallback_approval else if (op.web.?.search) .approve_web_search else .approve_web_fetch),
             .clock => i18n.tr(.approve_clock),
             .read => if (op.batch != null)
                 i18n.tr(.approve_batch)
@@ -202,7 +204,9 @@ pub fn approval(
         const details = ui.div(c).column().wFull().gap(5);
         defer details.end();
         c.node(details.index).style.selectable = true;
-        if (op.kind == .clock) {
+        if (op.web) |action| {
+            ui.text(c, if (action.native) i18n.fmt(c, .native_details, .{ action.text, action.destination }) else i18n.fmt(c, .web_details, .{ action.text, action.destination, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .color = c.theme.muted });
+        } else if (op.kind == .clock) {
             ui.text(c, i18n.fmt(c, .clock_details, .{chat.config.endpoint}), .{ .size = 12.5, .wrap = true, .color = c.theme.muted });
         } else if (op.external) |ext| {
             ui.text(c, i18n.fmt(c, .mcp_details, .{ ext.name, ext.arguments, chat.config.endpoint }), .{ .mono = true, .wrap = true, .size = 12, .leading = 1.4, .color = c.theme.muted });
@@ -261,7 +265,7 @@ pub fn approval(
     else if (is_process)
         i18n.tr(.confirm_job)
     else switch (op.kind) {
-        .clock, .read => i18n.tr(.allow_once),
+        .web, .clock, .read => i18n.tr(.allow_once),
         .edit => i18n.tr(.confirm_edit),
         .create => i18n.tr(.confirm_create),
         .search => i18n.tr(.confirm_search),

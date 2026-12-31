@@ -26,6 +26,31 @@ pub const Input = struct {
     }
 };
 
+// Only shorten old messages in the outgoing copy. Preserve indices and tool pairs.
+pub fn compact(a: Allocator, prior: usize, history: []const Message) ![]const Message {
+    const messages = try a.dupe(Message, history);
+    for (messages[0..prior]) |*m| {
+        if (m.role == .tool) {
+            if (m.content.len > 1024) {
+                const result = std.json.parseFromSliceLeaky(@import("../tools.zig").Result, a, m.content, .{ .ignore_unknown_fields = true }) catch continue;
+                m.content = try std.json.Stringify.valueAlloc(a, .{ .status = result.status, .text = try excerpt(a, result.text, 768) }, .{});
+            }
+        } else if (m.tool_calls == null) {
+            m.content = try excerpt(a, m.content, if (m.role == .user) 2048 else 1536);
+        }
+    }
+    return messages;
+}
+
+fn excerpt(a: Allocator, text: []const u8, limit: usize) ![]const u8 {
+    if (text.len <= limit) return text;
+    var first = limit / 2;
+    var last = text.len - limit / 2;
+    while (first != 0 and text[first] & 0xc0 == 0x80) first -= 1;
+    while (last < text.len and text[last] & 0xc0 == 0x80) last += 1;
+    return a.print("{s}\n[… excerpt …]\n{s}", .{ text[0..first], text[last..] });
+}
+
 // The job borrows the original messages and owns only the overlay. No concatenation
 // or history copy is needed for ordinary turns without an approved brief.
 pub fn overlay(arena: Allocator, history: []const Message, extra: []const u8, budget: usize) ![]const Message {

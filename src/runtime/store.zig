@@ -20,6 +20,7 @@ const Thread = struct {
     brief: ?[]const Brief.Entry = null,
     changes: ?changes.Baseline = null,
     messages: []const Message,
+    compact_history: bool = false,
     message_minutes: []const ?u16 = &.{},
     requests: []const Sent = &.{},
     outcomes: []const Outcome = &.{},
@@ -176,6 +177,7 @@ pub fn restore(s: *Store, app: anytype) !void {
         }
         current.draft.set(t.draft);
         if (current.draft.text().len != t.draft.len) return error.OutOfMemory;
+        current.chat.compact_history = t.compact_history;
         try current.chat.history.ensureTotalCapacity(s.a, t.messages.len);
         for (t.messages) |m| current.chat.history.appendAssumeCapacity(try m.clone(s.a));
         if (@hasField(@TypeOf(current.*), "message_minutes")) {
@@ -237,6 +239,7 @@ fn revision(app: anytype) u64 {
         if (t.runtime.role) |r| hash.update(r);
         std.hash.autoHash(&hash, t.runtime.brief.entries.items.len);
         std.hash.autoHash(&hash, t.runtime.tracking.base != null);
+        std.hash.autoHash(&hash, t.chat.compact_history);
         std.hash.autoHash(&hash, t.chat.history.items.len);
         std.hash.autoHash(&hash, t.chat.reply.items.len);
         std.hash.autoHash(&hash, t.chat.sent_requests.items.len);
@@ -339,6 +342,7 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
                 break :blk probe.destination();
             } else null,
             .messages = messages,
+            .compact_history = chat.compact_history,
             .message_minutes = if (@hasField(@TypeOf(t.*), "message_minutes")) try a.dupe(?u16, t.message_minutes.items) else &.{},
             .requests = requests,
             .outcomes = try a.dupe(Outcome, chat.outcomes.items),

@@ -8,10 +8,27 @@ pub const Message = struct {
     tool_calls: ?[]const calls.Call = null,
     tool_call_id: ?[]const u8 = null,
     content: []const u8,
+    image: ?[]const u8 = null,
+    summary: ?[]const u8 = null,
+
+    pub fn writeImage(m: Message, json: *std.json.Stringify, comptime protocol: Protocol) !void {
+        const image = m.image.?;
+        const text = .{ .type = if (protocol == .responses) @as([]const u8, "input_text") else "text", .text = m.content };
+        switch (protocol) {
+            .chat => try json.write(.{ .role = "user", .content = .{ text, .{ .type = "image_url", .image_url = .{ .url = image } } } }),
+            .responses => try json.write(.{ .role = "user", .content = .{ text, .{ .type = "input_image", .image_url = image } } }),
+            .anthropic => {
+                const source = .{ .type = "base64", .media_type = if (std.mem.startsWith(u8, image, "data:image/png;")) @as([]const u8, "image/png") else "image/jpeg", .data = image[(std.mem.findScalar(u8, image, ',') orelse return error.InvalidImage) + 1 ..] };
+                try json.write(.{ .role = "user", .content = .{ text, .{ .type = "image", .source = source } } });
+            },
+        }
+    }
 
     pub fn clone(m: Message, a: std.mem.Allocator) !Message {
         var copy = Message{ .role = m.role, .content = try a.dupe(u8, m.content) };
         errdefer copy.deinit(a);
+        if (m.summary) |s| copy.summary = try a.dupe(u8, s);
+        if (m.image) |img| copy.image = try a.dupe(u8, img);
         if (m.tool_call_id) |id| copy.tool_call_id = try a.dupe(u8, id);
         if (m.tool_calls) |items| {
             if (items.len != 1) return error.InvalidToolCall;
@@ -33,6 +50,8 @@ pub const Message = struct {
 
     pub fn deinit(m: Message, a: std.mem.Allocator) void {
         a.free(m.content);
+        if (m.summary) |s| a.free(s);
+        if (m.image) |img| a.free(img);
         if (m.tool_call_id) |id| a.free(id);
         if (m.tool_calls) |items| {
             for (items) |call| {
@@ -93,6 +112,14 @@ pub const Config = struct {
     endpoint: []const u8,
     key: []const u8,
     requires_key: bool = false,
+    web_search: bool = false,
+    native_web: bool = false,
+    vision: bool = false,
+    input_price: ?f64 = null,
+    output_price: ?f64 = null,
+    temperature: ?f64 = null,
+    web_model: []const u8 = "",
+    context_tokens: ?u32 = null,
     tool_model: []const u8 = "",
     context_kib: u16 = @import("context.zig").default_kib,
     include_usage: bool = false,
@@ -110,6 +137,8 @@ pub const Config = struct {
 
     pub fn validate(self: Config) !std.Uri {
         try self.network.validate();
+        if (self.temperature) |v| if (!std.math.isFinite(v) or v < 0 or v > if (self.protocol == .anthropic) @as(f64, 1) else 2) return error.InvalidConfig;
+        if (self.context_tokens) |capacity| if ((self.max_output_tokens orelse 0) >= capacity) return error.InvalidConfig;
         if (self.requires_key and self.key.len == 0) return error.MissingKey;
         if (self.endpoint.len == 0) return error.MissingEndpoint;
         if (std.mem.findAny(u8, self.endpoint, " \r\n\t") != null) return error.InvalidConfig;
@@ -165,7 +194,7 @@ const Chunk = struct {
     usage: ?std.json.Value = null,
     @"error": ?std.json.Value = null,
     choices: ?[]const struct {
-        delta: struct { content: ?[]const u8 = null, tool_calls: ?[]const calls.Delta = null } = .{},
+        delta: struct { annotations: ?[]const struct { url_citation: ?struct { url: []const u8 } = null } = null, content: ?[]const u8 = null, tool_calls: ?[]const calls.Delta = null } = .{},
         finish_reason: ?[]const u8 = null,
     } = null,
 };
@@ -176,7 +205,7 @@ fn consume(
     reader: *std.Io.Reader,
     sink: anytype,
     builder: *calls.Builder,
-) !?calls.Call {
+) !?[]const calls.Call {
     var events = Events.init(allocator);
     defer events.deinit();
     var received = false;
@@ -184,7 +213,7 @@ fn consume(
         try io.checkCancel();
         const data = try events.next(reader);
         if (std.mem.eql(u8, data, "[DONE]")) {
-            if (builder.seen) return error.IncompleteToolCall;
+            if (builder.seen()) return error.IncompleteToolCall;
             return if (received) null else error.EmptyResponse;
         }
         const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
@@ -199,8 +228,10 @@ fn consume(
         const choices = parsed.value.choices orelse return error.InvalidStream;
         if (choices.len == 0) continue; // Usage-only chunk.
         const choice = choices[0];
+        if (@hasDecl(@TypeOf(sink.*), "cite")) {
+            if (choice.delta.annotations) |annotations| for (annotations) |ann| if (ann.url_citation) |citation| try sink.cite(citation.url);
+        }
         if (choice.delta.tool_calls) |parts| {
-            if (parts.len > 1) return error.ParallelCalls;
             for (parts) |part| try builder.append(allocator, part);
         }
         if (choice.delta.content) |text| {
@@ -218,8 +249,11 @@ fn consume(
                 if (try trailingUsage(io, allocator, &events, reader)) |u| sink.reportUsage(u);
             }
             if (truncated) return error.Truncated;
-            if (tool_call) return try builder.finish(allocator);
-            if (builder.seen) return error.IncompleteToolCall;
+            if (tool_call) {
+                for (builder.slots.items, 0..) |slot, i| if (slot.index != i) return error.IncompleteToolCall;
+                return try builder.finish(allocator);
+            }
+            if (builder.seen()) return error.IncompleteToolCall;
             if (!stopped) return error.UnsupportedFinish;
             return if (received) null else error.EmptyResponse;
         }
@@ -257,6 +291,19 @@ fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, read
     return task.await(io);
 }
 
+const ChatMessages = struct {
+    messages: []const Message,
+    guidance: bool,
+    pub fn jsonStringify(self: ChatMessages, out: *std.json.Stringify) !void {
+        try out.beginArray();
+        if (self.guidance) try out.write(.{ .role = "system", .content = @import("tools.zig").Catalog.instructions });
+        for (self.messages) |m| {
+            if (m.image != null) try m.writeImage(out, .chat) else try out.write(.{ .role = m.role, .tool_calls = m.tool_calls, .tool_call_id = m.tool_call_id, .content = m.content });
+        }
+        try out.endArray();
+    }
+};
+
 pub fn encodeChat(
     allocator: std.mem.Allocator,
     model: []const u8,
@@ -270,21 +317,40 @@ pub fn encodeChat(
     reasoning_value: []const u8,
     fast: bool,
 ) ![]u8 {
+    return encodeChatConfigured(allocator, model, messages, catalog, include_usage, tools, max_output_tokens, reasoning, reasoning_mode, reasoning_value, fast, null);
+}
+
+pub fn encodeChatConfigured(
+    allocator: std.mem.Allocator,
+    model: []const u8,
+    messages: []const Message,
+    catalog: ?@import("tools.zig").Catalog,
+    include_usage: bool,
+    tools: bool,
+    max_output_tokens: ?u32,
+    reasoning: ?Reasoning,
+    reasoning_mode: ReasoningMode,
+    reasoning_value: []const u8,
+    fast: bool,
+    temperature: ?f64,
+) ![]u8 {
     const effort: ?[]const u8 = if (reasoning) |level|
         (if (reasoning_mode == .effort) (if (reasoning_value.len != 0) reasoning_value else @tagName(level)) else null)
     else
         null;
     return std.json.Stringify.valueAlloc(allocator, .{
         .model = model,
-        .messages = messages,
+        .messages = ChatMessages{ .messages = messages, .guidance = catalog != null },
         .stream = true,
         .reasoning_effort = effort,
+        .temperature = if (reasoning == null) temperature else null,
         .service_tier = if (fast) @as(?[]const u8, "priority") else null,
         .max_tokens = if (effort == null) max_output_tokens else null,
         .max_completion_tokens = if (effort != null) max_output_tokens else null,
         .stream_options = if (include_usage) .{ .include_usage = true } else null,
         .tools = catalog,
-        .parallel_tool_calls = if (tools) @as(?bool, false) else null,
+        .tool_choice = if (catalog != null) @as(?[]const u8, "auto") else null,
+        .parallel_tool_calls = if (tools and catalog != null) @as(?bool, false) else null,
     }, .{ .emit_null_optional_fields = false });
 }
 
@@ -297,23 +363,41 @@ pub fn stream(
     messages: []const Message,
     start: usize,
     sink: anytype,
-) !?calls.Call {
+) !?[]const calls.Call {
     const native = @import("native.zig");
     sink.phase.store(.request_setup, .monotonic);
     const catalog = @import("tools.zig").Catalog.fromSink(sink);
-    const body = if (sink.protocol != .chat)
-        try native.encode(allocator, sink.protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning, sink.reasoning_mode, sink.reasoning_value, sink.fast)
+    const search = @import("native_search.zig");
+    const protocol: Protocol = if (sink.native_search == .responses) .responses else sink.protocol;
+    const target = if (sink.native_search != .none) try search.endpoint(sink, sink.native_search) else uri;
+    const body = if (sink.native_search == .gemini)
+        try search.encodeGemini(allocator, messages, sink.max_output_tokens, sink.temperature)
+    else if (sink.native_search == .search_chat)
+        try std.json.Stringify.valueAlloc(allocator, .{ .model = model, .messages = ChatMessages{ .messages = messages, .guidance = false }, .stream = true, .web_search_options = struct {}{}, .max_completion_tokens = sink.max_output_tokens }, .{ .emit_null_optional_fields = false })
+    else if (protocol != .chat)
+        try native.encodeConfigured(allocator, protocol, model, messages, catalog, sink.max_output_tokens, sink.reasoning, sink.reasoning_mode, sink.reasoning_value, sink.fast, sink.temperature)
     else
-        try encodeChat(allocator, model, messages, catalog, sink.include_usage, sink.tools, sink.max_output_tokens, sink.reasoning, sink.reasoning_mode, sink.reasoning_value, sink.fast);
+        try encodeChatConfigured(allocator, model, messages, catalog, sink.include_usage, sink.tools, sink.max_output_tokens, sink.reasoning, sink.reasoning_mode, sink.reasoning_value, sink.fast, sink.temperature);
     defer allocator.free(body);
     if (sink.max_request_bytes) |limit| if (body.len > limit) return error.ModelRequestTooLarge;
     // Request.send includes routing, connection setup and flushing the POST.
     sink.phase.store(.connecting, .monotonic);
-    const request = try network.Request.send(allocator, io, sink.network, uri, sink.protocol, key, body);
+    const request = try network.Request.sendOnce(allocator, io, sink.network, target, if (sink.native_search == .gemini) .gemini else .{ .provider = protocol }, key, body);
     defer request.destroy();
     sink.phase.store(.awaiting_headers, .monotonic);
+    const response = request.receiveHead() catch |err| {
+        sink.sent(start, start + messages.len, body.len);
+        return err;
+    };
     sink.sent(start, start + messages.len, body.len);
-    const response = try request.receiveHead();
+    if (sink.native_search != .none and (response.status == .bad_request or response.status == .not_found or @backingInt(response.status) == 422)) {
+        var buf: [4096]u8 = undefined;
+        const details = request.reader(response, &buf).allocRemaining(allocator, .limited(32768)) catch null;
+        if (details) |bytes| {
+            defer allocator.free(bytes);
+            if (search.unsupported(@backingInt(response.status), bytes) or (response.status == .not_found and sink.protocol == .chat and sink.native_search != .search_chat and std.ascii.findIgnoreCase(bytes, "not found") != null)) return error.NativeSearchUnsupported;
+        }
+    }
     if (response.status != .ok) {
         sink.http_status = @backingInt(response.status);
         return error.HttpStatus;
@@ -326,11 +410,18 @@ pub fn stream(
     sink.phase.store(.streaming_before_text, .monotonic);
     var buffer: [8192]u8 = undefined;
     const reader = request.reader(response, &buffer);
-    return switch (sink.protocol) {
+    const call = try if (sink.native_search == .gemini) native.consume(search.Gemini, io, allocator, reader, sink) else switch (protocol) {
         .chat => consume(io, allocator, reader, sink, &sink.builder),
         .responses => native.consume(@import("responses.zig"), io, allocator, reader, sink),
         .anthropic => native.consume(@import("anthropic.zig"), io, allocator, reader, sink),
     };
+    if (call == null and sink.native_search != .none) for (sink.sources.items) |url| {
+        if (std.mem.find(u8, sink.round_text.items, url) == null) {
+            try sink.append("\n\n");
+            try sink.append(url);
+        }
+    };
+    return call;
 }
 
 test "inference HTTP failures distinguish rate limits, service failures and authorization" {

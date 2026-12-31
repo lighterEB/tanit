@@ -116,7 +116,7 @@ mcp_arena: std.heap.ArenaAllocator,
 mcp_owns_tool_model: bool = false,
 workflow_arena: std.heap.ArenaAllocator,
 runner: ?Turn.Runner = null,
-compact_results: bool = false,
+compact_results: bool = true,
 background: bool = false,
 track_changes: bool = false,
 checkpoint_urgent: bool = false,
@@ -390,8 +390,10 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
     const wa = self.workflow_arena.allocator();
     const has_mcp = if (chat.mcp) |client| client.connected() else false;
     const provider_tools = !self.mcp_owns_tool_model and std.mem.eql(u8, trimmed_model, chat.config.tool_model);
-    const available: tools.Enabled = if (chat.toolRoot().len == 0) .initOne(.clock) else .full;
-    var effective_ask: ?tools.Enabled = if (provider_tools) available else null;
+    const web_tools = chat.config.web_search and std.mem.eql(u8, trimmed_model, chat.config.web_model);
+    var available: tools.Enabled = if (!provider_tools) .empty else if (chat.toolRoot().len == 0) .initOne(.clock) else .full;
+    if (web_tools) available.insert(.web) else available.remove(.web);
+    var effective_ask: ?tools.Enabled = if (available.count() != 0) available else null;
     var prepared: Workflow.Prepared = .{};
     if (self.role) |role_name| {
         const role = profiles.load(self.io, wa, self.home, role_name, trimmed_model) catch |err| {
@@ -399,7 +401,7 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
             chat.failure = mapped;
             return mapped;
         };
-        if (provider_tools) {
+        if (available.count() != 0) {
             chat.enabled = role.tools.intersectWith(available);
             effective_ask = if (chat.enabled.count() != 0) chat.enabled else null;
         } else {
@@ -417,7 +419,7 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
             .protocol = chat.config.protocol,
             .key = @constCast(chat.config.key),
             .bearer = chat.config.requires_key,
-            .tools = provider_tools,
+            .tools = provider_tools or web_tools,
             .include_usage = chat.config.include_usage,
             .context_kib = chat.config.context_kib,
             .network = chat.config.network,
@@ -428,9 +430,13 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
         };
         self.skills.allowed = prepared.role_skills;
     } else {
-        chat.enabled = if (provider_tools) available else .empty;
+        chat.enabled = available;
         self.skills.allowed = null;
     }
+    chat.batch_read = true;
+    chat.range_read = true;
+    chat.multi_edit = true;
+    chat.scoped_search = true;
     chat.compact_results = self.compact_results;
     chat.manager = if (self.background) self.manager else null;
     const continuing = mode == .continuation or mode == .handoff;

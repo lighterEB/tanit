@@ -76,6 +76,11 @@ pub fn add(self: *Permissions, scope: Scope, task: usize, target: Target, value:
 
 pub fn match(self: *const Permissions, root: []const u8, task: usize, req: @import("tools.zig").Request, check: ?[]const u8) ?Source {
     if (!std.mem.eql(u8, self.root, root)) return null;
+    if (req.web) |action| return switch (self.mode) {
+        .ask => null,
+        .automatic => if (action.public_lookup) .automatic else null,
+        .full => .full,
+    };
     if (req.kind == .clock) return switch (self.mode) {
         .ask => null,
         .automatic => .automatic,

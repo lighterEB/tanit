@@ -108,6 +108,8 @@ pub fn describeError(err: anyerror) ?[]const u8 {
 
 pub fn errorKey(err: anyerror) ?i18n.Key {
     return switch (err) {
+        error.NativeSearchUnsupported => i18n.Key.search_unavailable,
+        error.ImageUnsupported => i18n.Key.image_disabled,
         error.ToolLimit => i18n.Key.err_tool_limit,
         error.RequestLimit => i18n.Key.err_request_limit,
         error.TaskOperationLimit => i18n.Key.err_task_operations,
@@ -177,7 +179,6 @@ pub fn errorKey(err: anyerror) ?i18n.Key {
         error.UnsafeTarget => i18n.Key.err_unsafe,
         error.InvalidPath => i18n.Key.err_path,
         error.ReadFailed => i18n.Key.err_read,
-        error.ParallelCalls => i18n.Key.err_parallel,
         error.AuthenticationFailed => i18n.Key.err_auth,
         error.ContextTooLarge, error.StreamTooLong => i18n.Key.err_too_large,
         else => null,

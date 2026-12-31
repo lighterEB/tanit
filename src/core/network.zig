@@ -47,6 +47,9 @@ pub const Request = struct {
     }
 
     pub const Kind = union(enum) {
+        web,
+        search,
+        gemini,
         provider: Protocol,
         mcp: struct { version: ?[]const u8, session: ?[]const u8 },
     };
@@ -94,13 +97,19 @@ pub const Request = struct {
         done: ?*Io.Event,
     ) !*Request {
         defer if (done) |event| event.set(io);
+        // Search destinations come from the application or user settings. Keep their
+        // names for the selected resolver. Pin model-supplied page URLs to public IPs.
+        const address = if (kind == .web) try publicAddress(io, host) else null;
         const peer = proxy orelse Proxy{ .host = host, .port = port };
         try io.checkCancel();
         const self = try a.create(Request);
         self.allocator = a;
         self.io = io;
         self.forward = !secure and proxy != null;
-        self.stream = peer.host.connect(io, peer.port, .{ .mode = .stream }) catch |err| {
+        self.stream = (if (proxy == null and address != null)
+            address.?.connect(io, .{ .mode = .stream })
+        else
+            peer.host.connect(io, peer.port, .{ .mode = .stream })) catch |err| {
             a.destroy(self);
             if (proxy != null and err != error.Canceled) return error.ProxyConnectionFailed;
             return err;
@@ -111,23 +120,30 @@ pub const Request = struct {
         var writer = &self.output.interface;
         self.http = httpReader(&self.input.interface);
         if (secure) {
-            if (proxy != null) try self.tunnel(settings, host, port);
+            if (proxy != null) {
+                var buf: [Host.max_len + 8]u8 = undefined;
+                const authority = if (address) |ip| try std.fmt.bufPrint(&buf, "{f}", .{ip}) else try std.fmt.bufPrint(&buf, "{s}:{d}", .{ host.bytes, port });
+                try self.tunnel(settings, authority);
+            }
             try self.startTls(host, kind == .mcp);
             writer = &self.tls.writer;
             self.http = httpReader(&self.tls.reader);
         }
         try io.checkCancel();
         try writer.writeAll(if (body != null) "POST " else if (kind == .mcp) "DELETE " else "GET ");
-        try uri.writeToStream(writer, .{ .scheme = self.forward, .authority = self.forward, .path = true });
+        try uri.writeToStream(writer, .{ .scheme = self.forward, .authority = self.forward, .path = true, .query = kind == .web or kind == .search or kind == .gemini });
         try writer.writeAll(" HTTP/1.1\r\nHost: ");
         try uri.writeToStream(writer, .{ .authority = true });
         try writer.writeAll("\r\nConnection: close\r\nAccept-Encoding: identity\r\n");
+        if (kind == .web or kind == .search) try writer.writeAll("User-Agent: Tanit/1.0\r\n");
         if (self.forward) try self.proxyAuth(settings);
         if (kind == .mcp) {
             if (kind.mcp.version) |v| try writer.print("MCP-Protocol-Version: {s}\r\n", .{v});
             if (kind.mcp.session) |id| try writer.print("Mcp-Session-Id: {s}\r\n", .{id});
         }
-        if (kind == .provider and kind.provider == .anthropic) {
+        if (kind == .gemini) {
+            if (key.len != 0) try writer.print("x-goog-api-key: {s}\r\n", .{key});
+        } else if (kind == .provider and kind.provider == .anthropic) {
             try writer.writeAll("anthropic-version: 2023-06-01\r\n");
             if (key.len != 0) try writer.print("x-api-key: {s}\r\n", .{key});
         } else if (key.len != 0) try writer.print("Authorization: Bearer {s}\r\n", .{key});
@@ -141,6 +157,45 @@ pub const Request = struct {
         if (secure) try writer.flush();
         try self.output.interface.flush();
         return self;
+    }
+
+    // Pin the validated address for both TCP and CONNECT. TLS and Host use the original name.
+    fn publicAddress(io: Io, host: Host) !Io.net.IpAddress {
+        var storage: [32]Host.LookupResult = undefined;
+        var answers: Io.Queue(Host.LookupResult) = .init(&storage);
+        var lookup = try io.concurrent(Host.lookup, .{ host, io, &answers, .{ .port = 443 } });
+        defer lookup.cancel(io) catch {};
+        var v6: ?Io.net.IpAddress = null;
+        while (answers.getOne(io)) |answer| switch (answer) {
+            .canonical_name => continue,
+            .address => |address| {
+                const ip4 = Io.net.Ip4Address.fromAny(address) orelse {
+                    const b = address.ip6.bytes;
+                    // Global unicast only, excluding transition, special and documentation ranges.
+                    if (b[0] & 0xe0 != 0x20 or (b[0] == 0x20 and b[1] == 0x02) or
+                        (b[0] == 0x20 and b[1] == 1 and (b[2] < 2 or (b[2] == 0x0d and b[3] == 0xb8))) or
+                        (b[0] == 0x3f and b[1] & 0xf0 == 0xf0)) continue;
+                    if (v6 == null) v6 = address;
+                    continue;
+                };
+                const b = ip4.bytes;
+                switch (b[0]) {
+                    0, 10, 127, 224...255 => continue,
+                    100 => if (b[1] >= 64 and b[1] <= 127) continue,
+                    169 => if (b[1] == 254) continue,
+                    172 => if (b[1] >= 16 and b[1] <= 31) continue,
+                    192 => if (b[1] == 168 or b[1] == 0 or (b[1] == 88 and b[2] == 99)) continue,
+                    198 => if (b[1] == 18 or b[1] == 19 or (b[1] == 51 and b[2] == 100)) continue,
+                    203 => if (b[1] == 0 and b[2] == 113) continue,
+                    else => {},
+                }
+                return .{ .ip4 = ip4 };
+            },
+        } else |err| switch (err) {
+            error.Canceled => return err,
+            error.Closed => try lookup.await(io),
+        }
+        return v6 orelse error.NoPublicAddress;
     }
 
     fn httpReader(input: *Io.Reader) std.http.Reader {
@@ -158,9 +213,9 @@ pub const Request = struct {
         try w.writeAll("\r\n");
     }
 
-    fn tunnel(self: *Request, settings: Settings, host: Host, port: u16) !void {
+    fn tunnel(self: *Request, settings: Settings, authority: []const u8) !void {
         const w = &self.output.interface;
-        try w.print("CONNECT {s}:{d} HTTP/1.1\r\nHost: {s}:{d}\r\n", .{ host.bytes, port, host.bytes, port });
+        try w.print("CONNECT {s} HTTP/1.1\r\nHost: {s}\r\n", .{ authority, authority });
         try self.proxyAuth(settings);
         try w.writeAll("\r\n");
         try w.flush();

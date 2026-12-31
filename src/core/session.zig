@@ -81,6 +81,9 @@ pub fn validate(messages: []const Message, turns: []const Outcome, offset: usize
     if (coverage == .complete and (turns.len == 0 or previous != messages.len)) return error.InvalidSnapshot;
     var pending: ?[]const u8 = null;
     for (messages) |m| {
+        if (m.image) |url| {
+            if (m.role != .user or url.len > 6 * 1024 * 1024 or !(std.mem.startsWith(u8, url, "data:image/png;base64,") or std.mem.startsWith(u8, url, "data:image/jpeg;base64,"))) return error.InvalidSnapshot;
+        }
         if (!std.unicode.utf8ValidateSlice(m.content)) return error.InvalidSnapshot;
         if (pending) |id| {
             if (m.role != .tool or !std.mem.eql(u8, m.tool_call_id orelse return error.InvalidSnapshot, id))

@@ -117,15 +117,24 @@ pub const Profile = struct {
         var cfg = p.provider();
         if (p.findModel(model_id)) |spec| {
             cfg.tool_model = if (spec.tools) spec.id else "";
+            cfg.web_model = spec.id;
+            cfg.web_search = true;
+            cfg.native_web = spec.web_search;
+            cfg.vision = spec.vision;
+            cfg.input_price = spec.input_price;
+            cfg.output_price = spec.output_price;
+            cfg.temperature = spec.temperature;
+            cfg.context_tokens = spec.context_k * 1000;
             cfg.max_output_tokens = if (spec.max_out_k) |k| k * @as(u32, if (spec.decimal_output) 1000 else 1024) else null;
             cfg.reasoning = if (spec.thinking) reasoning else null;
             cfg.reasoning_mode = spec.think_map.mode;
             cfg.reasoning_value = if (spec.thinking) spec.think_map.valueFor(reasoning) else "";
             cfg.fast = spec.fast and fast;
-            const model_kib: u16 = @intCast(@min(@as(u64, spec.context_k) * 4, 16384));
-            cfg.context_kib = @max(p.context_kib, model_kib);
+            cfg.context_kib = p.context_kib;
         } else {
             cfg.tool_model = if (p.tools and std.mem.eql(u8, model_id, p.model)) p.model else "";
+            cfg.web_model = model_id;
+            cfg.web_search = true;
             cfg.reasoning = reasoning;
             cfg.fast = false;
         }
