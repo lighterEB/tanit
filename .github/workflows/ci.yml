@@ -36,19 +36,8 @@ jobs:
           zig build package -Dtarget=x86_64-windows --prefix zig-out/windows
       - name: Verify macOS bundle and Windows PE package
         run: python3 tests/package.py zig-out/windows/Tanit
-      - name: Capture offscreen light and dark snapshots
-        run: |
-          mkdir -p ci-artifacts
-          python3 -c "
-          import os, subprocess, tempfile
-          exe = 'zig-out/Tanit.app/Contents/MacOS/Tanit'
-          for name, extra in [('light', []), ('dark', ['--nanoui-dark'])]:
-              with tempfile.TemporaryDirectory() as home:
-                  env = dict(os.environ, HOME=home)
-                  for k in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
-                      env.pop(k, None)
-                  subprocess.run([exe, f'--nanoui-snapshot=ci-artifacts/mac-arm64-{name}.png', *extra], env=env, check=True, timeout=15)
-          "
+      - name: Verify language switching and capture both themes in each locale
+        run: python3 tests/desktop_languages.py ci-artifacts
       - name: Run headless CLI and transport suites
         run: |
           python3 tests/cli.py
@@ -90,26 +79,17 @@ jobs:
       - name: Run core, runtime and CLI tests
         run: zig build test-core -Dheadless=true --summary all
       - name: Build desktop, run tests and package
+        shell: bash
         run: |
           zig build
           zig build test --summary all
           zig build package
       - name: Verify Windows package and retained draft
         run: python tests/package.py zig-out/Tanit
-      - name: Capture offscreen light and dark snapshots
-        run: |
-          python -c "
-          import os, pathlib, subprocess, tempfile
-          pathlib.Path('ci-artifacts').mkdir(exist_ok=True)
-          exe = str(pathlib.Path('zig-out/Tanit/Tanit.exe'))
-          for name, extra in [('light', []), ('dark', ['--nanoui-dark'])]:
-              with tempfile.TemporaryDirectory() as home:
-                  env = dict(os.environ, APPDATA=home)
-                  for k in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
-                      env.pop(k, None)
-                  subprocess.run([exe, f'--nanoui-snapshot=ci-artifacts/win-x64-{name}.png', *extra], env=env, check=True, timeout=15)
-          "
+      - name: Verify language switching and capture both themes in each locale
+        run: python tests/desktop_languages.py ci-artifacts
       - name: Run cross-platform CLI suites
+        shell: bash
         run: |
           python tests/cli.py
           python tests/cli_turns.py

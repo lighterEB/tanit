@@ -103,13 +103,15 @@ For hands-on verification, repeat the silent-stream scenario with an interactive
 
 ## UI checks
 
-Run the [format, build, and test commands](../README.md#development-commands), then capture a scripted text input check:
+After `zig build package`, run `python3 tests/desktop_languages.py OUTPUT_DIR` on macOS or `python tests/desktop_languages.py OUTPUT_DIR` on Windows. The packaged app uses disposable profiles and renders both themes in both languages. Check restart, draft retention and fallback from an unknown preference. `TANIT_UI_LANGUAGE=zh-CN` or `en` overrides the detected system language for playback only when the saved choice is `auto`. Existing Chinese selectors set it explicitly. Test actual system language detection separately without this variable.
+
+Run the [format, build, and test commands](../README.md#development-commands), then capture a scripted text input check in a disposable profile set to Simplified Chinese:
 
 ```sh
-zig build run -- --nanoui-snapshot=zig-out/input.png '--nanoui-script=click:输入消息;type:你好;mods:shift;key:enter;mods:;type:Tanit'
+TANIT_UI_LANGUAGE=zh-CN zig build run -- --nanoui-snapshot=zig-out/input.png '--nanoui-script=click: 输入消息，点击 + 或键入 / @ 调用命令、技能、MCP 与文件…;type:你好;mods:shift;key:enter;mods:;type:Tanit'
 ```
 
-Inspect `zig-out/input.png` for focus, layout, and rendering of both Chinese and Latin text. The script targets the actual Simplified Chinese placeholder. It does not exercise an input method's candidate list.
+Inspect `zig-out/input.png` for focus, layout, and rendering of both Chinese and Latin text. The script targets the Simplified Chinese placeholder including its leading U+2002 space. It does not exercise an input method's candidate list.
 
 On each target platform, manually check Chinese text composition and candidate selection, window resizing, and shutdown. Verify the app icon in the macOS Dock or Windows taskbar and title bar when testing icon integration. Record native results separately in the [verification log](progress.md).
 

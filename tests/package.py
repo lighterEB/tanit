@@ -41,21 +41,23 @@ def check_windows(folder):
     print('PASS: Windows x64 GUI subsystem, icon group, manifest and notices (static only)')
 
 
+def check_draft(binary, packaged):
+    with tempfile.TemporaryDirectory() as home:
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('TANIT_', 'NANOUI_'))}
+        env.update(TANIT_UI_LANGUAGE='zh-CN', APPDATA=home, HOME=home)
+        session = Path(home) / ('Tanit' if os.name == 'nt' else 'Library/Application Support/Tanit') / 'sessions.json'
+        script = 'click:\u2002输入消息，点击 + 或键入 / @ 调用命令、技能、MCP 与文件…;type:打包验证'
+        for app, steps in [(binary, script), (packaged, 'click:打包验证;chord:cmd+,;click:常规;key:escape')]:
+            subprocess.run([app, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + steps],
+                           env=env, check=True, timeout=12)
+            assert json.loads(session.read_text(encoding='utf-8'))['threads'][0]['draft'] == '打包验证'
+
+
 if os.name == 'nt':
     folder = Path(sys.argv[1] if len(sys.argv) == 2 else 'zig-out/Tanit')
     check_windows(folder)
-    assert not any(p.name in ('settings.json', 'sessions.json', '.env') for p in folder.rglob('*'))
-    with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, APPDATA=home)
-        for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
-            env.pop(key, None)
-        session = Path(home) / 'Tanit/sessions.json'
-        exe = folder / 'Tanit.exe'
-        for binary, script in [(Path('zig-out/bin/tanit-desktop.exe'), 'click:输入消息;type:打包验证'),
-                               (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
-            subprocess.run([str(binary), f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
-                           env=env, check=True, timeout=12)
-            assert json.loads(session.read_text(encoding='utf-8'))['threads'][0]['draft'] == '打包验证'
+    assert not any(p.name in ('settings.json', 'sessions.json', 'credentials.json', '.env') for p in folder.rglob('*'))
+    check_draft(Path('zig-out/bin/tanit-desktop.exe'), folder / 'Tanit.exe')
     print('PASS: local Windows package integrity, launch and retained draft')
 else:
     bundle = Path('zig-out/Tanit.app')
@@ -67,17 +69,8 @@ else:
     assert os.access(exe, os.X_OK)
     assert (contents / 'Resources' / info['CFBundleIconFile']).read_bytes() == Path('assets/icons/light/Tanit.icns').read_bytes()
     licenses(contents / 'Resources')
-    assert not any(p.name in ('settings.json', 'sessions.json', '.env') for p in bundle.rglob('*'))
-    with tempfile.TemporaryDirectory() as home:
-        env = dict(os.environ, HOME=home)
-        for key in ('TANIT_ENDPOINT', 'TANIT_MODEL', 'TANIT_API_KEY'):
-            env.pop(key, None)
-        session = Path(home) / 'Library/Application Support/Tanit/sessions.json'
-        for binary, script in [('zig-out/bin/tanit-desktop', 'click:输入消息;type:打包验证'),
-                               (exe, 'click:打包验证'), (exe, 'click:打包验证;click:设置;click:返回对话')]:
-            subprocess.run([binary, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + script],
-                           env=env, check=True, timeout=12)
-            assert json.loads(session.read_text())['threads'][0]['draft'] == '打包验证'
+    assert not any(p.name in ('settings.json', 'sessions.json', 'credentials.json', '.env') for p in bundle.rglob('*'))
+    check_draft(Path('zig-out/bin/tanit-desktop'), exe)
     print('PASS: local macOS bundle integrity, icon, licenses, launch and retained draft')
     if len(sys.argv) == 2:
         check_windows(Path(sys.argv[1]))
