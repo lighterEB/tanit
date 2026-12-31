@@ -39,17 +39,31 @@ test "timeline selection copies rendered words and full reply copies original Ma
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    state.language = .zh_cn;
     defer state.deinit();
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     const chat = &state.threads.items[0].chat;
     const markdown = "**Tanit** 示例\n```zig\nconst answer = 42;\n```";
-    try chat.history.ensureUnusedCapacity(a, 2);
-    chat.history.appendAssumeCapacity(.{ .role = .user, .content = try a.dupe(u8, "给出示例") });
-    chat.history.appendAssumeCapacity(.{ .role = .assistant, .content = try a.dupe(u8, markdown) });
+    const Message = @import("core/provider.zig").Message;
+    const records = [_]Message{
+        .{ .role = .user, .content = "给出示例" },
+        .{ .role = .assistant, .content = "", .tool_calls = &.{.{ .id = "a", .function = .{ .name = "get_current_time", .arguments = "{}" } }} },
+        .{ .role = .tool, .tool_call_id = "a", .content = "{\"status\":\"success\",\"text\":\"12:34\"}" },
+        .{ .role = .assistant, .content = markdown, .summary = "示例摘要" },
+    };
+    try chat.history.ensureUnusedCapacity(a, records.len);
+    for (records) |record| chat.history.appendAssumeCapacity(try record.clone(a));
     var window: nanoui.ui.Tester = undefined;
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
     defer window.deinit();
     window.settle(1);
+    try std.testing.expect(!window.hasText("12:34") and !window.hasText("示例摘要"));
+    try clickControl(&window, i18n.tr(.feed_clock));
+    window.settle(0.1);
+    try std.testing.expect(window.hasText("12:34") and !window.hasText("示例摘要"));
+    try clickControl(&window, i18n.tr(.summary_label));
+    window.settle(0.1);
+    try std.testing.expect(window.hasText("12:34") and window.hasText("示例摘要"));
     const reply = window.findText("Tanit 示例") orelse return error.MissingReply;
     window.doubleClick(reply.x + 8, reply.y + 8);
     window.settle(0.1);
@@ -57,6 +71,21 @@ test "timeline selection copies rendered words and full reply copies original Ma
     try std.testing.expectEqualStrings("Tanit", window.clipboard.items);
     try clickControl(&window, i18n.tr(.copied_markdown));
     try std.testing.expectEqualStrings(markdown, window.clipboard.items);
+
+    try chat.outcomes.append(a, .{ .end = records.len, .kind = .complete, .task = .{ .elapsed_ms = 251000, .requests = 2, .operations = 1 } });
+    window.settle(0.2);
+    const duration = window.findText("用时 4分钟 11秒") orelse return error.MissingDuration;
+    try std.testing.expect(duration.y < window.findText("Tanit 示例").?.y and !window.hasText("示例摘要"));
+    try std.testing.expect(!hasControl(&window, i18n.tr(.feed_clock)) and !window.hasText("12:34"));
+    try clickControl(&window, "用时 4分钟 11秒");
+    window.settle(0.1);
+    try std.testing.expect(window.hasText("示例摘要") and window.hasText("模型请求 2 次 · 工具调用 1 次"));
+    try clickControl(&window, i18n.tr(.feed_clock));
+    window.settle(0.1);
+    try std.testing.expect(window.hasText("12:34"));
+    try clickControl(&window, "用时 4分钟 11秒");
+    window.settle(0.1);
+    try std.testing.expect(!hasControl(&window, i18n.tr(.feed_clock)) and !window.hasText("12:34") and window.hasText("Tanit 示例"));
 }
 
 test "provider form reserves the scrollbar rail and only shows protocols on demand" {
@@ -136,6 +165,7 @@ test "reading older turns across a resize preserves the draft and allows returni
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "https://example.invalid/v1/chat/completions", "fixture", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    state.language = .zh_cn;
     defer state.deinit();
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     const t = state.threads.items[0];
@@ -169,6 +199,27 @@ test "reading older turns across a resize preserves the draft and allows returni
     const last = window.findText("回复 53") orelse return error.MissingReply;
     try std.testing.expect(last.y > 0 and last.y < 580 and !hasControl(&window, i18n.tr(.to_bottom)));
     try std.testing.expectEqualStrings("未发送的草稿", t.draft.text());
+    for (window.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, i18n.tr(.reading_position))) continue;
+        try std.testing.expectEqualStrings("53 / 53", item.value);
+        const rail = window.ctx.nodes.items[item.node_index].rect;
+        const x = rail.x + rail.w / 2;
+        window.moveTo(x, rail.y + rail.h / 2);
+        window.settle(0.2);
+        try std.testing.expect(!hasControl(&window, i18n.tr(.to_bottom)));
+        window.click(x, rail.y + rail.h / 2);
+        window.settle(0.2);
+        try std.testing.expect(window.hasText("问题 27") and !window.hasText("回复 53"));
+        window.drag(x, rail.y + rail.h / 2, x, rail.y + 2);
+        window.settle(0.2);
+        try std.testing.expect(window.hasText("回复 1") and !window.hasText("回复 53"));
+        window.click(x, rail.y + rail.h - 2);
+        window.settle(0.2);
+        try std.testing.expect(window.hasText("回复 53") and !window.hasText("回复 1"));
+        try std.testing.expect(!hasControl(&window, i18n.tr(.to_bottom)));
+        break;
+    } else return error.MissingTimelineCursor;
+    try std.testing.expectEqualStrings("未发送的草稿", t.draft.text());
     try std.testing.expectEqual(106, t.chat.history.items.len);
 }
 
@@ -176,6 +227,7 @@ test "a growing long reply keeps the reading position until explicitly following
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    state.language = .zh_cn;
     defer state.deinit();
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     const t = state.threads.items[0];
@@ -208,6 +260,16 @@ test "a growing long reply keeps the reading position until explicitly following
     try std.testing.expectApproxEqAbs(bottom, lastParagraphY(&window, "这是一段持续生成的内容。") orelse return error.MissingReply, 1);
     try std.testing.expect(!hasControl(&window, i18n.tr(.to_bottom)));
     try std.testing.expectEqualStrings("草稿不变", t.draft.text());
+    // A long streaming response still belongs to just one user turn.
+    for (window.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, i18n.tr(.reading_position))) continue;
+        try std.testing.expectEqualStrings("1 / 1", item.value);
+        try clickControl(&window, i18n.tr(.reading_position));
+        window.settle(0.2);
+        const prompt_y = window.findText(prompt).?.y;
+        try std.testing.expect(prompt_y > 0 and prompt_y < 720);
+        break;
+    } else return error.MissingTimelineCursor;
 }
 
 test "workflow panel switches runtime tabs without losing the draft and yields to files" {
@@ -482,6 +544,7 @@ test "sidebar thread menu forks, archives and deletes chats without topbar trash
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    state.language = .zh_cn;
     defer state.deinit();
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     try state.threads.items[0].chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "FirstChat") });
@@ -489,10 +552,12 @@ test "sidebar thread menu forks, archives and deletes chats without topbar trash
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
     defer window.deinit();
     window.settle(0.3);
-    // Topbar trash button is removed.
+    var actions: usize = 0;
     for (window.ctx.a11y_items.items) |item| {
         try std.testing.expect(!std.mem.eql(u8, item.label, i18n.tr(.delete_chat)));
+        if (std.mem.eql(u8, item.label, i18n.tr(.thread_actions))) actions += 1;
     }
+    try std.testing.expectEqual(@as(usize, 1), actions);
     // Fork via sidebar menu.
     try clickControl(&window, i18n.tr(.thread_actions));
     window.settle(0.2);

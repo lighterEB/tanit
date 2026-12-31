@@ -40,7 +40,6 @@ storage_warning: ?i18n.Key = null,
 next_id: usize = 0,
 thread_menu_id: ?usize = null,
 thread_menu_anchor: ?ui.Rect = null,
-thread_menu_header: bool = false,
 thread_menu_confirm_delete: bool = false,
 show_archived: bool = false,
 workspaces_collapsed: bool = false,
@@ -75,7 +74,10 @@ const Thread = struct {
     archived: bool = false,
     page_end: ?usize = null,
     match_index: ?usize = null,
-    locate: bool = false,
+    locate: ?usize = null,
+    turns: std.ArrayList(usize) = .empty,
+    indexed: usize = 0,
+    picked_turn: ?usize = null,
     jump_to_latest: bool = false,
     descent: ?struct { id: u64, offset: f32, speed: f32, last_time: f64 } = null,
     show_requests: bool = false,
@@ -160,6 +162,7 @@ fn destroyThread(s: *Workbench, t: *Thread) void {
     t.console.deinit();
     t.saved_files.deinit();
     t.saved_panel.deinit();
+    t.turns.deinit(s.allocator);
     t.provider_endpoint.deinit();
     t.transfer_model.deinit();
     t.selected_model.deinit();
@@ -472,7 +475,6 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
         const t = s.threads.items[i];
         const path = t.chat.project;
         t.match_index = null;
-        if (query.len == 0) t.locate = false;
         if (query.len != 0) {
             var pos = t.chat.history.items.len;
             while (pos > 0) {
@@ -611,7 +613,7 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
     const t = s.threads.items[index];
     const title = Thread.preview(c, t.title());
     const selected = index == s.active;
-    const menu_open = !s.thread_menu_header and s.thread_menu_id == t.id;
+    const menu_open = s.thread_menu_id == t.id;
     ui.keyInt(c, t.id);
     const wrap = ui.div(c).row().wFull().h(31).px(7).gap(2).itemsCenter().rounded(8).clip();
     defer wrap.end();
@@ -636,7 +638,8 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
             t.page_end = if (last < history.len) last else null;
             t.jump_to_latest = false;
             t.descent = null;
-            t.locate = true;
+            t.locate = hit_index;
+            t.picked_turn = null;
         }
         t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
         s.thread_menu_id = null;
@@ -669,7 +672,6 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
         } else {
             s.thread_menu_id = t.id;
             s.thread_menu_confirm_delete = false;
-            s.thread_menu_header = false;
             s.thread_menu_anchor = c.rects.get(more.id());
         }
         c.changed = true;
@@ -797,6 +799,80 @@ fn advanceDescent(c: *ui.Context, t: *Thread, scroll: u64) void {
     }
 }
 
+fn timelineCursor(c: *ui.Context, t: *Thread, scroll: u64, gutter: f32, overlap: f32, current: usize) void {
+    const turns = t.turns.items;
+    const viewport = c.rects.get(scroll) orelse {
+        c.frameIn(0);
+        return;
+    };
+    const visible_height = viewport.h - overlap;
+    const available = visible_height - 40;
+    if (turns.len == 0 or available < 24 or gutter < 18) return;
+
+    const width = @min(gutter - 2, 42);
+    const last = turns.len - 1;
+    const spacing = std.math.clamp((available - 12) / @as(f32, @floatFromInt(@max(last, 1))), 4, 10);
+    const extent = 12 + spacing * @as(f32, @floatFromInt(last));
+    const height = @min(available, extent);
+    ui.key(c, c.print("timeline-cursor-{d}", .{t.id}));
+    const top = (visible_height - height) / 2;
+    const rail = ui.div(c).absolute().offset(0, top).size(width, height).control().rounded(6);
+    defer rail.end();
+    const it = c.interact(rail.index, .{ .focusable = true });
+    if (it.focus_visible) _ = rail.border(c.theme.text.alpha(0.35));
+    if (it.hovered or it.pressed) c.wants_moves = true;
+
+    const overflow = extent > height;
+    if (overflow) {
+        _ = rail.scrollY();
+        c.node(rail.index).style.scroll_bar = false;
+        ui.div(c).size(1, extent).end();
+    }
+    const offset = if (overflow) ui.scrollOffset(c, rail.id(), .y) else 0;
+    const pointer = c.input.mouse.y - viewport.y - top - 6 + offset;
+    var target: ?usize = null;
+    if (it.pressed or (it.clicked and c.input.released)) {
+        target = @min(last, @as(usize, @intFromFloat(@round(@max(0, pointer) / spacing))));
+    } else if (it.a11y_step > 0 or (it.focused and c.input.key == .down)) {
+        target = @min(last, current + 1);
+    } else if (it.a11y_step < 0 or (it.focused and c.input.key == .up)) {
+        target = current -| 1;
+    }
+    if (target) |ordinal| {
+        if (t.picked_turn != ordinal or c.input.pressed) {
+            // Pages are grouped backwards from the newest turn.
+            const newer = (last - ordinal) / turns_per_page * turns_per_page;
+            t.page_end = if (newer == 0) null else turns[turns.len - newer];
+            t.locate = turns[ordinal];
+            t.picked_turn = ordinal;
+            t.jump_to_latest = false;
+            t.descent = null;
+            c.changed = true;
+        }
+    }
+    const active = target orelse current;
+    c.adjustable(rail.index, .{ .label = i18n.tr(.reading_position), .value = c.print("{d} / {d}", .{ active + 1, turns.len }) });
+    if (overflow and !it.hovered and !it.pressed) {
+        const y = spacing * @as(f32, @floatFromInt(active));
+        if (y < offset or y + 12 > offset + height) {
+            ui.setScrollOffset(c, rail.id(), .y, std.math.clamp(y - height / 2, 0, extent - height));
+            c.changed = true;
+        }
+    }
+    const x = @min(18, width * 0.30);
+    const first_tick = @min(last, @as(usize, @intFromFloat(offset / spacing)));
+    const stop = @min(turns.len, first_tick + @as(usize, @intFromFloat(height / spacing)) + 2);
+    for (first_tick..stop) |i| {
+        const y = spacing * @as(f32, @floatFromInt(i));
+        const distance = (pointer - y) / (spacing * 2.3);
+        const weight = if (it.hovered or it.pressed) @exp(-distance * distance) else 0;
+        const wave = c.animate(rail.id(), @intCast(i), weight, 25);
+        const length = @min(width - x - 1, (if (i == active) @as(f32, 10) else 6) + 15 * wave);
+        const alpha = @max(if (i == active) @as(f32, 0.72) else 0.20, 0.20 + wave * 0.62);
+        ui.div(c).absolute().offset(x, 5 + y).size(length, 2).roundedFull().bg(c.theme.text.alpha(alpha)).end();
+    }
+}
+
 fn timelineFade(c: *ui.Context, width: f32, height: f32, overlap: f32) void {
     const fade = ui.div(c).absolute().offset(0, -height).size(width, height + overlap);
     defer fade.end();
@@ -832,7 +908,6 @@ fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, 
         if (m.image) |url| @import("composer_queue.zig").previewImage(c, url, width * 0.7);
         ui.text(c, m.content, .{ .wrap = true, .size = s.palette.reading_size, .line_height = s.palette.reading_size * 1.54 });
     } else {
-        if (m.summary) |summary| summaryBlock(c, s.palette, summary);
         replyBody(c, s.palette, m.content);
     }
     const minute = if (index < t.message_minutes.items.len) t.message_minutes.items[index] else null;
@@ -843,13 +918,121 @@ fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, 
     }
 }
 
-fn summaryBlock(c: *ui.Context, p: Palette, summary: []const u8) void {
-    const shown = c.state(struct { open: bool = false }, "response-summary");
-    if (ui.button(c, i18n.tr(.summary_label), .{ .size = 12, .variant = .ghost }).clicked) {
-        shown.open = !shown.open;
+fn shimmer(c: *ui.Context, label: []const u8) void {
+    const style: ui.TextStyle = .{ .size = 14, .color = c.theme.muted, .truncate = .ellipsis };
+    if (c.reduce_motion or c.reduced_motion) return ui.text(c, label, style);
+    // Only localized status text participates in the sweep, never tool payloads.
+    var spans: std.ArrayList(ui.Span) = .empty;
+    const phase: f32 = @floatCast(@mod(c.time, 1.8) / 1.8);
+    const center = phase * 1.8 - 0.4;
+    var it = std.unicode.Utf8View.initUnchecked(label).iterator();
+    while (it.nextCodepointSlice()) |glyph| {
+        const glyph_start = it.i - glyph.len;
+        const x = @as(f32, @floatFromInt(glyph_start)) / @as(f32, @floatFromInt(label.len));
+        const distance = (x - center) / 0.20;
+        spans.append(c.alloc(), .{
+            .start = @intCast(glyph_start),
+            .end = @intCast(it.i),
+            .color = c.theme.muted.mix(c.theme.text, @exp(-distance * distance)),
+        }) catch return ui.text(c, label, style);
+    }
+    ui.richText(c, label, spans.items, style);
+    c.frameIn(1.0 / 30.0);
+}
+
+fn toolActivity(c: *ui.Context, p: Palette, records: []const Message, index: usize) void {
+    const m = records[index];
+    if (m.tool_calls) |calls| {
+        if (index + 1 < records.len and records[index + 1].role == .tool) {
+            const result = records[index + 1];
+            if (calls.len == 1 and std.mem.eql(u8, calls[0].id, result.tool_call_id orelse "")) {
+                ui.key(c, c.print("step-{d}", .{index}));
+                step(c, p, m, result);
+                return;
+            }
+        }
+    } else if (m.role == .tool) {
+        if (index > 0) {
+            if (records[index - 1].tool_calls) |calls| {
+                if (calls.len == 1 and std.mem.eql(u8, calls[0].id, m.tool_call_id orelse "")) return;
+            }
+        }
+    } else return;
+    ui.keyInt(c, index);
+    @import("project.zig").activity(c, p, m);
+}
+
+fn elapsedRow(c: *ui.Context, p: Palette, outcome: Chat.Outcome, records: []const Message) void {
+    const task = outcome.task orelse return;
+    const ms = task.elapsed_ms orelse return;
+    const seconds = ms / 1000;
+    const label = if (seconds == 0) i18n.tr(.task_under_second) else if (seconds < 60)
+        i18n.fmt(c, .task_time, .{seconds})
+    else
+        i18n.fmt(c, .task_minutes, .{ seconds / 60, seconds % 60 });
+    ui.key(c, c.print("elapsed-{d}", .{outcome.end}));
+    const group = ui.div(c).column().wFull().gap(5);
+    defer group.end();
+    const row = ui.div(c).row().h(26).itemsCenter().gap(7).control().rounded(4);
+    const state = c.state(struct { open: bool = false }, "elapsed");
+    c.addA11y(row.index, .button, label, "", state.open, true);
+    const hit = c.interact(row.index, .{ .focusable = true });
+    if (hit.clicked) {
+        state.open = !state.open;
         c.changed = true;
     }
-    if (shown.open) ui.text(c, summary, .{ .wrap = true, .size = 12.5, .color = p.hint });
+    if (hit.focus_visible) _ = row.border(p.ring);
+    const color = if (hit.hovered or state.open) c.theme.muted else p.hint;
+    ui.text(c, label, .{ .size = 14, .color = color });
+    ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = color });
+    row.end();
+    if (state.open) {
+        ui.text(c, i18n.fmt(c, .task_activity, .{ task.requests, task.operations }), .{ .size = 12.5, .color = c.theme.muted, .wrap = true });
+        for (records, 0..) |record, i| {
+            if (record.summary) |text| summaryText(c, text);
+            toolActivity(c, p, records, i);
+        }
+    }
+}
+
+fn activityRow(c: *ui.Context, p: Palette, icon: []const u8, title: []const u8, detail: []const u8, outcome: ?i18n.Key, busy: bool) bool {
+    const row = ui.div(c).row().control().wFull().px(4).h(26).itemsCenter().gap(7).rounded(6);
+    defer row.end();
+    const state = c.state(struct { open: bool = false }, "disclosure");
+    const label = if (detail.len == 0) title else c.print("{s} {s}", .{ title, detail });
+    c.addA11y(row.index, .button, label, if (outcome) |key| i18n.tr(key) else "", state.open, true);
+    const hit = c.interact(row.index, .{ .focusable = true });
+    if (hit.clicked) {
+        state.open = !state.open;
+        c.changed = true;
+    }
+    if (hit.hovered or hit.focus_visible) _ = row.bg(p.hover);
+    if (!busy) ui.icon(c, icon, .{ .size = 13, .color = c.theme.muted });
+    if (busy) shimmer(c, title) else ui.text(c, title, .{ .size = 13, .color = if (hit.hovered or state.open) c.theme.text else c.theme.muted, .truncate = .middle });
+    const subject = ui.div(c).row().grow().clip();
+    if (detail.len != 0) ui.text(c, Thread.preview(c, std.mem.sliceTo(detail, '\n')), .{ .size = 12.5, .color = p.hint, .truncate = .middle });
+    subject.end();
+    if (outcome) |key| {
+        if (key != .success) ui.text(c, i18n.tr(key), .{ .size = 12, .color = if (key == .denied or key == .interrupted) p.warning else c.theme.danger });
+    }
+    ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = p.hint });
+    return state.open;
+}
+
+fn summaryBlock(c: *ui.Context, p: Palette, turn: usize, summary: []const u8, busy: bool) void {
+    if (summary.len == 0) return;
+    ui.key(c, c.print("summary-{d}", .{turn}));
+    const group = ui.div(c).column().wFull().gap(4);
+    defer group.end();
+    if (!activityRow(c, p, "cpu", i18n.tr(if (busy) .thinking_now else .summary_label), "", null, busy)) return;
+    summaryText(c, summary);
+}
+
+fn summaryText(c: *ui.Context, summary: []const u8) void {
+    const body = ui.div(c).column().wFull().pl(12).pr(8).pb(5);
+    defer body.end();
+    c.node(body.index).style.selectable = true;
+    ui.text(c, summary, .{ .wrap = true, .size = 13, .leading = 1.55, .color = c.theme.muted });
 }
 
 fn replyBody(c: *ui.Context, p: Palette, content: []const u8) void {
@@ -1196,14 +1379,13 @@ fn webDetails(c: *ui.Context, p: Palette, record: Message) void {
     ui.text(c, text, .{ .size = 12.5, .color = c.theme.muted, .wrap = true, .leading = 1.45 });
 }
 
-fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
+fn step(c: *ui.Context, p: Palette, request: Message, result: Message) void {
     const tools = @import("../core/tools.zig");
-    const calls = request.tool_calls orelse return true;
-    if (calls.len != 1 or !std.mem.eql(u8, calls[0].id, result.tool_call_id orelse return true)) return true;
-    const call = calls[0];
+    const call = request.tool_calls.?[0];
     const web_call = std.mem.eql(u8, call.function.name, "web_search") or std.mem.eql(u8, call.function.name, "web_fetch");
-    const row = ui.div(c).row().control().wFull().px(11).h(24).itemsCenter().gap(6).rounded(5);
-    const state = c.state(struct { open: bool = false, status: ?i18n.Key = null, reason: ?i18n.Key = null }, "step");
+    const group = ui.div(c).column().wFull().gap(4);
+    defer group.end();
+    const state = c.state(struct { status: ?i18n.Key = null, reason: ?i18n.Key = null }, "step");
     if (state.status == null) {
         const parsed = std.json.parseFromSliceLeaky(tools.Result, c.alloc(), result.content, .{}) catch null;
         if (web_call) if (parsed) |value| {
@@ -1216,6 +1398,8 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
             .canceled => .interrupted,
         } else .invalid_record;
     }
+    // activityRow can grow NanoUI's state map and invalidate the entry pointer.
+    const outcome = state.*;
     const req = tools.Request.parse(c.alloc(), call) catch null;
     const action = if (req) |item| i18n.tr(switch (item.kind) {
         .web => if (item.web.?.search) .feed_web_search else .feed_web_fetch,
@@ -1236,29 +1420,35 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) bool {
         if (item.path.len != 0) break :blk item.path;
         break :blk call.function.name;
     } else "";
-    c.addA11y(row.index, .button, c.print("{s} {s}", .{ action, detail }), i18n.tr(state.status.?), state.open, true);
-    const hit = c.interact(row.index, .{ .focusable = true });
-    if (hit.clicked) {
-        state.open = !state.open;
-        c.changed = true;
-    }
-    if (hit.hovered or hit.focus_visible) _ = row.bg(p.hover);
-    ui.text(c, action, .{ .size = 12.5, .color = c.theme.muted, .truncate = .middle });
-    const subject = ui.div(c).row().grow().clip();
-    ui.text(c, detail, .{ .size = 12.5, .color = p.hint, .truncate = .middle });
-    subject.end();
-    if (state.status != .success) ui.text(c, i18n.tr(state.status.?), .{ .size = 12, .color = c.theme.danger });
-    if (hit.hovered or hit.focus_visible or state.open or state.reason != null) ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = p.hint });
-    row.end();
-    if (web_call) {
-        if (state.open) webDetails(c, p, result) else if (state.reason) |reason| {
-            const line = ui.div(c).wFull().px(11);
+    const icon: []const u8 = if (req) |item| switch (item.kind) {
+        .web => "globe",
+        .search => "magnifyingglass",
+        .read, .edit, .create => "doc.text",
+        .command, .clock => "wrench.and.screwdriver",
+    } else "wrench.and.screwdriver";
+    if (!activityRow(c, p, icon, action, detail, outcome.status, false)) {
+        if (outcome.reason) |reason| {
+            const line = ui.div(c).wFull().pl(24);
             ui.text(c, i18n.tr(reason), .{ .size = 12, .color = c.theme.muted, .wrap = true });
             line.end();
         }
-        return false;
+        return;
     }
-    return state.open;
+    if (web_call) {
+        webDetails(c, p, result);
+        return;
+    }
+    const body = ui.div(c).column().wFull().px(12).py(9).gap(6).rounded(7).bg(p.inset);
+    defer body.end();
+    c.node(body.index).style.selectable = true;
+    const data = std.json.parseFromSliceLeaky(tools.Result, c.alloc(), result.content, .{}) catch {
+        ui.text(c, i18n.tr(.invalid_record), .{ .color = c.theme.danger });
+        return;
+    };
+    ui.text(c, if (data.text.len > 0) data.text else i18n.tr(outcome.status.?), .{ .size = 12.5, .mono = true, .wrap = true, .leading = 1.45 });
+    if (activityRow(c, p, "slider.horizontal.3", i18n.tr(.tool_arguments), call.function.name, null, false)) {
+        ui.text(c, call.function.arguments, .{ .size = 12, .mono = true, .color = c.theme.muted, .wrap = true });
+    }
 }
 
 fn writtenFiles(s: *Workbench, c: *ui.Context, t: *Thread, turn_start: usize, records: []const Message) void {
@@ -1568,9 +1758,8 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     const left: f32 = if (mac and rail == 0) 76 else 12;
     const right: f32 = if (mac or panel_open) 12 else 144;
     const room = pane_width - left - right - @as(f32, if (rail == 0) 74 else 40);
-    const show_actions = room >= 340 and current.chat.history.items.len != 0;
-    if (!show_actions and s.thread_menu_header) s.thread_menu_id = null;
-    const header_status = room >= 510 and current.runtime.isRunning(&current.chat) and current.chat.failure == null and !current.chat.changedEndpoint();
+    const inline_status = current.page_end == null and current.chat.job != null and !current.chat.stopping() and current.runtime.pendingApproval() == null;
+    const header_status = !inline_status and room >= 510 and current.runtime.isRunning(&current.chat) and current.chat.failure == null and !current.chat.changedEndpoint();
     {
         const header = ui.div(c).row().wFull().h(43).pl(left).pr(right).itemsCenter().gap(8).windowDrag();
         defer header.end();
@@ -1587,7 +1776,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             ui.text(c, Thread.preview(c, selected.title()), .{ .size = 13, .weight = .semibold, .truncate = .middle });
             title_wrap.end();
         }
-        const workspace_width = @max(42, @min(248, room - title_max - @as(f32, if (show_actions) 46 else if (show_title) 10 else 0) - @as(f32, if (header_status) 180 else 0)));
+        const workspace_width = @max(42, @min(248, room - title_max - @as(f32, if (show_title) 10 else 0) - @as(f32, if (header_status) 180 else 0)));
         if (selected.chat.history.items.len != 0 or selected.chat.project.len != 0) {
             if (@import("project.zig").select(c, p, &selected.chat, s.threads.items, selected.id, workspace_width, &s.projects, &s.project_form)) |path| {
                 defer s.allocator.free(path);
@@ -1600,23 +1789,6 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         if (header_status) {
             const pending = current.runtime.pendingApproval() != null;
             controls.badge(c, status(&current.chat, &current.runtime, c), if (pending) p.warning_bg else p.inset, c.theme.text, null);
-        }
-        if (show_actions) {
-            const more = ui.div(c).control().size(28, 28).rounded(7).center();
-            const hit = c.interact(more.index, .{ .focusable = true });
-            const open = s.thread_menu_header and s.thread_menu_id == selected.id;
-            c.addA11y(more.index, .button, i18n.tr(.thread_actions), selected.title(), open, true);
-            if (open or hit.hovered or hit.focus_visible) _ = more.bg(p.hover);
-            if (hit.focus_visible) _ = more.border(p.ring);
-            @import("composer_icons.zig").Icon.ellipsis.draw(c, 15, c.theme.muted);
-            if (open or hit.clicked) s.thread_menu_anchor = c.rects.get(more.id());
-            if (hit.clicked) {
-                s.thread_menu_header = true;
-                s.thread_menu_id = selected.id;
-                s.thread_menu_confirm_delete = false;
-                c.changed = true;
-            }
-            more.end();
         }
         if (controls.iconButton(c, p, "sidebar.right", i18n.tr(if (panel_open) .close else .open_workspace), panel_open)) {
             s.toggleWorkspace(selected);
@@ -1638,7 +1810,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             } else .info;
             controls.report(notice, .{ .kind = kind });
         }
-    } else if (!header_status) {
+    } else if (!header_status and !inline_status) {
         const strip = ui.div(c).row().maxW(width).itemsCenter().gap(6).pt(8);
         defer strip.end();
         dot(c, if (t.runtime.pendingApproval() != null) p.warning else p.ring);
@@ -1665,6 +1837,20 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     const history = t.chat.history.items;
     const end = t.page_end orelse history.len;
     const first_visible = pageStart(history, end);
+    // Chat history is append-only. Keep message indices, never borrowed message pointers.
+    while (t.indexed < history.len) : (t.indexed += 1) {
+        if (history[t.indexed].role == .user) t.turns.append(s.allocator, t.indexed) catch {
+            controls.report(i18n.tr(.resources), .{ .kind = .danger });
+            return;
+        };
+    }
+    const turns = t.turns.items;
+    var reading = std.sort.lowerBound(usize, turns, first_visible, struct {
+        fn compare(index: usize, turn: usize) std.math.Order {
+            return std.math.order(index, turn);
+        }
+    }.compare);
+    var ordinal = reading;
     if (first_visible > 0 or t.page_end != null) {
         const nav = ui.div(c).row().w(width).pt(10).pb(2).itemsCenter().justifyBetween().gap(8);
         defer nav.end();
@@ -1680,7 +1866,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         btns.end();
         if (width > 460) ui.text(c, i18n.fmt(c, .page_range, .{ first_visible + 1, end, history.len }), .{ .size = 11.5, .color = p.hint });
     }
-    const follow = s.settings.follow and end == history.len and !t.locate;
+    const follow = s.settings.follow and end == history.len and t.locate == null;
     const gutter = @max(0, (timeline_width - width) / 2);
     const fade_height: f32 = if (c.size.h < 560) 48 else 64;
     const overlap = 12;
@@ -1694,6 +1880,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         .follow_end = follow,
         .padding = .{ .left = gutter, .right = gutter, .top = 18, .bottom = fade_height + overlap },
     }, c.print("timeline-{d}-{d}", .{ t.id, if (end == history.len) 0 else end }));
+    if (c.input.scroll.y != 0 or c.scrollbar_drag != null or t.jump_to_latest or t.descent != null) t.picked_turn = null;
     const following = follow and (c.scroll_follow.get(scroll) orelse false);
     // Navigation changes the scroll box ID. Target the new page, not the one being left.
     if (t.jump_to_latest and end == history.len) {
@@ -1718,26 +1905,42 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     var outcome_index: usize = 0;
     while (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end <= first_visible) outcome_index += 1;
     var turn_start = first_visible;
-    var expanded = true;
+    var activity_start = first_visible;
     for (history[first_visible..end], first_visible..) |m, index| {
         if (m.role == .user and index > turn_start) {
             s.writtenFiles(c, t, turn_start, history[turn_start..index]);
             turn_start = index;
         }
+        if (m.role == .user) activity_start = index;
+        const next_outcome = if (outcome_index < t.chat.outcomes.items.len) t.chat.outcomes.items[outcome_index] else null;
+        const grouped = if (next_outcome) |o| o.end <= end and o.task != null and o.task.?.elapsed_ms != null else false;
+        const finishes = next_outcome != null and next_outcome.?.end == index + 1;
+        const final_reply = finishes and m.role == .assistant and m.tool_calls == null;
+        if (final_reply) elapsedRow(c, p, next_outcome.?, history[activity_start .. index + 1]);
         if (m.role != .tool) {
-            expanded = true;
-            if (m.content.len != 0) {
+            if (!grouped) {
+                if (m.summary) |summary| summaryBlock(c, p, turn_start, summary, false);
+            }
+            if (m.content.len != 0 or m.role == .user) {
                 ui.key(c, c.print("message-{d}", .{index}));
                 // A sent request ends immediately before its assistant record.
                 const request = if (request_index > 0) t.chat.sent_requests.items[request_index - 1] else null;
                 const model = if (m.role == .assistant and request != null and request.?.end == index) request.?.model else null;
                 const anchor = ui.div(c).column().wFull();
                 s.message(c, t, index, width, model);
-                if (t.locate and t.match_index == index) {
+                if (m.role == .user) {
+                    if (c.rects.get(anchor.id())) |bounds| {
+                        if (c.rects.get(scroll)) |viewport| {
+                            if (bounds.y <= viewport.y + 19) reading = ordinal;
+                        }
+                    }
+                    ordinal += 1;
+                }
+                if (t.locate == index) {
                     if (c.rects.get(anchor.id())) |bounds| {
                         if (c.rects.get(scroll)) |viewport| {
                             ui.setScrollOffset(c, scroll, .y, @max(0, ui.scrollOffset(c, scroll, .y) + bounds.y - viewport.y - 18));
-                            t.locate = false;
+                            t.locate = null;
                         }
                     }
                     c.changed = true;
@@ -1759,25 +1962,17 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
                     if (links >= 5) break;
                 }
             }
-            if (m.tool_calls != null and index + 1 < end and history[index + 1].role == .tool) {
-                ui.key(c, c.print("step-{d}", .{index}));
-                expanded = step(c, p, m, history[index + 1]);
-            }
         }
-        if (expanded and (m.role == .tool or m.tool_calls != null)) {
-            ui.keyInt(c, index);
-            @import("project.zig").activity(c, p, m);
-        }
+        if (!grouped) toolActivity(c, p, history[0..end], index);
         if (request_index < t.chat.sent_requests.items.len and t.chat.sent_requests.items[request_index].end == index + 1) {
             if (t.show_requests) sentDetails(c, p, &t.chat, request_index);
             request_index += 1;
         }
-        if (outcome_index < t.chat.outcomes.items.len and t.chat.outcomes.items[outcome_index].end == index + 1) {
+        if (finishes) {
             const outcome = t.chat.outcomes.items[outcome_index];
             outcome_index += 1;
-            if (outcome.task) |task| if (task.elapsed_ms) |ms| {
-                if (ms >= 1000) ui.text(c, i18n.fmt(c, .task_time, .{ms / 1000}), .{ .size = 11.5, .color = p.hint });
-            };
+            if (!final_reply) elapsedRow(c, p, outcome, history[activity_start..outcome.end]);
+            activity_start = outcome.end;
             const reason: []const u8 = switch (outcome.kind) {
                 .complete => continue,
                 .stopped => i18n.tr(.turn_stopped),
@@ -1796,12 +1991,33 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             ui.text(c, reason, .{ .size = 12, .color = if (outcome.kind == .failed) c.theme.danger else c.theme.muted, .wrap = true });
         }
     }
-    if (end == history.len and t.chat.job != null and t.chat.summary.items.len != 0) summaryBlock(c, p, t.chat.summary.items);
+    if (end == history.len and t.chat.job != null) {
+        const waiting = t.chat.reply.items.len == 0;
+        const tool_active = t.chat.running_web != null or t.chat.running_command;
+        const pending = t.runtime.pendingApproval() != null or t.chat.stopping();
+        const thinking = waiting and !pending and !tool_active and t.chat.summary.items.len != 0;
+        summaryBlock(c, p, turn_start, t.chat.summary.items, thinking);
+        if (!pending and !thinking and (waiting or tool_active)) {
+            const live = ui.div(c).row().wFull().h(26).itemsCenter().gap(7).clip();
+            defer live.end();
+            if (t.chat.running_web) |action| {
+                shimmer(c, i18n.tr(if (action.native) .native_search else if (action.search) .feed_web_search else .feed_web_fetch));
+                ui.text(c, Thread.preview(c, action.text), .{ .size = 13, .color = p.hint, .truncate = .middle });
+            } else {
+                shimmer(c, i18n.tr(if (t.chat.running_command) .running_command else .preparing_reply));
+            }
+        }
+    }
     if (end == history.len and t.chat.reply.items.len > 0) replyBody(c, p, t.chat.reply.items);
     if (end != history.len or !t.runtime.isRunning(&t.chat)) {
         s.writtenFiles(c, t, turn_start, history[turn_start..end]);
     }
     ui.end(c);
+    if (ui.scrollAtEnd(c, scroll) and ordinal > 0) reading = ordinal - 1;
+    if (t.picked_turn) |picked| {
+        if (picked < turns.len and turns[picked] >= first_visible and turns[picked] < end) reading = picked else t.picked_turn = null;
+    }
+    timelineCursor(c, t, scroll, gutter, overlap, reading);
     ui.key(c, c.print("composer-{d}", .{t.id}));
     const dock = ui.div(c).column().w(width).gap(8);
     defer dock.end();
