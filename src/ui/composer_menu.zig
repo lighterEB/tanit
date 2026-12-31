@@ -475,7 +475,10 @@ fn activeName(s: *Composer, c: *ui.Context, chat: *runtime.Chat) Text {
 fn currentSpec(s: *Composer, chat: *runtime.Chat) ?ModelSpec {
     const cat = s.catalog orelse return null;
     const idx = currentProviderIndex(s, chat) orelse return null;
-    return cat.get(idx).findModel(s.model.text());
+    const profile = cat.get(idx);
+    var spec = profile.findModel(s.model.text()) orelse return null;
+    spec.fast = spec.fast and profile.protocol.metadata().priority;
+    return spec;
 }
 
 fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
@@ -496,7 +499,7 @@ fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
                         .endpoint = prof.endpoint,
                         .tools = spec.tools,
                         .web_search = spec.web_search,
-                        .fast = spec.fast,
+                        .fast = spec.fast and prof.protocol.metadata().priority,
                         .context_k = spec.context_k,
                     });
                 }

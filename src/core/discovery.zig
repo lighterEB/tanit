@@ -124,6 +124,25 @@ fn fetch(d: *Discovery) !void {
     var buffer: [8192]u8 = undefined;
     const bytes = try req.reader(response, &buffer).allocRemaining(a, .limited(1024 * 1024));
     defer a.free(bytes);
+    if (d.protocol == .gemini) {
+        const Model = struct { name: []const u8, supportedGenerationMethods: []const []const u8 = &.{}, inputTokenLimit: ?std.json.Value = null, outputTokenLimit: ?std.json.Value = null };
+        const arena = d.arena.allocator();
+        const list = try std.json.parseFromSliceLeaky(struct { models: []const Model }, arena, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+        var entries: std.ArrayList(Entry) = .empty;
+        for (list.models) |model| {
+            if (!std.mem.startsWith(u8, model.name, "models/")) continue;
+            const id = model.name[7..];
+            if (!@import("gemini.zig").validModel(id)) continue;
+            for (model.supportedGenerationMethods) |method| {
+                if (!std.mem.eql(u8, method, "generateContent")) continue;
+                try entries.append(arena, .{ .id = id, .context_length = model.inputTokenLimit, .max_output_tokens = model.outputTokenLimit });
+                break;
+            }
+        }
+        if (entries.items.len == 0) return error.NoModels;
+        d.models = entries.items;
+        return;
+    }
     const parsed = try std.json.parseFromSlice(Response, d.arena.allocator(), bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
     const entries = parsed.value.data;
     var count: usize = 0;

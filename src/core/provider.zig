@@ -17,6 +17,7 @@ pub const Message = struct {
         switch (protocol) {
             .chat => try json.write(.{ .role = "user", .content = .{ text, .{ .type = "image_url", .image_url = .{ .url = image } } } }),
             .responses => try json.write(.{ .role = "user", .content = .{ text, .{ .type = "input_image", .image_url = image } } }),
+            .gemini => unreachable, // Gemini encodes inline data inside parts.
             .anthropic => {
                 const source = .{ .type = "base64", .media_type = if (std.mem.startsWith(u8, image, "data:image/png;")) @as([]const u8, "image/png") else "image/jpeg", .data = image[(std.mem.findScalar(u8, image, ',') orelse return error.InvalidImage) + 1 ..] };
                 try json.write(.{ .role = "user", .content = .{ text, .{ .type = "image", .source = source } } });
@@ -39,7 +40,11 @@ pub const Message = struct {
             errdefer a.free(id);
             const name = try a.dupe(u8, call.function.name);
             errdefer a.free(name);
+            const signature = if (call.signature) |v| try a.dupe(u8, v) else null;
+            errdefer if (signature) |v| a.free(v);
             list[0] = .{
+                .signature = signature,
+                .continuation = call.continuation,
                 .id = id,
                 .function = .{ .name = name, .arguments = try a.dupe(u8, call.function.arguments) },
             };
@@ -55,6 +60,7 @@ pub const Message = struct {
         if (m.tool_call_id) |id| a.free(id);
         if (m.tool_calls) |items| {
             for (items) |call| {
+                if (call.signature) |v| a.free(v);
                 a.free(call.id);
                 a.free(call.function.name);
                 a.free(call.function.arguments);
@@ -68,18 +74,21 @@ pub const Protocol = enum {
     chat,
     responses,
     anthropic,
+    gemini,
 
     /// Request encoding capabilities, independent of the selected model.
     pub const Metadata = struct {
         suffix: []const u8,
         reasoning: bool,
+        priority: bool = false,
         default_output_tokens: ?u32 = null,
     };
 
     pub fn metadata(self: Protocol) Metadata {
         return switch (self) {
-            .chat => .{ .suffix = "/chat/completions", .reasoning = true },
-            .responses => .{ .suffix = "/responses", .reasoning = true },
+            .chat => .{ .suffix = "/chat/completions", .reasoning = true, .priority = true },
+            .responses => .{ .suffix = "/responses", .reasoning = true, .priority = true },
+            .gemini => .{ .suffix = "/models", .reasoning = true },
             .anthropic => .{ .suffix = "/messages", .reasoning = false, .default_output_tokens = 4096 },
         };
     }
@@ -291,6 +300,15 @@ fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, read
     return task.await(io);
 }
 
+const ChatCalls = struct {
+    items: []const calls.Call,
+    pub fn jsonStringify(self: ChatCalls, out: *std.json.Stringify) !void {
+        try out.beginArray();
+        for (self.items) |call| try out.write(.{ .id = call.id, .type = call.type, .function = call.function });
+        try out.endArray();
+    }
+};
+
 const ChatMessages = struct {
     messages: []const Message,
     guidance: bool,
@@ -298,7 +316,7 @@ const ChatMessages = struct {
         try out.beginArray();
         if (self.guidance) try out.write(.{ .role = "system", .content = @import("tools.zig").Catalog.instructions });
         for (self.messages) |m| {
-            if (m.image != null) try m.writeImage(out, .chat) else try out.write(.{ .role = m.role, .tool_calls = m.tool_calls, .tool_call_id = m.tool_call_id, .content = m.content });
+            if (m.image != null) try m.writeImage(out, .chat) else try out.write(.{ .role = m.role, .tool_calls = if (m.tool_calls) |items| ChatCalls{ .items = items } else null, .tool_call_id = m.tool_call_id, .content = m.content });
         }
         try out.endArray();
     }
@@ -369,9 +387,10 @@ pub fn stream(
     const catalog = @import("tools.zig").Catalog.fromSink(sink);
     const search = @import("native_search.zig");
     const protocol: Protocol = if (sink.native_search == .responses) .responses else sink.protocol;
-    const target = if (sink.native_search != .none) try search.endpoint(sink, sink.native_search) else uri;
-    const body = if (sink.native_search == .gemini)
-        try search.encodeGemini(allocator, messages, sink.max_output_tokens, sink.temperature)
+    const gemini = @import("gemini.zig");
+    const target = if (protocol == .gemini) try gemini.endpoint(sink) else if (sink.native_search != .none) try search.endpoint(sink, sink.native_search) else uri;
+    const body = if (protocol == .gemini or sink.native_search == .gemini)
+        try gemini.encode(allocator, messages, catalog, sink)
     else if (sink.native_search == .search_chat)
         try std.json.Stringify.valueAlloc(allocator, .{ .model = model, .messages = ChatMessages{ .messages = messages, .guidance = false }, .stream = true, .web_search_options = struct {}{}, .max_completion_tokens = sink.max_output_tokens }, .{ .emit_null_optional_fields = false })
     else if (protocol != .chat)
@@ -382,7 +401,7 @@ pub fn stream(
     if (sink.max_request_bytes) |limit| if (body.len > limit) return error.ModelRequestTooLarge;
     // Request.send includes routing, connection setup and flushing the POST.
     sink.phase.store(.connecting, .monotonic);
-    const request = try network.Request.sendOnce(allocator, io, sink.network, target, if (sink.native_search == .gemini) .gemini else .{ .provider = protocol }, key, body);
+    const request = try network.Request.sendOnce(allocator, io, sink.network, target, if (protocol == .gemini or sink.native_search == .gemini) .gemini else .{ .provider = protocol }, key, body);
     defer request.destroy();
     sink.phase.store(.awaiting_headers, .monotonic);
     const response = request.receiveHead() catch |err| {
@@ -410,7 +429,8 @@ pub fn stream(
     sink.phase.store(.streaming_before_text, .monotonic);
     var buffer: [8192]u8 = undefined;
     const reader = request.reader(response, &buffer);
-    const call = try if (sink.native_search == .gemini) native.consume(search.Gemini, io, allocator, reader, sink) else switch (protocol) {
+    const call = try switch (if (sink.native_search == .gemini) Protocol.gemini else protocol) {
+        .gemini => native.consume(gemini, io, allocator, reader, sink),
         .chat => consume(io, allocator, reader, sink, &sink.builder),
         .responses => native.consume(@import("responses.zig"), io, allocator, reader, sink),
         .anthropic => native.consume(@import("anthropic.zig"), io, allocator, reader, sink),

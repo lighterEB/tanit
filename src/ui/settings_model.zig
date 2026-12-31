@@ -219,7 +219,7 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
             e.vision = !e.vision;
             c.changed = true;
         }
-        if (capChip(c, p, "bolt", i18n.tr(.v6_cap_fast), e.fast)) {
+        if (s.protocol.metadata().priority and capChip(c, p, "bolt", i18n.tr(.v6_cap_fast), e.fast)) {
             e.fast = !e.fast;
             c.changed = true;
         }

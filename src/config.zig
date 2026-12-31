@@ -129,7 +129,7 @@ pub const Profile = struct {
             cfg.reasoning = if (spec.thinking) reasoning else null;
             cfg.reasoning_mode = spec.think_map.mode;
             cfg.reasoning_value = if (spec.thinking) spec.think_map.valueFor(reasoning) else "";
-            cfg.fast = spec.fast and fast;
+            cfg.fast = p.protocol.metadata().priority and spec.fast and fast;
             cfg.context_kib = p.context_kib;
         } else {
             cfg.tool_model = if (p.tools and std.mem.eql(u8, model_id, p.model)) p.model else "";

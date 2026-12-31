@@ -22,7 +22,7 @@ pub const Preset = struct {
 const presets = [_]Preset{
     .{ .name = "OpenAI", .url = "https://api.openai.com/v1", .svg = @embedFile("brands/openai.svg"), .bearer = true },
     .{ .name = "Anthropic", .url = "https://api.anthropic.com/v1", .protocol = .anthropic, .svg = @embedFile("brands/anthropic.svg"), .bearer = true },
-    .{ .name = "Google Gemini", .url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", .svg = @embedFile("brands/googlegemini.svg"), .bearer = true },
+    .{ .name = "Google Gemini", .url = "https://generativelanguage.googleapis.com/v1beta/models", .protocol = .gemini, .svg = @embedFile("brands/googlegemini.svg"), .bearer = true },
     .{ .name = "DeepSeek", .url = "https://api.deepseek.com/v1", .svg = @embedFile("brands/deepseek.svg"), .bearer = true },
     .{ .name = "OpenRouter", .url = "https://openrouter.ai/api/v1", .svg = @embedFile("brands/openrouter.svg"), .bearer = true },
     .{ .name = "Ollama", .url = "http://127.0.0.1:11434/v1", .svg = @embedFile("brands/ollama.svg") },
@@ -64,6 +64,7 @@ pub fn label(protocol: Protocol) []const u8 {
         .chat => "Chat Completions",
         .responses => "Responses",
         .anthropic => "Anthropic Messages",
+        .gemini => "Gemini",
     };
 }
 
@@ -175,14 +176,14 @@ pub fn resolve(buf: *[4096]u8, input: []const u8, protocol: Protocol) ![]const u
     if (uri.host == null or uri.user != null or uri.password != null or uri.query != null or uri.fragment != null) return error.InvalidConfig;
     const url = std.mem.trimEnd(u8, input, "/");
     const parts = std.mem.cut(u8, url, "://") orelse return error.InvalidConfig;
-    if (std.mem.findScalar(u8, parts[1], '/') == null) return std.fmt.bufPrint(buf, "{s}/v1{s}", .{ url, protocol.suffix() }) catch error.InvalidConfig;
+    if (std.mem.findScalar(u8, parts[1], '/') == null) return std.fmt.bufPrint(buf, "{s}/{s}{s}", .{ url, if (protocol == .gemini) @as([]const u8, "v1beta") else "v1", protocol.suffix() }) catch error.InvalidConfig;
     for (protocols) |other| {
         if (std.mem.endsWith(u8, url, other.suffix())) {
             if (protocol == other) return url;
             return std.fmt.bufPrint(buf, "{s}{s}", .{ url[0 .. url.len - other.suffix().len], protocol.suffix() }) catch error.InvalidConfig;
         }
     }
-    if (std.mem.endsWith(u8, url, "/v1") or std.mem.endsWith(u8, input, "/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ url, protocol.suffix() }) catch error.InvalidConfig;
+    if (std.mem.endsWith(u8, url, "/v1beta") or std.mem.endsWith(u8, url, "/v1") or std.mem.endsWith(u8, input, "/")) return std.fmt.bufPrint(buf, "{s}{s}", .{ url, protocol.suffix() }) catch error.InvalidConfig;
     return url;
 }
 

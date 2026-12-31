@@ -141,7 +141,7 @@ pub const Request = struct {
             if (kind.mcp.version) |v| try writer.print("MCP-Protocol-Version: {s}\r\n", .{v});
             if (kind.mcp.session) |id| try writer.print("Mcp-Session-Id: {s}\r\n", .{id});
         }
-        if (kind == .gemini) {
+        if (kind == .gemini or (kind == .provider and kind.provider == .gemini)) {
             if (key.len != 0) try writer.print("x-goog-api-key: {s}\r\n", .{key});
         } else if (kind == .provider and kind.provider == .anthropic) {
             try writer.writeAll("anthropic-version: 2023-06-01\r\n");

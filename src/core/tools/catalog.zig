@@ -8,7 +8,7 @@ const registry = @import("registry.zig");
 const Variant = registry.Variant;
 pub const Kind = registry.Kind;
 pub const Enabled = registry.Enabled;
-pub const Format = enum { chat, responses, anthropic };
+pub const Format = enum { chat, responses, anthropic, gemini };
 
 read_once: ?[]const u8,
 native_search: bool = false,
@@ -258,6 +258,7 @@ fn emit(out: *std.json.Stringify, format: Format, comptime tag: Variant, def: an
     };
     const f = .{ .name = @tagName(tag), .description = def.description, .parameters = schema };
     switch (format) {
+        .gemini => try out.write(.{ .name = f.name, .description = f.description, .parametersJsonSchema = schema }),
         .chat => try out.write(.{ .type = "function", .function = f }),
         .responses => if (@hasField(@TypeOf(def), "required")) try out.write(.{
             .type = "function",

@@ -985,7 +985,7 @@ pub fn syncThreadConfig(s: *Workbench, t: *Thread) void {
         }
     }
     if (prof.findModel(t.selected_model.text())) |spec| {
-        if (!spec.fast) t.fast = false;
+        if (!spec.fast or !prof.protocol.metadata().priority) t.fast = false;
         if (!spec.thinking) {
             t.chat.config.reasoning = null;
         } else if (spec.think_map.hasAny() and t.chat.config.reasoning != null and spec.think_map.valueFor(t.chat.config.reasoning).len == 0) {

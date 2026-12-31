@@ -560,6 +560,7 @@ fn endpoint(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
                 .chat => "https://example.com/v1/chat/completions",
                 .responses => "https://example.com/v1/responses",
                 .anthropic => "https://example.com/v1/messages",
+                .gemini => "https://generativelanguage.googleapis.com/v1beta/models",
             },
             .width = .fill,
             .mono = true,
@@ -669,7 +670,7 @@ fn authentication(s: *Settings, c: *ui.Context, p: Palette, running: bool) void 
         defer auth_row.end();
         const auth_info = ui.div(c).column().grow().minW(180).gap(2);
         ui.text(c, i18n.tr(.auth), .{ .size = 13, .weight = .medium });
-        if (s.bearer) ui.text(c, if (s.protocol == .anthropic) i18n.tr(.api_session) else i18n.tr(.bearer_session), .{ .size = 11.5, .color = c.theme.muted });
+        if (s.bearer) ui.text(c, if (s.protocol == .gemini) "x-goog-api-key" else if (s.protocol == .anthropic) i18n.tr(.api_session) else i18n.tr(.bearer_session), .{ .size = 11.5, .color = c.theme.muted });
         auth_info.end();
         const seg = controls.segmentTrack(c, p);
         defer seg.end();
@@ -1254,7 +1255,7 @@ fn modelList(s: *Settings, c: *ui.Context, p: Palette, running: bool) void {
         ui.text(c, size_lbl, .{ .size = 10.5, .mono = true, .color = p.hint });
         if (spec.tools) controls.badge(c, i18n.tr(.v6_cap_tools_short), p.inset, c.theme.muted, c.theme.border);
         if (spec.web_search) controls.badge(c, i18n.tr(.v6_cap_web_short), p.ring.alpha(0.1), p.ring, null);
-        if (spec.fast) controls.badge(c, i18n.tr(.v6_fast_mode), p.warning_bg, p.warning, null);
+        if (s.protocol.metadata().priority and spec.fast) controls.badge(c, i18n.tr(.v6_fast_mode), p.warning_bg, p.warning, null);
         if (spec.thinking) controls.badge(c, i18n.tr(.v6_cap_think_short), p.inset, c.theme.muted, c.theme.border);
         meta.end();
         id_box.end();

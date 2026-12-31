@@ -135,6 +135,7 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     const uri = try self.config.validate();
     const name = std.mem.trim(u8, model, " \t\r\n");
     if (name.len == 0) return error.MissingModel;
+    if (self.config.protocol == .gemini and !@import("gemini.zig").validModel(name)) return error.InvalidConfig;
     if (std.mem.trim(u8, text, " \t\r\n").len == 0) return error.EmptyMessage;
     const a = self.allocator;
     const web = self.config.web_search and self.enabled.contains(.web) and std.mem.eql(u8, name, self.config.web_model);

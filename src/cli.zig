@@ -35,7 +35,7 @@ const help =
     \\  [--project 目录] [--skill 名称] [--instructions] [--design] [--allow-read 相对路径 | --ask-tools 工具列表]
     \\  [--attach 相对路径] 最多四份项目文本附件，按参数顺序发送内容。不授予工具权限。
     \\  [--batch-read] 配合 --ask-tools read 并发读取 2 至 4 份文件，每份单独批准并计入预算。
-    \\  [--reasoning-effort low|medium|high] 仅用于支持推理强度的 Chat 或 Responses 模型。
+    \\  [--reasoning-effort low|medium|high] 仅用于支持推理强度的 Chat、Responses 或 Gemini 模型。
     \\  [--session 文件] 明文保存对话，再次指定时会把历史发送给同一模型。不会恢复工具授权。
     \\  [--with-brief] 仅本轮发送已保存的事实、摘要和任务。交互模式使用 /brief 预览、/send 发送。
     \\tanit models [--json] [--timeout 秒]
@@ -52,7 +52,7 @@ const help =
     \\--ask-tools 可选 read,search,edit,create,command,clock,web，逐次在终端确认。每轮默认最多调用 4 次。
     \\--compact-results 仅在本轮超出发送上限时摘录工具结果。--jsonl 逐行输出事件。--include-usage 请求用量。
     \\通过 TANIT_ENDPOINT、TANIT_MODEL、TANIT_PROTOCOL 和 TANIT_API_KEY 指定连接。
-    \\协议：chat（默认）、responses、anthropic。请输入完整端点地址。
+    \\协议：chat（默认）、responses、anthropic、gemini。请输入完整端点地址。
     \\省略消息时从标准输入读取。默认不读取项目内容、不使用工具、不保存会话。
     \\--instructions、--design 和 --skill 分别发送 AGENTS.md、DESIGN.md 和所选技能文本。
     \\--allow-read 仅授权读取并发送指定文件一次。

@@ -126,7 +126,7 @@ the model or added to history. Use only with trusted repositories; Git can consu
 
 `--max-output-tokens N` requests a positive output limit **per model request**. `--turn-output-tokens N` requests usage and reduces the next limit by reported output across the turn. The smaller remaining limit wins. Missing output usage stops the turn; exhausted budgets prevent further tools. Neither option caps input costs or guarantees provider billing. A truncated tool call is not executed.
 
-`--reasoning-effort low|medium|high` is opt-in for compatible Chat Completions and Responses endpoints. Chat uses `reasoning_effort` and, when capped, `max_completion_tokens` instead of `max_tokens`. Responses uses `reasoning.effort` and `max_output_tokens`. Messages rejects this effort flag and otherwise uses `max_tokens` (default 4,096). No retry or protocol switch is implied.
+`--reasoning-effort low|medium|high` is opt-in for compatible Chat Completions, Responses and Gemini endpoints. Gemini uses `thinkingLevel`. Chat uses `reasoning_effort` and, when capped, `max_completion_tokens` instead of `max_tokens`. Responses uses `reasoning.effort` and `max_output_tokens`. Messages rejects this effort flag and otherwise uses `max_tokens` (default 4,096). No retry or protocol switch is implied.
 
 `--attach PATH` sends one named project text file in the first prompt. Repeat for up to four files. All must pass the project read checks; no tools are granted. `--batch-read` with `--ask-tools read` lets the model request `read_files` for two to four files. Each path costs one operation and needs a separate confirmation. No file is read before all approvals; no partial content is sent on failure. Both modes read concurrently and preserve argument order.
 
@@ -199,10 +199,10 @@ Use `--jsonl` instead of `--json` for `start`, `request`, `text`, `tool_request`
 
 Open **设置 → 供应商与模型** or choose **管理供应商与模型** from the model popover. Search settings by keyword and press Return to open the first match.
 
-1. Select a saved connection or use **添加供应商** to choose **自定义** or a provider template. Give the connection an optional display name. Open **高级连接设置** to review the protocol and authentication. A host alone uses `/v1`; a base ending in `/v1` or `/` takes the selected suffix. Standard endpoint suffixes are replaced rather than duplicated. Other explicit paths are preserved.
-2. Enable **需要密钥** if the provider requires authentication. Chat Completions (`/chat/completions`) and Responses (`/responses`) use Bearer authentication. Anthropic Messages (`/messages`) uses `x-api-key` and `anthropic-version`. Use **添加模型** for a manual ID or **获取模型** for discovery. Discovery replaces the protocol suffix with `/models`, preserving gateway prefixes; use manual IDs for nonstandard paths.
+1. Select a saved connection or use **添加供应商** to choose **自定义** or a provider template. Give the connection an optional display name. Open **高级连接设置** to review the protocol and authentication. A host alone uses `/v1` (Gemini uses `/v1beta/models`); a base ending in `/v1` or `/` takes the selected suffix. Standard endpoint suffixes are replaced rather than duplicated. Other explicit paths are preserved.
+2. Enable **需要密钥** if the provider requires authentication. Chat Completions (`/chat/completions`) and Responses (`/responses`) use Bearer authentication. Anthropic Messages (`/messages`) uses `x-api-key` and `anthropic-version`. Native Gemini uses `x-goog-api-key` at `/v1beta/models`. Enter a bare model ID without `models/`. Use **添加模型** for a manual ID or **获取模型** for discovery. Discovery replaces the protocol suffix with `/models`, preserving gateway prefixes; use manual IDs for nonstandard paths.
 
-   The native adapters support streaming text and sequential function calls. Responses reasoning items and Anthropic extended-thinking blocks are not replayed. Do not assume compatibility with models that require those blocks on tool continuation. Anthropic requests currently use `max_tokens: 4096`.
+   The native adapters support streaming text and batches of function calls processed in order. Gemini retains function call signatures on replay. Responses reasoning items and Anthropic extended-thinking blocks are not replayed. Do not assume compatibility with models that require those blocks on tool continuation. Anthropic requests currently use `max_tokens: 4096`.
 
 3. Use **添加模型** for additional IDs. Select a saved ID to make it the default; the workbench picker can override it for the current conversation. Tool support applies only to the declared default model.
 4. **测试连接** sends a short, potentially billable streaming request without your history. **保存配置** stores a new provider without activating it. Select **设为当前** to use it for new conversations. Changing the active URL saves a separate entry. To resume an existing history, switch back to its original endpoint; otherwise choose **新建对话**.
@@ -218,7 +218,7 @@ Alternatively set environment variables before launching. `TANIT_ENDPOINT` activ
 | Variable | Value |
 | --- | --- |
 | `TANIT_ENDPOINT` | Full inference URL including the protocol path. Use HTTPS for remote services. HTTP is allowed only for `127.0.0.1` and `localhost`. |
-| `TANIT_PROTOCOL` | With `TANIT_ENDPOINT`, use `chat` (default), `responses` or `anthropic`. Older saved connections default to `chat`. |
+| `TANIT_PROTOCOL` | With `TANIT_ENDPOINT`, use `chat` (default), `responses`, `anthropic` or `gemini`. For native Gemini set the endpoint to `https://generativelanguage.googleapis.com/v1beta/models` and supply the model ID without the `models/` prefix. Older saved connections default to `chat`. |
 | `TANIT_MODEL` | Optional initial model ID. Click **选择模型** or the current model name below the input, enter a model ID, then choose **应用**. |
 | `TANIT_API_KEY` | Provider key, if required. Supply it through your local environment, not a tracked file or command-line argument. |
 
@@ -232,7 +232,7 @@ Quick prompts append to your draft without sending it. By default Return sends a
 
 Select rendered text to copy an excerpt. **复制回复** copies the original Markdown, including code fences.
 
-For Chat Completions, **高级选项 → 请求 Token 用量** requests streamed usage (off by default). Responses and Messages read native usage events without the Chat option. **发送详情** shows counts per request, including individual tool continuations. Missing usage is not estimated. Switching endpoint or protocol invalidates discovery and prevents continuing an incompatible history.
+For Chat Completions, **高级选项 → 请求 Token 用量** requests streamed usage (off by default). Responses, Messages and Gemini read native usage events without the Chat option. **发送详情** shows counts per request, including individual tool continuations. Missing usage is not estimated. Switching endpoint or protocol invalidates discovery and prevents continuing an incompatible history.
 
 Long conversations display 24 turns at a time. **更早消息**, **较新消息** and **回到最新** change the reading position, not the stored history or request context. Use **⌘⇧J** on macOS or **Ctrl+Shift+J** on Windows to jump to the latest message from any page. With auto-follow enabled, scrolling up pauses following until you return to the bottom. An explicit jump works even when auto-follow is off and does not change the preference.
 
