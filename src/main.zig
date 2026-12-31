@@ -122,7 +122,9 @@ test "macOS keeps the I-beam while moving inside an editor and releases it on ex
     defer window.deinit();
     window.settle(1);
     const c = &window.ctx;
-    for ([_][]const u8{ i18n.tr(.compose_hint), "搜索对话" }) |label| {
+    state.search_visible = true;
+    window.settle(0.2);
+    for ([_][]const u8{ c.print("\u{2002}{s}", .{i18n.tr(.compose_hint)}), i18n.tr(.search_chats) }) |label| {
         const field = window.findText(label) orelse return error.MissingInput;
         window.moveTo(field.x + 4, field.y + field.h / 2);
         const hot = c.hot;
@@ -152,12 +154,12 @@ test "timeline selection copies rendered words and full reply copies original Ma
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
     defer window.deinit();
     window.settle(1);
-    const reply = window.findText("Tanit 示例\nconst answer = 42;") orelse return error.MissingReply;
+    const reply = window.findText("Tanit 示例") orelse return error.MissingReply;
     window.doubleClick(reply.x + 8, reply.y + 8);
     window.settle(0.1);
     window.textOps(&.{.{ .command = .copy }});
     try std.testing.expectEqualStrings("Tanit", window.clipboard.items);
-    try window.clickText("复制回复");
+    try clickControl(&window, i18n.tr(.copied_markdown));
     try std.testing.expectEqualStrings(markdown, window.clipboard.items);
 }
 
@@ -509,7 +511,7 @@ test "reading older turns across a resize preserves the draft and allows returni
     try window.clickText("回到最新");
     window.settle(0.2);
     const last = window.findText("回复 53") orelse return error.MissingReply;
-    try std.testing.expect(last.y > 0 and last.y < 580 and !window.hasText("回到底部"));
+    try std.testing.expect(last.y > 0 and last.y < 580 and !hasControl(&window, i18n.tr(.to_bottom)));
     try std.testing.expectEqualStrings("未发送的草稿", t.draft.text());
     try std.testing.expectEqual(106, t.chat.history.items.len);
 }
@@ -531,13 +533,13 @@ test "a growing long reply keeps the reading position until explicitly following
     defer window.deinit();
     t.draft.set("草稿不变");
     t.draft.focus();
-    window.settle(0.5);
-    const bottom = window.findText("复制回复").?.y;
+    window.settle(1);
+    const bottom = lastParagraphY(&window, "这是一段持续生成的内容。") orelse return error.MissingReply;
     try std.testing.expect(bottom > 0 and bottom < 720);
     const initial = window.findText(prompt).?.y;
     window.scroll(600, 300, 380);
     window.settle(0.2);
-    try std.testing.expect(window.hasText("回到底部"));
+    try std.testing.expect(hasControl(&window, i18n.tr(.to_bottom)));
     const before = window.findText(prompt).?.y;
     try std.testing.expectApproxEqAbs(initial + 380, before, 1);
     for (0..20) |_| try t.chat.reply.appendSlice(a, line);
@@ -546,9 +548,9 @@ test "a growing long reply keeps the reading position until explicitly following
     try std.testing.expect(window.shortcut(.{ .key = 'j', .shift = true, .cmd = true }));
     window.settle(0.2);
     try t.chat.reply.appendSlice(a, line);
-    window.settle(0.2);
-    try std.testing.expectApproxEqAbs(bottom, window.findText("复制回复").?.y, 1);
-    try std.testing.expect(!window.hasText("回到底部"));
+    window.settle(1);
+    try std.testing.expectApproxEqAbs(bottom, lastParagraphY(&window, "这是一段持续生成的内容。") orelse return error.MissingReply, 1);
+    try std.testing.expect(!hasControl(&window, i18n.tr(.to_bottom)));
     try std.testing.expectEqualStrings("草稿不变", t.draft.text());
 }
 
@@ -596,7 +598,7 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     try std.testing.expectEqualStrings("第二条草稿", state.threads.items[1].draft.text());
 }
 
-test "sidebar searches the full first line even when the title is clipped" {
+test "sidebar searches clipped titles and message bodies" {
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
@@ -610,9 +612,13 @@ test "sidebar searches the full first line even when the title is clipped" {
     var window: nanoui.ui.Tester = undefined;
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
     defer window.deinit();
-    state.search.set("仅正文");
+    state.search_visible = true;
+    state.search.set("absent-token");
     window.settle(0.3);
     try std.testing.expect(window.hasText("没有匹配的对话"));
+    state.search.set("仅正文");
+    window.settle(0.3);
+    try std.testing.expect(!window.hasText("没有匹配的对话"));
     state.search.set("case-42");
     window.settle(0.3);
     try std.testing.expect(!window.hasText("没有匹配的对话"));
@@ -816,6 +822,21 @@ test "approval card renders scoped read, MCP and background process actions" {
     }
 }
 
+fn lastParagraphY(window: *nanoui.ui.Tester, text: []const u8) ?f32 {
+    var last: ?f32 = null;
+    for (window.ctx.nodes.items) |node| {
+        if (node.content == .text and std.mem.eql(u8, node.content.text.str, text)) last = node.rect.y;
+    }
+    return last;
+}
+
+fn hasControl(window: *nanoui.ui.Tester, label: []const u8) bool {
+    for (window.ctx.a11y_items.items) |item| {
+        if (item.enabled and std.mem.eql(u8, item.label, label)) return true;
+    }
+    return false;
+}
+
 fn clickControl(window: *nanoui.ui.Tester, label: []const u8) !void {
     for (window.ctx.a11y_items.items) |item| {
         if (!item.enabled or !std.mem.eql(u8, item.label, label)) continue;
@@ -837,7 +858,7 @@ test "composer menu filters prompts, preserves canceled input and never sends on
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1160, .height = 760 });
     defer window.deinit();
     window.settle(0.3);
-    try window.clickText(i18n.tr(.compose_hint));
+    try window.clickText(window.ctx.print("\u{2002}{s}", .{i18n.tr(.compose_hint)}));
     window.typeText("@");
     window.settle(0.2);
     try std.testing.expect(state.composer.open);
