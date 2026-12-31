@@ -1,7 +1,48 @@
 const std = @import("std");
 const Config = @import("provider.zig").Config;
 const Discovery = @This();
-const Entry = struct { id: []const u8 };
+const Entry = struct {
+    id: []const u8,
+    supported_parameters: ?std.json.Value = null,
+    capabilities: ?std.json.Value = null,
+    architecture: ?std.json.Value = null,
+    context_length: ?std.json.Value = null,
+    max_output_tokens: ?std.json.Value = null,
+    pricing: ?std.json.Value = null,
+
+    fn has(raw: ?std.json.Value, name: []const u8) bool {
+        const v = raw orelse return false;
+        if (v == .array) for (v.array.items) |value| {
+            if (value == .string and std.mem.eql(u8, value.string, name)) return true;
+        };
+        if (v == .object) {
+            const flag = v.object.get(name) orelse return false;
+            return flag == .bool and flag.bool;
+        }
+        return false;
+    }
+    pub fn supports(self: Entry, name: []const u8) bool {
+        return has(self.supported_parameters, name) or has(self.capabilities, name);
+    }
+    pub fn images(self: Entry) bool {
+        if (self.supports("vision")) return true;
+        const arch = self.architecture orelse return false;
+        return arch == .object and has(arch.object.get("input_modalities"), "image");
+    }
+    pub fn limit(raw: ?std.json.Value) ?u32 {
+        const v = raw orelse return null;
+        if (v != .integer or v.integer < 1000 or v.integer > 4096000) return null;
+        return @intCast(@divTrunc(v.integer, 1000));
+    }
+    pub fn price(self: Entry, key: []const u8) ?f64 {
+        const rates = self.pricing orelse return null;
+        if (rates != .object) return null;
+        const raw = rates.object.get(key) orelse return null;
+        if (raw != .string) return null;
+        const rate = std.fmt.parseFloat(f64, raw.string) catch return null;
+        return if (std.math.isFinite(rate) and rate >= 0 and rate <= 1) rate * 1e6 else null;
+    }
+};
 const Response = struct { data: []Entry };
 
 arena: std.heap.ArenaAllocator,

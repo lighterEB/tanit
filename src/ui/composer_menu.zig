@@ -583,7 +583,7 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
         ui.text(c, c.print("· {s}", .{activeName(s, c, chat)}), .{ .size = 11, .color = p.hint, .truncate = .middle });
         identity.end();
     }
-    if (fast_on and width > 130) Icon.bolt.draw(c, 12, p.warning);
+    if (cur_spec) |sp| if (sp.fast) Icon.bolt.draw(c, 12, if (fast_on) p.warning else p.hint);
     if (chat.config.reasoning) |level| if (width > 130) {
         const badge = ui.div(c).px(5).py(1).rounded(4).bg(p.ring.alpha(0.1));
         ui.text(c, tr(levelLabel(level)), .{ .size = 10.5, .weight = .semibold, .color = p.ring });

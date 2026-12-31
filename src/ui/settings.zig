@@ -1207,7 +1207,19 @@ fn drawDiscoverModal(s: *Settings, c: *ui.Context, p: Palette) void {
     if (ui.button(c, i18n.fmt(c, .v6_discover_add_btn, .{selected_count}), .{ .variant = .primary, .size = 12, .disabled = selected_count == 0 }).clicked) {
         for (d.models, 0..) |entry, i| {
             if (!s.discover_selected.items[i] or s.hasDraftModel(entry.id)) continue;
-            s.appendDraftSpec(.{ .id = entry.id });
+            const capacity = @TypeOf(entry).limit(entry.context_length) orelse 128;
+            const out = @TypeOf(entry).limit(entry.max_output_tokens);
+            s.appendDraftSpec(.{
+                .id = entry.id,
+                .tools = entry.supports("tools") or entry.supports("function_calling"),
+                .vision = entry.images(),
+                .thinking = entry.supports("reasoning_effort") or entry.supports("thinking"),
+                .context_k = capacity,
+                .decimal_output = true,
+                .max_out_k = if (out != null and out.? < capacity and out.? <= ModelSpec.max_output_k) out else null,
+                .input_price = entry.price("prompt"),
+                .output_price = entry.price("completion"),
+            });
         }
         d.cancel();
         s.discover_open = false;

@@ -22,11 +22,13 @@ id: ui.TextBuffer = .{},
 problem: ?i18n.Key = null,
 tools: bool = false,
 web_search: bool = false,
+vision: bool = false,
 fast: bool = false,
 thinking: bool = false,
 custom_ctx: ui.TextBuffer = .{},
 decimal_output: bool = true,
 custom_out: ui.TextBuffer = .{},
+params: [3]ui.TextBuffer = @splat(.{}),
 think_mode: ReasoningMode = .effort,
 think_vals: [levels.len]ui.TextBuffer = @splat(.{}),
 mapping_open: bool = false,
@@ -35,6 +37,7 @@ pub fn deinit(e: *Editor) void {
     e.id.deinit();
     e.custom_ctx.deinit();
     e.custom_out.deinit();
+    for (&e.params) |*value| value.deinit();
     for (&e.think_vals) |*buf| buf.deinit();
 }
 
@@ -43,12 +46,15 @@ pub fn show(e: *Editor, s: *Settings, c: *ui.Context, index: ?usize) void {
     e.open = true;
     e.problem = null;
     e.mapping_open = false;
-    var num_buf: [32]u8 = undefined;
+    var num_buf: [64]u8 = undefined;
+    for (&e.params) |*param| param.clear();
     if (index) |idx| {
         const spec = s.draft_models.items[idx];
         e.id.set(spec.id);
+        for (&e.params, [_]?f64{ spec.input_price, spec.output_price, spec.temperature }) |*param, v| if (v) |n| param.set(std.fmt.bufPrint(&num_buf, "{d}", .{n}) catch "");
         e.tools = spec.tools;
         e.web_search = spec.web_search;
+        e.vision = spec.vision;
         e.fast = spec.fast;
         e.thinking = spec.thinking;
         e.decimal_output = spec.decimal_output;
@@ -64,6 +70,7 @@ pub fn show(e: *Editor, s: *Settings, c: *ui.Context, index: ?usize) void {
         e.id.clear();
         e.tools = false;
         e.web_search = false;
+        e.vision = false;
         e.fast = false;
         e.thinking = false;
         e.decimal_output = true;
@@ -76,11 +83,20 @@ pub fn show(e: *Editor, s: *Settings, c: *ui.Context, index: ?usize) void {
     c.changed = true;
 }
 
+fn number(buf: *const ui.TextBuffer) ?f64 {
+    const v = std.fmt.parseFloat(f64, buf.text()) catch return null;
+    return if (std.math.isFinite(v) and v >= 0 and v <= 1e6) v else null;
+}
+
 fn currentSpec(e: *const Editor) ModelSpec {
     return .{
         .id = std.mem.trim(u8, e.id.text(), " \t"),
         .tools = e.tools,
         .web_search = e.web_search,
+        .vision = e.vision,
+        .input_price = number(&e.params[0]),
+        .output_price = number(&e.params[1]),
+        .temperature = number(&e.params[2]),
         .fast = e.fast,
         .thinking = e.thinking,
         .context_k = parseLimit(e.custom_ctx.text(), ModelSpec.max_context_k) orelse 0,
@@ -199,6 +215,10 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
             e.web_search = !e.web_search;
             c.changed = true;
         }
+        if (capChip(c, p, "photo", i18n.tr(.image_input), e.vision)) {
+            e.vision = !e.vision;
+            c.changed = true;
+        }
         if (capChip(c, p, "bolt", i18n.tr(.v6_cap_fast), e.fast)) {
             e.fast = !e.fast;
             c.changed = true;
@@ -214,6 +234,12 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
 
         e.limitGroup(c, p, false);
         e.limitGroup(c, p, true);
+
+        for (&e.params, [_]i18n.Key{ .price_input, .price_output, .temperature_label }) |*param, key| {
+            const label = i18n.tr(key);
+            ui.text(c, label, .{ .size = 12, .color = c.theme.muted });
+            _ = ui.textField(c, param, .{ .label = label, .width = .fill, .size = 12 });
+        }
 
         // Collapsible thinking mapping
         if (e.thinking) {
@@ -302,6 +328,19 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
     if (ui.button(c, i18n.tr(.v6_save_model), .{}).clicked or (!marked and input.submitted)) {
         const spec = e.currentSpec();
         if (spec.context_k == 0 or (spec.max_out_k == null and std.mem.trim(u8, e.custom_out.text(), " \t").len != 0)) return;
+        for (&e.params, 0..) |*param, i| {
+            if (param.text().len == 0) continue;
+            if (number(param) == null or (i == 2 and number(param).? > if (s.protocol == .anthropic) @as(f64, 1) else 2)) {
+                e.problem = if (i == 2) .temperature_invalid else .price_invalid;
+                c.changed = true;
+                return;
+            }
+        }
+        if (!spec.validOutput()) {
+            e.problem = .model_output_limit;
+            c.changed = true;
+            return;
+        }
         if (spec.id.len == 0 or spec.id.len > 512 or std.mem.findAny(u8, spec.id, "\r\n\x00") != null) {
             e.problem = .v6_invalid_id;
             c.changed = true;
