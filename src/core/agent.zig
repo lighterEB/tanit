@@ -111,6 +111,29 @@ pub fn run(j: anytype) !void {
             }
         }
         const initial_catalog = tools.Catalog.fromSink(j) orelse return error.ToolsDisabled;
+        // A read_files call spends one approval per path. Validate the entire
+        // response before the first side effect, then recheck live availability.
+        var requests: [hard_max_calls]?tools.Request = undefined;
+        var operations: usize = 0;
+        for (batch_calls, 0..) |call, index| {
+            const operation_request: ?tools.Request = initial_catalog.invocation(arena, call, j.required_check) catch |err| switch (err) {
+                error.OutOfMemory, error.UnknownTool, error.InvalidPath, error.ReproductionRequired, error.ToolDenied => return err,
+                else => blk: {
+                    const variant = @import("tools/registry.zig").Variant.lookup(call.function.name) orelse return error.UnknownTool;
+                    if (!initial_catalog.available(variant)) return error.ToolDenied;
+                    if (corrected or j.read_once != null or j.require_repro or j.checkpoint_pairs or j.task_operations != null) {
+                        j.expected_tool = tools.signature(call.function.name);
+                        return error.InvalidToolCall;
+                    }
+                    corrected = true;
+                    break :blk null;
+                },
+            };
+            requests[index] = operation_request;
+            operations += if (operation_request) |req| if (req.batch) |batch| batch.count else @as(usize, 1) else 1;
+        }
+        if (operations > j.max_tool_calls -| (round + preflight)) return error.ToolLimit;
+        if (j.task_operations) |limit| if (round + preflight + operations > limit) return error.TaskOperationLimit;
         if (j.native_search != .none and j.searched) route = .none;
         j.native_search = .none;
         for (batch_calls, 0..) |call, call_index| {
@@ -119,18 +142,10 @@ pub fn run(j: anytype) !void {
             if (round + preflight >= j.max_tool_calls) return error.ToolLimit;
             if (j.task_operations) |limit| if (round + preflight >= limit) return error.TaskOperationLimit;
             const catalog = if (call_index == 0) initial_catalog else tools.Catalog.fromSink(j) orelse return error.ToolsDisabled;
-            const operation_request: ?tools.Request = catalog.invocation(arena, call, j.required_check) catch |err| switch (err) {
-                error.OutOfMemory, error.UnknownTool, error.InvalidPath, error.ReproductionRequired, error.ToolDenied => return err,
-                else => blk: {
-                    const variant = @import("tools/registry.zig").Variant.lookup(call.function.name) orelse return error.UnknownTool;
-                    if (!catalog.available(variant)) return error.ToolDenied;
-                    if (corrected or j.read_once != null or j.require_repro or j.checkpoint_pairs or j.task_operations != null) {
-                        j.expected_tool = tools.signature(call.function.name);
-                        return error.InvalidToolCall;
-                    }
-                    corrected = true;
-                    break :blk null;
-                },
+            const operation_request = requests[call_index];
+            if (call_index != 0) if (operation_request) |req| {
+                const variant = @import("tools/registry.zig").Variant.lookup(call.function.name) orelse return error.UnknownTool;
+                try catalog.validateRequest(variant, req, j.required_check);
             };
             var approved = true;
             const output: tools.Result = result_block: {
