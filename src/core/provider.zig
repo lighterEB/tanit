@@ -249,10 +249,15 @@ fn readTrailer(
 fn trailingUsage(io: std.Io, allocator: std.mem.Allocator, events: *Events, reader: *std.Io.Reader) !?Usage {
     var done: std.Io.Event = .unset;
     var task = io.concurrent(readTrailer, .{ io, allocator, events, reader, &done }) catch return null;
-    done.waitTimeout(io, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(1000) } }) catch |err| {
+    // Event.waitTimeout retries with the original timeout. A duration can therefore
+    // start a second full second after an early wake; a deadline stays fixed.
+    const deadline: std.Io.Timeout = .{ .deadline = .{
+        .clock = .awake,
+        .raw = std.Io.Timestamp.now(io, .awake).addDuration(.fromMilliseconds(1000)),
+    } };
+    done.waitTimeout(io, deadline) catch |err| {
         // Join the trailer reader before the stream continues or the socket closes.
         _ = task.cancel(io);
-        _ = task.await(io);
         if (err == error.Canceled) return error.Canceled;
         return null;
     };

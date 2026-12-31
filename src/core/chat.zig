@@ -303,7 +303,6 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
     const endpoint = try std.fmt.bufPrint(&url, "http://127.0.0.1:{d}/v1/chat/completions", .{port});
     var chat: Chat = .{ .io = io, .allocator = std.testing.allocator, .config = .{ .endpoint = endpoint, .key = "" } };
     defer chat.deinit();
-    const timeout: std.Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(2000) } };
     chat.config.include_usage = true;
     chat.project = try chat.allocator.dupe(u8, ".");
     chat.config.tool_model = "local";
@@ -314,6 +313,11 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
         var task = try io.concurrent(fixture.serve, .{ &listener, &ready, &release, mode });
         defer task.cancel(io) catch {};
         try chat.send("local", "你好");
+        // A duration timeout can restart after an early wake; use a fresh deadline.
+        const timeout: std.Io.Timeout = .{ .deadline = .{
+            .clock = .awake,
+            .raw = std.Io.Timestamp.now(io, .awake).addDuration(.fromMilliseconds(2000)),
+        } };
         try ready.waitTimeout(io, timeout);
         if (mode == .late or mode == .cancel) {
             // Simulate a UI frame after the text arrives, before the trailer deadline.
@@ -325,7 +329,11 @@ test "silent HTTP and usage trailers are interruptible; late usage updates the o
             release.set(io);
         }
         if (mode == .headers or mode == .cancel) chat.cancel();
-        try chat.job.?.done.waitTimeout(io, timeout);
+        const done_timeout: std.Io.Timeout = .{ .deadline = .{
+            .clock = .awake,
+            .raw = std.Io.Timestamp.now(io, .awake).addDuration(.fromMilliseconds(2000)),
+        } };
+        try chat.job.?.done.waitTimeout(io, done_timeout);
         // poll() skips a busy worker mutex; keep draining until the job is reaped.
         const reap_deadline = std.Io.Timestamp.now(io, .awake).addDuration(.fromMilliseconds(2000));
         while (chat.job != null) {
