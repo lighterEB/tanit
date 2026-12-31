@@ -36,6 +36,20 @@ pub const Catalog = struct {
     }
 };
 
+pub fn userPath(a: Allocator, name: []const u8) ![]const u8 {
+    try workspace.validate(name);
+    if (name[0] == '.' or std.mem.findScalar(u8, name, '/') != null) return error.InvalidPath;
+    return a.print(@import("paths.zig").skills_dir ++ "/{s}/SKILL.md", .{name});
+}
+
+// Import one document only. Resources and scripts are never copied or executed.
+pub fn saveUser(io: std.Io, a: Allocator, home: []const u8, name: []const u8, previous: ?[]const u8, body: []const u8) !void {
+    const path = try userPath(a, name);
+    if (body.len > 65536 or std.mem.trim(u8, body, " \r\n\t").len == 0 or !std.unicode.utf8ValidateSlice(body) or std.mem.findScalar(u8, body, 0) != null) return error.InvalidSkill;
+    if (previous == null) try workspace.ensureDirectory(io, home, workspace.parent(path));
+    try workspace.save(io, a, home, path, previous, body);
+}
+
 pub const Roots = struct {
     project: []const u8,
     home: ?[]const u8,
@@ -111,6 +125,7 @@ test "user skill discovery and resources reject intermediate and leaf symlinks" 
     }
     try tmp.dir.rename(".config/tanit", tmp.dir, "outside", io);
     try tmp.dir.symLink(io, "../outside", ".config/tanit", .{ .is_directory = true });
+    try std.testing.expectError(error.InvalidPath, saveUser(io, a, roots.home.?, "new", null, "rules"));
     const catalog = try roots.discover(io, a);
     try std.testing.expect(catalog.user_partial and catalog.sources.len == 0);
     try std.testing.expectError(error.InvalidPath, roots.load(io, a, source, null));

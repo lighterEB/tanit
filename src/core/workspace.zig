@@ -16,6 +16,25 @@ pub fn validate(path: []const u8) !void {
     }
 }
 
+/// Create missing parents one component at a time, without traversing links.
+pub fn ensureDirectory(io: std.Io, home: []const u8, directory: []const u8) !void {
+    try validate(directory);
+    if (!std.fs.path.isAbsolute(home)) return error.InvalidPath;
+    var dir = try std.Io.Dir.openDirAbsolute(io, home, .{ .follow_symlinks = false });
+    defer dir.close(io);
+    var parts = std.mem.splitScalar(u8, directory, '/');
+    while (parts.next()) |name| {
+        dir.createDir(io, name, if (@import("builtin").target.os.tag == .windows) .default_dir else .fromMode(0o700)) catch |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => return err,
+        };
+        if ((try dir.statFile(io, name, .{ .follow_symlinks = false })).kind != .directory) return error.InvalidPath;
+        const child = try dir.openDir(io, name, .{ .follow_symlinks = false });
+        dir.close(io);
+        dir = child;
+    }
+}
+
 pub fn parent(path: []const u8) []const u8 {
     return if (std.mem.findScalarLast(u8, path, '/')) |i| path[0..i] else "";
 }
@@ -148,6 +167,15 @@ pub fn save(io: std.Io, a: Allocator, root: []const u8, path: []const u8, baseli
         try io.checkCancel();
         try atomic.link(io);
     }
+}
+
+pub fn removeFile(io: std.Io, root: []const u8, path: []const u8) !void {
+    try validate(path);
+    const dir = try open(io, root, parent(path), false);
+    defer dir.close(io);
+    const leaf = std.fs.path.basename(path);
+    if ((try dir.statFile(io, leaf, .{ .follow_symlinks = false })).kind != .file) return error.UnsafeTarget;
+    try dir.deleteFile(io, leaf);
 }
 
 pub fn isRegularFile(io: std.Io, root: []const u8, path: []const u8) !bool {

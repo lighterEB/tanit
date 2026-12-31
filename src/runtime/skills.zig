@@ -4,7 +4,7 @@ const skills = @import("../core/skills.zig");
 const Allocator = std.mem.Allocator;
 pub const Runtime = @This();
 const eq = std.mem.eql;
-const Selection = struct { path: []const u8, text: []const u8 };
+const Selection = struct { scope: skills.Scope, path: []const u8, text: []const u8 };
 
 a: Allocator,
 io: std.Io,
@@ -38,7 +38,11 @@ pub fn clear(self: *Runtime) void {
 pub fn render(self: *Runtime, a: Allocator) ![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     errdefer text.deinit(a);
-    for (self.queue.items) |item| try text.appendSlice(a, item.text);
+    for (self.queue.items) |item| {
+        const name = std.fs.path.basename(@import("../core/workspace.zig").parent(item.path));
+        if (!self.permitted(item.scope, name)) return error.SkillNotAllowed;
+        try text.appendSlice(a, item.text);
+    }
     return text.toOwnedSlice(a);
 }
 
@@ -65,24 +69,24 @@ pub fn selectResolved(self: *Runtime, arena: Allocator, name: []const u8, resour
     return source;
 }
 
-fn permitted(self: *const Runtime, source: skills.Source) bool {
+fn permitted(self: *const Runtime, scope: skills.Scope, skill_name: []const u8) bool {
     const names = self.allowed orelse return true;
     for (names) |name| {
         const colon = std.mem.findScalar(u8, name, ':') orelse continue;
-        if (eq(u8, name[0..colon], @tagName(source.scope)) and eq(u8, name[colon + 1 ..], source.name)) return true;
+        if (eq(u8, name[0..colon], @tagName(scope)) and eq(u8, name[colon + 1 ..], skill_name)) return true;
     }
     return false;
 }
 
 fn enqueue(self: *Runtime, source: skills.Source, resource: ?[]const u8) !void {
-    if (!self.permitted(source)) return error.SkillNotAllowed;
+    if (!self.permitted(source.scope, source.name)) return error.SkillNotAllowed;
     if (self.disabled.contains(source.path)) return error.SkillDisabled;
     if (self.queue.items.len == 4) return error.SkillLimit;
     const text = try self.roots.load(self.io, self.a, source, resource);
     errdefer self.a.free(text);
     const path = try self.a.dupe(u8, source.path);
     errdefer self.a.free(path);
-    try self.queue.append(self.a, .{ .path = path, .text = text });
+    try self.queue.append(self.a, .{ .scope = source.scope, .path = path, .text = text });
 }
 
 pub fn select(self: *Runtime, name: []const u8, resource: ?[]const u8) !void {
@@ -130,6 +134,9 @@ test "conflicts require explicit scope and disabling removes only that queued sn
     try runtime.select("user:demo", "ref/a");
     try runtime.setEnabled(project ++ "/SKILL.md", false);
     try std.testing.expectError(error.SkillDisabled, runtime.select("project:demo", null));
+    runtime.allowed = &.{"project:demo"};
+    try std.testing.expectError(error.SkillNotAllowed, runtime.render(a));
+    runtime.allowed = &.{"user:demo"};
     const text = try runtime.render(a);
     defer a.free(text);
     try std.testing.expect(std.mem.find(u8, text, "项目规则") == null);

@@ -39,7 +39,7 @@ const help =
     \\  [--session 文件] 明文保存对话，再次指定时会把历史发送给同一模型。不会恢复工具授权。
     \\  [--with-brief] 仅本轮发送已保存的事实、摘要和任务。交互模式使用 /brief 预览、/send 发送。
     \\tanit models [--json] [--timeout 秒]
-    \\tanit skills [--project 目录] [--json]
+    \\tanit skills [--project 目录] [--json] | install|update 名称 < SKILL.md | remove 名称 --confirm
     \\tanit agents [--json] | create|update|enable|disable|show 名称 | copy 原名 新名
     \\tanit credentials set|status|delete --confirm（设置密钥请用管道）
     \\  密钥以明文保存在用户目录中，优先使用 TANIT_API_KEY。
@@ -85,6 +85,9 @@ fn run(init: std.process.Init) !void {
         return output(io, help);
     }
     const env = @import("core/command.zig").Environment.fromMap(init.environ_map);
+    if (args.len >= 3 and std.mem.eql(u8, args[1], "skills") and (std.mem.eql(u8, args[2], "install") or std.mem.eql(u8, args[2], "update") or std.mem.eql(u8, args[2], "remove"))) {
+        return @import("cli/skills.zig").manage(io, arena, env.home, args[2..]);
+    }
     if (args.len >= 3 and std.mem.eql(u8, args[1], "agents") and !std.mem.eql(u8, args[2], "--json")) {
         return @import("cli/agents.zig").manage(io, arena, env.home, args[2..]);
     }

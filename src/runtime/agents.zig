@@ -24,7 +24,7 @@ pub fn create(io: std.Io, a: Allocator, home: ?[]const u8, name: []const u8, byt
     _ = try profiles.parse(a, bytes);
     const root = home orelse return error.UnknownProfile;
     const path = try profiles.pathFor(a, name);
-    try profiles.ensureDirectory(io, root);
+    try workspace.ensureDirectory(io, root, @import("../core/paths.zig").agents_dir);
     return workspace.save(io, a, root, path, null, bytes);
 }
 

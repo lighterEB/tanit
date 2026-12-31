@@ -23,24 +23,6 @@ pub fn pathFor(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     return a.print(directory ++ "/{s}.json", .{name});
 }
 
-/// Create missing parents one component at a time, without traversing links.
-pub fn ensureDirectory(io: std.Io, home: []const u8) !void {
-    if (!std.fs.path.isAbsolute(home)) return error.InvalidPath;
-    var dir = try std.Io.Dir.openDirAbsolute(io, home, .{ .follow_symlinks = false });
-    defer dir.close(io);
-    var parts = std.mem.splitScalar(u8, directory, '/');
-    while (parts.next()) |name| {
-        dir.createDir(io, name, if (@import("builtin").target.os.tag == .windows) .default_dir else .fromMode(0o700)) catch |err| switch (err) {
-            error.PathAlreadyExists => {},
-            else => return err,
-        };
-        if ((try dir.statFile(io, name, .{ .follow_symlinks = false })).kind != .directory) return error.InvalidPath;
-        const child = try dir.openDir(io, name, .{ .follow_symlinks = false });
-        dir.close(io);
-        dir = child;
-    }
-}
-
 // Zig's typed JSON allows byte arrays for strings and quoted numbers for integers.
 // Check those tokens explicitly before exposing a profile or writing a definition.
 const Config = struct {

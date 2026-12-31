@@ -191,6 +191,7 @@ pub fn setRole(self: *Controller, chat: *const Chat, name: ?[]const u8) !void {
     if (self.isRunning(chat) or chat.history.items.len != 0) return error.Busy;
     if (self.role) |old| self.allocator.free(old);
     self.role = null;
+    self.skills.allowed = null;
     if (name) |n| {
         if (n.len == 0) return;
         self.role = try self.allocator.dupe(u8, n);
@@ -386,6 +387,7 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
     if (self.isRunning(chat)) return error.Busy;
     self.syncProject(chat);
     const trimmed_model = std.mem.trim(u8, model, " \t\r\n");
+    self.skills.allowed = null;
     _ = self.workflow_arena.reset(.retain_capacity);
     const wa = self.workflow_arena.allocator();
     const has_mcp = if (chat.mcp) |client| client.connected() else false;

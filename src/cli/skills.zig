@@ -4,6 +4,28 @@ pub const Runtime = @import("../runtime/skills.zig");
 const Allocator = std.mem.Allocator;
 const eq = std.mem.eql;
 
+pub fn manage(io: std.Io, a: Allocator, home: ?[]const u8, args: []const [:0]const u8) !void {
+    const core = @import("../core/skills.zig");
+    const workspace = @import("../core/workspace.zig");
+    const root = home orelse return error.UnknownSkill;
+    if (args.len < 2) return error.InvalidArguments;
+    const name = args[1];
+    const path = try core.userPath(a, name);
+    if (eq(u8, args[0], "remove")) {
+        if (args.len != 3 or !eq(u8, args[2], "--confirm")) return error.InvalidArguments;
+        return workspace.removeFile(io, root, path);
+    }
+    if (args.len != 2) return error.InvalidArguments;
+    const before = if (eq(u8, args[0], "update")) try workspace.read(io, a, root, path) else null;
+    var buf: [4096]u8 = undefined;
+    var reader = std.Io.File.stdin().readerStreaming(io, &buf);
+    const bytes = reader.interface.allocRemaining(a, .limited(65536)) catch |err| switch (err) {
+        error.StreamTooLong => return error.InvalidSkill,
+        else => return err,
+    };
+    try core.saveUser(io, a, root, name, before, bytes);
+}
+
 pub fn safeWrite(io: std.Io, file: std.Io.File, a: Allocator, text: []const u8) !void {
     var safe: std.ArrayList(u8) = .empty;
     defer safe.deinit(a);
