@@ -567,24 +567,26 @@ pub fn run(t: Turn, prefix: []const u8, prompt: []const u8, mode: Mode, host: Ho
     }
     while (true) {
         const status = try runner.poll(sink);
-        switch (status) {
-            .awaiting_checkpoint => {
-                if (t.session) |s| {
-                    s.save(chat) catch |err| {
-                        runner.failure = err;
+        // A manual prompt can outlive the process. Persist the completed request,
+        // but not its unapproved operation, before handing control to the host.
+        if (status == .awaiting_checkpoint or status == .awaiting_approval) {
+            if (t.session) |s| {
+                s.save(chat) catch |err| {
+                    runner.failure = err;
+                    try runner.finish(sink);
+                    break;
+                };
+                if (runner.timeout_ms) |limit| {
+                    if (runner.elapsedMs() >= limit) {
+                        _ = try runner.poll(sink);
                         try runner.finish(sink);
                         break;
-                    };
-                    if (runner.timeout_ms) |limit| {
-                        if (runner.elapsedMs() >= limit) {
-                            _ = try runner.poll(sink);
-                            try runner.finish(sink);
-                            break;
-                        }
                     }
                 }
-                runner.checkpointSaved();
-            },
+            }
+        }
+        switch (status) {
+            .awaiting_checkpoint => runner.checkpointSaved(),
             .awaiting_approval => {
                 const approval = runner.pendingApproval() orelse continue;
                 const allow = host.approve(host.ctx, chat, approval, runner.deadline()) catch |err| {

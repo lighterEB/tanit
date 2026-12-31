@@ -155,7 +155,7 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     self.summary.clearRetainingCapacity();
     if (self.origin == null) self.origin = self.destination();
     self.failure = null;
-    self.verification = null;
+    self.verification = if (self.required_check != null) .missing else null;
     self.tool_failures = 0;
     self.files_read = 0;
     self.expected_tool = null;

@@ -67,7 +67,13 @@ class Terminal:
             data += os.read(self.master, 8192)
             if match := challenge.search(data, offset):
                 assert decisions, data[-500:]
-                os.write(self.master, (match[1] if decisions.pop(0) else b'no') + b'\n')
+                decision = decisions.pop(0)
+                if decision is None:  # Kill at an outstanding approval, after the previous checkpoint.
+                    assert not decisions
+                    self.proc.kill()
+                    self.proc.wait(timeout=4)
+                    return data.decode()
+                os.write(self.master, (match[1] if decision else b'no') + b'\n')
                 offset = match.end()
         assert not decisions, data[-500:]
         return data.decode()
@@ -75,6 +81,15 @@ class Terminal:
     def send(self, line, *answers):
         os.write(self.master, (line + '\n').encode())
         return self.receive(list(answers))
+
+
+def assert_gone(*pids):
+    for pid in pids:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        raise AssertionError(f'process {pid} survived job cleanup')
 
 
 def read(path):
@@ -199,8 +214,9 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
                 f'with socket.create_connection({ready.getsockname()!r}) as r:\n'
                 '    r.sendall(f"{s.getsockname()[1]} {os.getpid()} {child.pid}\\n".encode())\n'
                 'with s.accept()[0] as conn: conn.sendall(b"ready")\nchild.wait()\n')
-            for explicit in (True, False):
-                with Terminal('--ask-tools', 'command', '--background', '--command-timeout', '15') as term:
+            for mode in ('stop', 'exit', 'timeout'):
+                limit = '2' if mode == 'timeout' else '15'
+                with Terminal('--ask-tools', 'command', '--background', '--command-timeout', limit) as term:
                     assert '暂无' in term.send('/jobs')
                     actions.append(('start_process', dict(command='python3 -B serve.py')))
                     term.send('本地服务', True)
@@ -209,14 +225,107 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
                         port, leader, child = map(int, report.makefile('rb').readline().split())
                     with socket.create_connection(('127.0.0.1', port), timeout=3) as client:
                         assert client.recv(5) == b'ready'
-                    if explicit:
+                    if mode == 'stop':
                         assert '停止' in term.send('/jobs stop 1')
-                for pid in (leader, child):
-                    try:
-                        os.kill(pid, 0)
-                    except ProcessLookupError:
-                        continue
-                    raise AssertionError(f'process {pid} survived job cleanup')
+                    elif mode == 'timeout':
+                        assert '运行超时，已停止' in term.send('/jobs wait 1')
+                    if mode != 'exit':
+                        assert_gone(leader, child)
+                if mode == 'exit':
+                    assert_gone(leader, child)
         print('PASS: grant scope, revocation, checks, tracked edits, skill isolation and process handles')
+
+        # Interrupt a rename spanning a definition, forwarding module and caller.
+        root = Path(tmp) / 'repair'
+        root.mkdir()
+        session = Path(tmp) / 'repair.json'
+        files = {'api.py': 'def old(): return 42\n', 'bridge.py': 'from api import old\n',
+                 'client.py': 'import bridge\nresult = bridge.old()\n'}
+        files['api.py'] += '# PRIVATE-BODY ' + '甲' * 12000 + '\n'
+        checker = 'from client import result\nassert result == 42\n'
+        for name, text in {**files, 'check.py': checker}.items():
+            (root / name).write_text(text)
+
+        def git(*args):
+            return subprocess.check_output(['git', *args], cwd=root, env=env, text=True)
+
+        git('init', '-q')
+        git('add', '.')
+        calls.clear()
+        verify = 'python3 -B check.py'
+        check = ('run_command', dict(command=verify))
+        flags = ('--ask-tools', 'read,edit,command', '--track-changes', '--require-check', verify,
+                 '--max-tool-calls', '8', '--max-requests', '10')
+        api, bridge, client = [('edit_file', dict(path=name, old_text='old', new_text='new')) for name in files]
+        goal = '将三个模块中的 old 改名为 new，验证调用结果'
+        with Terminal(*flags, '--context-kib', '128') as term:
+            term.send('/grant task read bridge.py')
+            actions.extend([read('api.py'), read('bridge.py'), api, bridge])
+            term.send(goal, True, True, None)
+        assert not actions and len(calls) == 4
+        partial = session.read_bytes()
+        saved = json.loads(partial)
+        assert saved['messages'] == calls[-1]['messages'] and saved['outcomes'][-1]['kind'] == 'stopped'
+        assert saved['outcomes'][0]['task']['requests'] == len(calls), saved['outcomes'][0]['task']
+        assert saved['outcomes'][0]['task']['operations'] == 3
+        assert git('diff', '--name-only').splitlines() == ['api.py']
+        external = '# external note\n' + files['bridge.py']
+        (root / 'bridge.py').write_text(external)
+        with Terminal(*flags, '--context-kib', '32') as term:
+            assert '没有临时授权' in term.send('/permissions')
+            report = term.send('/changes')
+            assert '已确认任务写入 1 次 · 内容一致：api.py' in report, report
+            assert '读取后变化，来源未知：bridge.py' in report and 'external note' not in report, report
+            assert 'ResumeContextMissing' in term.send('/continue')
+            assert len(calls) == 4 and session.read_bytes() == partial
+            # The interrupted read cannot authorize or supply a snapshot for a new edit.
+            actions.extend([bridge, check, read('bridge.py'), bridge, read('client.py'), client, check])
+            result = term.send('/continue --compact', *([True] * 7))
+            assert not actions and len(calls) == 12, result
+            handoff, = calls[4]['messages']
+            assert 'edit_file' in handoff['content'] and 'api.py' in handoff['content']
+            for body in calls[4:]:
+                assert goal in body['messages'][0]['content'] and 'PRIVATE-BODY' not in str(body)
+            receipts = [json.loads(body['messages'][-1]['content']) for body in calls[5:]]
+            assert receipts[0]['status'] == receipts[1]['status'] == 'failed', receipts[:2]
+            assert '本轮读取' in receipts[0]['text'] and 'ImportError' in receipts[1]['text']
+            assert 'external note' in receipts[2]['text']
+            assert receipts[-1]['status'] == 'success', receipts[-1]
+            assert term.send('/changes').count('已确认任务写入 1 次') == 3
+        final = json.loads(session.read_text())
+        assert final['messages'][:len(saved['messages'])] == saved['messages']
+        first, last = final['outcomes']
+        assert first == saved['outcomes'][0] and last['continued'] and last['kind'] == 'complete'
+        assert last['verification'] == 'passed' and last['tool_failures'] == 2
+        assert set(git('diff', '--name-only').splitlines()) == set(files)
+        files['bridge.py'] = external
+        for name, text in files.items():
+            assert (root / name).read_text() == text.replace('old', 'new')
+        assert (root / 'check.py').read_text() == checker
+        subprocess.run(['python3', '-B', 'check.py'], cwd=root, env=env, check=True, timeout=5)
+        print('PASS: interrupted three-module rename, external edit, fresh reads and independent verification')
+
+        # The first approval has no completed tool pair. Exercise the large-session suffix too.
+        original = session.read_bytes() + b' ' * (1024 * 1024)
+        session.write_bytes(original)
+        calls.clear()
+        with Terminal('--ask-tools', 'read,command', '--task-requests', '1', '--require-check', verify) as term:
+            actions.append(read('client.py'))
+            term.send('检查调用方', None)
+        pending = session.with_suffix('.json.pending')
+        suffix = pending.read_bytes()
+        delta = json.loads(suffix)
+        prompt, = delta['messages']
+        assert prompt == calls[0]['messages'][-1] and prompt['role'] == 'user'
+        assert prompt['content'].startswith('检查调用方') and verify in prompt['content']
+        stopped, = delta['outcomes']
+        assert stopped['task']['requests'] == 1 and stopped['task']['operations'] == 0
+        assert stopped['verification'] == 'missing', stopped
+        with Terminal() as term:
+            assert 'MissingResumeCheck' in term.send('/continue')
+        with Terminal('--ask-tools', 'command', '--require-check', verify) as term:
+            assert 'TaskRequestLimit' in term.send('/continue')
+        assert len(calls) == 1 and session.read_bytes() == original and pending.read_bytes() == suffix
+        print('PASS: first approval preserves check and request limit without a phantom tool result')
     finally:
         server.shutdown()

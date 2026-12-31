@@ -28,6 +28,7 @@ const Pending = struct {
     id: [16]u8,
     base: Stamp,
     from: usize,
+    awaiting_first_tool: ?bool = null,
     messages: []const Message,
     outcomes: []const Chat.Outcome,
     changes: ?@import("../core/changes.zig").Baseline = null,
@@ -102,8 +103,13 @@ fn load(s: *Session, chat: *Chat, comptime T: type, path: []const u8, stamp: Sta
         // A crash between replacing the main file and removing the suffix is harmless.
         if (s.id) |merged| if (std.mem.eql(u8, &merged, &data.id)) return;
         if (!std.meta.eql(data.base, s.baseline.?) or data.from != s.base_messages) return error.SessionConflict;
-        if (stamp.size + s.baseline.?.size > sessions.max_bytes or data.messages.len == 0 or
-            data.messages[data.messages.len - 1].role != .tool) return error.InvalidSnapshot;
+        if (stamp.size + s.baseline.?.size > sessions.max_bytes or data.messages.len == 0) return error.InvalidSnapshot;
+        const last = data.messages[data.messages.len - 1].role;
+        if (data.awaiting_first_tool orelse false) {
+            if (last != .user or data.outcomes.len == 0) return error.InvalidSnapshot;
+            const task = data.outcomes[data.outcomes.len - 1].task orelse return error.InvalidSnapshot;
+            if (task.requests == 0) return error.InvalidSnapshot;
+        } else if (last != .tool) return error.InvalidSnapshot;
         for (data.outcomes) |turn| if (turn.kind != .stopped) return error.InvalidSnapshot;
         s.id = data.id;
     }
@@ -193,6 +199,7 @@ fn write(s: *Session, chat: *Chat, pending: bool) !void {
             .id = id,
             .base = s.baseline.?,
             .from = s.base_messages,
+            .awaiting_first_tool = if (chat.history.items[chat.history.items.len - 1].role == .user) true else null,
             .messages = chat.history.items[s.base_messages..],
             .outcomes = chat.outcomes.items[s.base_turns..],
             .changes = s.changes,
