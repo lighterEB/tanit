@@ -66,11 +66,9 @@ pub fn build(b: *std.Build) void {
                 }
                 module.linkFramework("CFNetwork", .{});
                 module.linkFramework("CoreFoundation", .{});
-                if (module == runtime or module == cli_module or module == desktop) module.linkFramework("Security", .{});
             },
             .windows => {
                 module.linkSystemLibrary("winhttp", .{});
-                module.linkSystemLibrary("advapi32", .{ .use_pkg_config = .no });
             },
             else => {},
         }

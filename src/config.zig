@@ -338,21 +338,6 @@ pub const Catalog = struct {
         return null;
     }
 
-    pub fn loadKeychain(self: *Catalog, a: Allocator) void {
-        const credentials = @import("core/credentials.zig");
-        if (!credentials.Credential.isSupported()) return;
-        for (0..self.slotCount()) |i| {
-            if (i == 0 and self.temporary) continue;
-            const p = if (i == 0) &self.active else &self.others.items[i - 1];
-            if (p.endpoint.len == 0 or !p.bearer or p.key.len != 0) continue;
-            const cred = credentials.Credential.initProvider(p.endpoint, p.protocol) catch continue;
-            const secret = cred.read(a) catch continue;
-            std.crypto.secureZero(u8, p.key);
-            a.free(p.key);
-            p.key = secret;
-        }
-    }
-
     fn setNetwork(self: *Catalog, a: Allocator, value: Network) !void {
         var arena = self.strings.promote(a);
         defer self.strings = arena.state;
@@ -461,7 +446,34 @@ pub const Catalog = struct {
         else
             .{ .endpoint = "", .model = "" };
         const file = storage.File.init(active, records, self.active.network);
+
+        var ids: std.ArrayList([64]u8) = .empty;
+        defer ids.deinit(a);
+        var entries: std.ArrayList(storage.CredentialEntry) = .empty;
+        defer entries.deinit(a);
+        for (0..self.slotCount()) |i| {
+            if (i == 0 and self.temporary) continue;
+            const p = self.get(i);
+            if (p.endpoint.len == 0 or !p.bearer or p.key.len == 0) continue;
+            const id = storage.credentialId(p.endpoint, p.protocol);
+            var dup = false;
+            for (ids.items, entries.items) |existing, entry| {
+                if (std.mem.eql(u8, &existing, &id)) {
+                    if (!std.mem.eql(u8, entry.key, p.key)) return error.CredentialConflict;
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) continue;
+            try ids.append(a, id);
+            try entries.append(a, .{ .id = "", .key = p.key });
+        }
+        for (entries.items, ids.items) |*entry, *id| entry.id = id[0..];
+        // Refuse to replace an unreadable credential store, including after startup.
+        var previous = try storage.loadCredentials(a, io, path);
+        defer storage.freeCredentials(a, &previous);
         try file.save(a, io, path, self.legacy);
+        try storage.saveCredentials(a, io, path, entries.items);
     }
 };
 
@@ -520,6 +532,21 @@ pub fn load(a: Allocator, io: std.Io, path: []const u8, env: *const std.process.
         .bypass = n.bypass,
         .username = n.username,
     });
+    {
+        var creds = try storage.loadCredentials(a, io, path);
+        defer storage.freeCredentials(a, &creds);
+        for (0..catalog.slotCount()) |i| {
+            if (i == 0 and catalog.temporary) continue;
+            const p = if (i == 0) &catalog.active else &catalog.others.items[i - 1];
+            if (p.endpoint.len == 0 or !p.bearer or p.key.len != 0) continue;
+            const id = storage.credentialId(p.endpoint, p.protocol);
+            const secret = creds.get(&id) orelse continue;
+            const copy = try a.dupe(u8, secret);
+            std.crypto.secureZero(u8, p.key);
+            a.free(p.key);
+            p.key = copy;
+        }
+    }
     return catalog;
 }
 

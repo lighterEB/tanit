@@ -3,13 +3,6 @@ const credentials = @import("../core/credentials.zig");
 const Protocol = @import("../core/provider.zig").Protocol;
 const eq = std.mem.eql;
 
-/// Caller owns the secret and must wipe it before freeing it.
-pub fn read(a: std.mem.Allocator, endpoint: []const u8, model: []const u8, protocol: Protocol) ![]u8 {
-    if (@import("builtin").target.os.tag != .macos) return error.KeychainUnsupported;
-    const item = try credentials.Credential.init(endpoint, model, protocol);
-    return item.read(a);
-}
-
 const Action = enum { set, status, delete };
 
 fn parse(args: []const [:0]const u8) !Action {
@@ -22,21 +15,20 @@ fn parse(args: []const [:0]const u8) !Action {
     return error.InvalidCredentialCommand;
 }
 
-pub fn manage(io: std.Io, a: std.mem.Allocator, args: []const [:0]const u8, endpoint: []const u8, model: []const u8, protocol: Protocol) !void {
-    _ = a;
-    if (@import("builtin").target.os.tag != .macos) return error.KeychainUnsupported;
+pub fn manage(io: std.Io, a: std.mem.Allocator, settings: []const u8, args: []const [:0]const u8, endpoint: []const u8, model: []const u8, protocol: Protocol) !void {
     const action = try parse(args);
-    const item = try credentials.Credential.init(endpoint, model, protocol);
+    const item = try credentials.Credential.init(a, settings, endpoint, model, protocol);
+    defer a.free(item.path);
     const out = std.Io.File.stdout();
     switch (action) {
         .set => {
             try set(io, item);
-            try out.writeStreamingAll(io, "已将模型密钥存入钥匙串。\n");
+            try out.writeStreamingAll(io, "已将模型密钥保存到用户目录。\n");
         },
-        .status => try out.writeStreamingAll(io, if (try item.exists()) "钥匙串中已保存模型密钥。\n" else "钥匙串中没有此模型的密钥。\n"),
+        .status => try out.writeStreamingAll(io, if (try item.exists(io)) "已保存此模型的密钥。\n" else "尚未保存此模型的密钥。\n"),
         .delete => {
-            try item.delete();
-            try out.writeStreamingAll(io, "已从钥匙串删除模型密钥。\n");
+            try item.delete(io);
+            try out.writeStreamingAll(io, "已删除此模型的密钥。\n");
         },
     }
 }
@@ -57,7 +49,7 @@ fn set(io: std.Io, item: credentials.Credential) !void {
     if (std.mem.endsWith(u8, buf[0..n], "\r\n")) {
         n -= 2;
     } else if (std.mem.endsWith(u8, buf[0..n], "\n")) n -= 1;
-    try item.set(buf[0..n]);
+    try item.set(io, buf[0..n]);
 }
 
 test "credential commands reject positional secrets and require exact delete confirmation" {

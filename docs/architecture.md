@@ -128,8 +128,7 @@ first-turn literal template and skill form an ordered overlay, not a saved user 
 
 `core/model_policy.zig` checks the exact endpoint, protocol and model without changing routing. The provider
 checks serialized request bytes before I/O. Token capacity is declared, not measured. Cache and reasoning
-counters are optional breakdowns and are not added to token totals. The macOS CLI alone links Security.framework
-for explicit credentials keyed by the length-framed endpoint, model and protocol. No session stores the key.
+counters are optional breakdowns and are not added to token totals. The CLI keeps per-model credentials in the user directory, keyed by the length-framed endpoint, model and protocol. Desktop credentials use a separate file keyed by endpoint and protocol. No session stores the key.
 
 The executable or URL and tool allowlist come only from the user's selected MCP config. HTTP uses the shared
 network policy with a dedicated bearer reference, never provider authentication. JSON and SSE responses are
@@ -166,7 +165,7 @@ The desktop uses the same tool catalog for project and ordinary chats. An ordina
 
 `src/core/context.zig` counts serialized message bytes and selects the latest contiguous suffix starting at a user message for each inference step. No tool pair is split. Each profile carries a configurable byte limit (512 KiB by default) on encoded messages, not the full request or token count. The composer reserves space for the draft and previews omissions. The worker takes a snapshot of the budget and applies it again after each tool result. An oversized current turn stops before the next network write. After a complete request body write, the worker publishes a half-open message range, byte count, model ID, host/port and tool flag. This records a local send, not server acceptance. The UI resolves the original URL only while the current profile matches the thread fingerprint. Session records refer to immutable messages rather than duplicating prompt text, credentials or URL paths.
 
-The worker accepts one function call at a time. Each send snapshots its operation budget (desktop four, CLI zero to
+The worker accepts one function call at a time. Each send snapshots its operation budget (desktop twelve, CLI zero to
 sixteen). Zero disables declaration and execution. Repeating an operation within a streak of failures stops before
 another approval; success resets the guard. CLI `read_files` uses one correlated call with two to four individually
 approved and charged paths. Explicit attachments use the same concurrent reader without granting edit authority.

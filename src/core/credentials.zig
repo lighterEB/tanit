@@ -1,11 +1,10 @@
-//! Explicit model and provider credentials stored in the OS keychain.
-//! Never falls back to plaintext files or environment variables.
+//! Per-model CLI credentials are isolated from desktop provider credentials.
 const std = @import("std");
 const provider = @import("provider.zig");
-const builtin = @import("builtin");
-
+const storage = @import("../config/storage.zig");
+const Allocator = std.mem.Allocator;
 pub const max_bytes = 4096;
-const model_service = "Tanit.model.v1";
+
 const provider_service = "Tanit.provider.v1";
 
 fn validate(secret: []const u8) !void {
@@ -14,60 +13,49 @@ fn validate(secret: []const u8) !void {
 }
 
 pub const Credential = struct {
-    service: []const u8 = model_service,
-    account: [64]u8,
+    path: []const u8,
 
-    pub fn isSupported() bool {
-        return builtin.target.os.tag == .macos or builtin.target.os.tag == .windows;
-    }
-
-    pub fn init(endpoint: []const u8, model: []const u8, protocol: provider.Protocol) !Credential {
-        if (builtin.target.os.tag != .macos) return error.KeychainUnsupported;
+    pub fn init(a: Allocator, settings: []const u8, endpoint: []const u8, model: []const u8, protocol: provider.Protocol) !Credential {
         const config: provider.Config = .{ .endpoint = endpoint, .protocol = protocol, .key = "" };
         _ = try config.validate();
-        if (model.len == 0) return error.InvalidConfig;
-        return .{ .service = model_service, .account = identity(endpoint, model, protocol) };
+        if (model.len == 0) return error.MissingModel;
+        const dir = std.fs.path.dirname(settings) orelse return error.NoConfigDirectory;
+        if (!std.fs.path.isAbsolute(dir)) return error.NoConfigDirectory;
+        const id = identity(endpoint, model, protocol);
+        return .{ .path = try std.fs.path.join(a, &.{ dir, "cli-credentials", &id }) };
     }
 
-    pub fn initProvider(endpoint: []const u8, protocol: provider.Protocol) !Credential {
-        if (!isSupported()) return error.KeychainUnsupported;
-        const config: provider.Config = .{ .endpoint = endpoint, .protocol = protocol, .key = "" };
-        _ = try config.validate();
-        return .{ .service = provider_service, .account = identityProvider(endpoint, protocol) };
+    pub fn exists(self: Credential, io: std.Io) !bool {
+        std.Io.Dir.cwd().access(io, self.path, .{}) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        return true;
     }
 
-    pub fn exists(self: Credential) !bool {
-        return switch (builtin.target.os.tag) {
-            .macos => Mac.exists(self.service, &self.account),
-            .windows => Win.exists(self.service, &self.account),
-            else => error.KeychainUnsupported,
+    pub fn delete(self: Credential, io: std.Io) !void {
+        std.Io.Dir.cwd().deleteFile(io, self.path) catch |err| switch (err) {
+            error.FileNotFound => return error.CredentialNotFound,
+            else => return err,
         };
     }
 
-    pub fn delete(self: Credential) !void {
-        return switch (builtin.target.os.tag) {
-            .macos => Mac.delete(self.service, &self.account),
-            .windows => Win.delete(self.service, &self.account),
-            else => error.KeychainUnsupported,
-        };
-    }
-
-    pub fn set(self: Credential, secret: []const u8) !void {
+    pub fn set(self: Credential, io: std.Io, secret: []const u8) !void {
         try validate(secret);
-        return switch (builtin.target.os.tag) {
-            .macos => Mac.set(self.service, &self.account, secret),
-            .windows => Win.set(self.service, &self.account, secret),
-            else => error.KeychainUnsupported,
-        };
+        try storage.publish(io, self.path, secret, true);
     }
 
-    /// The caller must wipe the returned allocation before freeing it.
-    pub fn read(self: Credential, a: std.mem.Allocator) ![]u8 {
-        return switch (builtin.target.os.tag) {
-            .macos => Mac.read(a, self.service, &self.account),
-            .windows => Win.read(a, self.service, &self.account),
-            else => error.KeychainUnsupported,
+    pub fn read(self: Credential, a: Allocator, io: std.Io) !?[]u8 {
+        const key = std.Io.Dir.cwd().readFileAlloc(io, self.path, a, .limited(max_bytes)) catch |err| switch (err) {
+            error.FileNotFound => return null,
+            else => return err,
         };
+        errdefer {
+            std.crypto.secureZero(u8, key);
+            a.free(key);
+        }
+        try validate(key);
+        return key;
     }
 };
 
@@ -84,14 +72,7 @@ fn identity(endpoint: []const u8, model: []const u8, protocol: provider.Protocol
 }
 
 fn identityProvider(endpoint: []const u8, protocol: provider.Protocol) [64]u8 {
-    var hash = std.crypto.hash.sha2.Sha256.init(.{});
-    for ([_][]const u8{ endpoint, @tagName(protocol) }) |field| {
-        var length: [8]u8 = undefined;
-        std.mem.writeInt(u64, &length, field.len, .big);
-        hash.update(&length);
-        hash.update(field);
-    }
-    return std.fmt.bytesToHex(hash.finalResult(), .lower);
+    return storage.credentialId(endpoint, protocol);
 }
 
 fn encodeTargetUtf16(service: []const u8, account: []const u8, out: *[128:0]u16) ![*:0]const u16 {
@@ -110,199 +91,6 @@ fn encodeTargetUtf16(service: []const u8, account: []const u8, out: *[128:0]u16)
     out[i] = 0;
     return out[0..i :0].ptr;
 }
-
-const Mac = struct {
-    const Ref = *const anyopaque;
-    const Dict = *anyopaque;
-    const not_found = -25300;
-    extern fn CFRelease(Ref) void;
-    extern fn CFStringCreateWithBytes(?Ref, [*]const u8, isize, u32, u8) ?Ref;
-    extern fn CFDictionaryCreateMutable(?Ref, isize, Ref, Ref) ?Dict;
-    extern fn CFDictionarySetValue(Dict, Ref, Ref) void;
-    extern fn CFDataCreateWithBytesNoCopy(?Ref, [*]const u8, isize, Ref) ?Ref;
-    extern fn CFDataGetLength(Ref) isize;
-    extern fn CFDataGetBytePtr(Ref) [*]const u8;
-    extern const kCFTypeDictionaryKeyCallBacks: anyopaque;
-    extern const kCFTypeDictionaryValueCallBacks: anyopaque;
-    extern const kCFAllocatorNull: Ref;
-    extern const kCFBooleanTrue: Ref;
-    extern const kSecClass: Ref;
-    extern const kSecClassGenericPassword: Ref;
-    extern const kSecAttrService: Ref;
-    extern const kSecAttrAccount: Ref;
-    extern const kSecValueData: Ref;
-    extern const kSecReturnData: Ref;
-    extern fn SecItemCopyMatching(Ref, ?*?Ref) i32;
-    extern fn SecItemUpdate(Ref, Ref) i32;
-    extern fn SecItemAdd(Ref, ?*?Ref) i32;
-    extern fn SecItemDelete(Ref) i32;
-
-    fn exists(service: []const u8, account: []const u8) !bool {
-        const q = try query(service, account);
-        defer CFRelease(q);
-        const status = SecItemCopyMatching(q, null);
-        if (status == not_found) return false;
-        try check(status);
-        return true;
-    }
-
-    fn delete(service: []const u8, account: []const u8) !void {
-        const q = try query(service, account);
-        defer CFRelease(q);
-        try check(SecItemDelete(q));
-    }
-
-    fn set(service: []const u8, account: []const u8, secret: []const u8) !void {
-        const q = try query(service, account);
-        defer CFRelease(q);
-        const data = CFDataCreateWithBytesNoCopy(null, secret.ptr, @intCast(secret.len), kCFAllocatorNull) orelse return error.OutOfMemory;
-        defer CFRelease(data);
-        const changes = try dictionary();
-        defer CFRelease(changes);
-        CFDictionarySetValue(changes, kSecValueData, data);
-        const status = SecItemUpdate(q, changes);
-        if (status != not_found) return check(status);
-        CFDictionarySetValue(q, kSecValueData, data);
-        try check(SecItemAdd(q, null));
-    }
-
-    fn read(a: std.mem.Allocator, service: []const u8, account: []const u8) ![]u8 {
-        const q = try query(service, account);
-        defer CFRelease(q);
-        CFDictionarySetValue(q, kSecReturnData, kCFBooleanTrue);
-        var result: ?Ref = null;
-        try check(SecItemCopyMatching(q, &result));
-        const data = result orelse return error.KeychainFailure;
-        defer CFRelease(data);
-        const len = CFDataGetLength(data);
-        if (len <= 0 or len > max_bytes) return error.InvalidCredential;
-        const secret = CFDataGetBytePtr(data)[0..@intCast(len)];
-        try validate(secret);
-        return a.dupe(u8, secret);
-    }
-
-    fn check(status: i32) !void {
-        switch (status) {
-            0 => {},
-            not_found => return error.CredentialNotFound,
-            -128, -25293, -25308 => return error.KeychainAccessDenied,
-            else => return error.KeychainFailure,
-        }
-    }
-
-    fn dictionary() !Dict {
-        return CFDictionaryCreateMutable(null, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) orelse error.OutOfMemory;
-    }
-
-    fn string(bytes: []const u8) !Ref {
-        return CFStringCreateWithBytes(null, bytes.ptr, @intCast(bytes.len), 0x08000100, 0) orelse error.OutOfMemory;
-    }
-
-    fn query(service: []const u8, account: []const u8) !Dict {
-        const svc = try string(service);
-        defer CFRelease(svc);
-        const name = try string(account);
-        defer CFRelease(name);
-        const dict = try dictionary();
-        CFDictionarySetValue(dict, kSecClass, kSecClassGenericPassword);
-        CFDictionarySetValue(dict, kSecAttrService, svc);
-        CFDictionarySetValue(dict, kSecAttrAccount, name);
-        return dict;
-    }
-};
-
-const Win = struct {
-    const CRED_TYPE_GENERIC: u32 = 1;
-    const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
-    const ERROR_NOT_FOUND: u32 = 1168;
-    const ERROR_ACCESS_DENIED: u32 = 5;
-
-    const FILETIME = extern struct {
-        dwLowDateTime: u32 = 0,
-        dwHighDateTime: u32 = 0,
-    };
-
-    const CREDENTIALW = extern struct {
-        Flags: u32 = 0,
-        Type: u32,
-        TargetName: [*:0]const u16,
-        Comment: ?[*:0]const u16 = null,
-        LastWritten: FILETIME = .{},
-        CredentialBlobSize: u32,
-        CredentialBlob: ?[*]const u8,
-        Persist: u32,
-        AttributeCount: u32 = 0,
-        Attributes: ?*anyopaque = null,
-        TargetAlias: ?[*:0]const u16 = null,
-        UserName: ?[*:0]const u16 = null,
-    };
-
-    extern "advapi32" fn CredReadW(TargetName: [*:0]const u16, Type: u32, Flags: u32, Credential: *?*CREDENTIALW) callconv(.winapi) i32;
-    extern "advapi32" fn CredWriteW(Credential: *const CREDENTIALW, Flags: u32) callconv(.winapi) i32;
-    extern "advapi32" fn CredDeleteW(TargetName: [*:0]const u16, Type: u32, Flags: u32) callconv(.winapi) i32;
-    extern "advapi32" fn CredFree(Buffer: *anyopaque) callconv(.winapi) void;
-    extern "kernel32" fn GetLastError() callconv(.winapi) u32;
-
-    fn mapError() anyerror {
-        return switch (GetLastError()) {
-            ERROR_NOT_FOUND => error.CredentialNotFound,
-            ERROR_ACCESS_DENIED => error.KeychainAccessDenied,
-            else => error.KeychainFailure,
-        };
-    }
-
-    fn exists(service: []const u8, account: []const u8) !bool {
-        var buf: [128:0]u16 = undefined;
-        const target = try encodeTargetUtf16(service, account, &buf);
-        var cred: ?*CREDENTIALW = null;
-        if (CredReadW(target, CRED_TYPE_GENERIC, 0, &cred) == 0) {
-            if (GetLastError() == ERROR_NOT_FOUND) return false;
-            return mapError();
-        }
-        if (cred) |c| CredFree(@ptrCast(c));
-        return true;
-    }
-
-    fn delete(service: []const u8, account: []const u8) !void {
-        var buf: [128:0]u16 = undefined;
-        const target = try encodeTargetUtf16(service, account, &buf);
-        if (CredDeleteW(target, CRED_TYPE_GENERIC, 0) == 0) {
-            return mapError();
-        }
-    }
-
-    fn set(service: []const u8, account: []const u8, secret: []const u8) !void {
-        var buf: [128:0]u16 = undefined;
-        const target = try encodeTargetUtf16(service, account, &buf);
-        const cred: CREDENTIALW = .{
-            .Type = CRED_TYPE_GENERIC,
-            .TargetName = target,
-            .CredentialBlobSize = @intCast(secret.len),
-            .CredentialBlob = secret.ptr,
-            .Persist = CRED_PERSIST_LOCAL_MACHINE,
-        };
-        if (CredWriteW(&cred, 0) == 0) {
-            return mapError();
-        }
-    }
-
-    fn read(a: std.mem.Allocator, service: []const u8, account: []const u8) ![]u8 {
-        var buf: [128:0]u16 = undefined;
-        const target = try encodeTargetUtf16(service, account, &buf);
-        var cred_ptr: ?*CREDENTIALW = null;
-        if (CredReadW(target, CRED_TYPE_GENERIC, 0, &cred_ptr) == 0) {
-            return mapError();
-        }
-        const cred = cred_ptr orelse return error.KeychainFailure;
-        defer CredFree(@ptrCast(cred));
-        const len = cred.CredentialBlobSize;
-        if (len == 0 or len > max_bytes) return error.InvalidCredential;
-        const blob = cred.CredentialBlob orelse return error.KeychainFailure;
-        const secret = blob[0..len];
-        try validate(secret);
-        return a.dupe(u8, secret);
-    }
-};
 
 test "credential identity binds exact destination, model boundaries and protocol" {
     const key = identity("https://example.com/a", "bc", .chat);

@@ -9,7 +9,6 @@ command: enum { chat, models, skills, agents },
 role: ?[]const u8 = null,
 scope: ?[]const u8 = null,
 service: ?[]const u8 = null,
-keychain: bool = false,
 user_instructions: bool = false,
 template: ?[]const u8 = null,
 vars: @import("../core/templates.zig").Variables = .{},
@@ -56,8 +55,6 @@ pub fn parse(args: []const [:0]const u8) !Options {
             if (o.prompt != null or i + 2 != args.len) return error.InvalidArguments;
             o.prompt = args[i + 1];
             break;
-        } else if (eq(u8, opt, "--keychain")) {
-            o.keychain = true;
         } else if (eq(u8, opt, "--user-instructions")) {
             o.user_instructions = true;
         } else if (eq(u8, opt, "--compact-results")) {
@@ -218,7 +215,6 @@ fn validate(o: *const Options) !void {
     if (o.scope != null and o.instructions) return error.InvalidArguments;
     if (o.service != null and (o.read != null or o.max_calls == 0 or o.prompt != null)) return error.InvalidArguments;
     if (o.vars.count != 0 and o.template == null) return error.InvalidTemplate;
-    if (o.keychain and o.command != .chat and o.command != .models) return error.InvalidArguments;
     if ((o.template != null or o.user_instructions or o.policy != null) and o.command != .chat) return error.InvalidArguments;
     if (o.role != null and o.command != .chat) return error.InvalidArguments;
     if (o.command == .agents and o.project != null) return error.InvalidArguments;

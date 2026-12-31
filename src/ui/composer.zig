@@ -266,7 +266,7 @@ pub fn draw(
             s.filter.focus();
             return;
         }
-        if (chat.config.endpoint.len == 0 or s.model.text().len == 0) {
+        if (chat.config.endpoint.len == 0 or s.model.text().len == 0 or (chat.config.requires_key and chat.config.key.len == 0)) {
             s.configure = true;
             return;
         }

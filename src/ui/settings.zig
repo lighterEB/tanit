@@ -74,47 +74,15 @@ failed: bool = false,
 probe: ?struct { profile: Profile, chat: Chat } = null,
 follow: bool = true,
 from_env: bool = false,
-use_keychain: bool = false,
 confirm_clear_history: bool = false,
 confirm_delete_provider: bool = false,
 save_notice: i18n.Key = .provider_saved,
 saving: ?struct { catalog: Catalog, io: std.Io, task: std.Io.Future(anyerror!void) } = null,
 saved: std.Io.Event = .unset,
 
-const KeychainOp = struct {
-    endpoint: []u8,
-    protocol: Protocol,
-    secret: ?[]u8,
-
-    fn deinit(op: KeychainOp, a: std.mem.Allocator) void {
-        if (op.secret) |sec| {
-            std.crypto.secureZero(u8, sec);
-            a.free(sec);
-        }
-        a.free(op.endpoint);
-    }
-
-    fn apply(op: KeychainOp) void {
-        const credentials = @import("../core/credentials.zig");
-        const cred = credentials.Credential.initProvider(op.endpoint, op.protocol) catch |err| {
-            std.log.err("Keychain target invalid: {t}", .{err});
-            return;
-        };
-        if (op.secret) |sec| {
-            cred.set(sec) catch |err| std.log.err("Keychain save failed: {t}", .{err});
-        } else {
-            cred.delete() catch |err| if (err != error.CredentialNotFound) {
-                std.log.err("Keychain delete failed: {t}", .{err});
-            };
-        }
-    }
-};
-
-fn write(p: Catalog, a: std.mem.Allocator, io: std.Io, path: []const u8, done: *std.Io.Event, kc_op: ?KeychainOp) anyerror!void {
+fn write(p: Catalog, a: std.mem.Allocator, io: std.Io, path: []const u8, done: *std.Io.Event) anyerror!void {
     defer done.set(io);
-    defer if (kc_op) |op| op.deinit(a);
     try p.save(a, io, path);
-    if (kc_op) |op| op.apply();
 }
 
 fn clearDraftModels(s: *Settings) void {
@@ -346,6 +314,7 @@ pub fn poll(s: *Settings, app: anytype, c: *ui.Context) void {
         save.task.await(save.io) catch |err| {
             save.catalog.deinit(a);
             s.result(true, switch (err) {
+                error.CredentialConflict => i18n.Key.credential_conflict,
                 error.BackupConflict, error.FileChanged => i18n.Key.settings_conflict,
                 else => i18n.Key.settings_write,
             });
@@ -403,6 +372,10 @@ fn submit(s: *Settings, app: anytype, test_only: bool) !void {
     }
     if (s.draft_models.items.len == 0) return error.MissingModel;
     var buf: [4096]u8 = undefined;
+    if (s.bearer and std.mem.trim(u8, s.key.text(), " \t").len == 0) {
+        s.key.focus();
+        return error.MissingKey;
+    }
     var p = try Profile.init(a, try s.requestUrl(&buf), s.draft_models.items[0].id, if (s.bearer) std.mem.trim(u8, s.key.text(), " \t") else "");
     defer if (!test_only) p.deinit(a);
     errdefer if (test_only) p.deinit(a);
@@ -417,6 +390,7 @@ fn submit(s: *Settings, app: anytype, test_only: bool) !void {
         try p.check();
         var chat: Chat = .{ .allocator = a, .io = io, .config = p.providerForModel(p.model, null, false) };
         errdefer chat.deinit();
+        chat.max_tool_calls = 0;
         try chat.send(p.model, "请只回复：你好");
         s.probe = .{ .profile = p, .chat = chat };
         s.stale_probe = false;
@@ -437,18 +411,10 @@ fn persist(s: *Settings, app: anytype, edit: ?usize, replacement: ?Profile, acti
     const io = app.threads.items[0].chat.io;
     var next = try s.catalog.candidate(a, edit, replacement, activate, network);
     errdefer next.deinit(a);
-    var kc_op: ?KeychainOp = null;
-    if (s.use_keychain) if (replacement) |p| {
-        const ep = try a.dupe(u8, p.endpoint);
-        errdefer a.free(ep);
-        const secret: ?[]u8 = if (p.bearer and p.key.len > 0) try a.dupe(u8, p.key) else null;
-        kc_op = .{ .endpoint = ep, .protocol = p.protocol, .secret = secret };
-    };
-    errdefer if (kc_op) |op| op.deinit(a);
     s.saved.reset();
     s.save_notice = if (s.page == .network) .network_applied else .provider_saved;
     s.selection_after_save = if (replacement == null) 0 else if (edit) |idx| idx else if (!s.catalog.temporary and s.catalog.active.endpoint.len == 0) 0 else next.others.items.len;
-    s.saving = .{ .catalog = next, .io = io, .task = try io.concurrent(write, .{ next, a, io, s.path, &s.saved, kc_op }) };
+    s.saving = .{ .catalog = next, .io = io, .task = try io.concurrent(write, .{ next, a, io, s.path, &s.saved }) };
 }
 
 fn removeProvider(s: *Settings, app: anytype, idx: usize) !void {
@@ -458,20 +424,13 @@ fn removeProvider(s: *Settings, app: anytype, idx: usize) !void {
     if (s.discovery) |d| d.cancel();
     const a = app.allocator;
     const io = app.threads.items[0].chat.io;
-    const old = s.catalog.get(idx);
     var next = try s.catalog.remove(a, idx, s.catalog.active.network);
     errdefer next.deinit(a);
-    var kc_op: ?KeychainOp = null;
-    if (s.use_keychain and old.bearer and !next.hasEndpoint(old.protocol, old.endpoint)) {
-        const ep = try a.dupe(u8, old.endpoint);
-        kc_op = .{ .endpoint = ep, .protocol = old.protocol, .secret = null };
-    }
-    errdefer if (kc_op) |op| op.deinit(a);
     s.saved.reset();
     s.confirm_delete_provider = false;
     s.save_notice = .provider_removed;
     s.selection_after_save = 0;
-    s.saving = .{ .catalog = next, .io = io, .task = try io.concurrent(write, .{ next, a, io, s.path, &s.saved, kc_op }) };
+    s.saving = .{ .catalog = next, .io = io, .task = try io.concurrent(write, .{ next, a, io, s.path, &s.saved }) };
 }
 
 fn apply(s: *Settings, app: anytype, next: Catalog) void {
@@ -626,6 +585,7 @@ fn endpoint(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
             }
             if (controls.iconButton(c, p, if (s.reveal) "eye.slash" else "eye", if (s.reveal) i18n.tr(.v6_hide) else i18n.tr(.v6_show), false)) s.reveal = !s.reveal;
             key_row.end();
+            ui.text(c, i18n.tr(.v6_auth_desc), .{ .size = 11.5, .color = p.hint, .wrap = true });
         }
     }
     {

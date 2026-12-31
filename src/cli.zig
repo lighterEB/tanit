@@ -41,8 +41,8 @@ const help =
     \\tanit models [--json] [--timeout 秒]
     \\tanit skills [--project 目录] [--json]
     \\tanit agents [--json] | create|update|enable|disable|show 名称 | copy 原名 新名
-    \\tanit credentials set|status|delete --confirm（macOS；设置密钥请用管道）
-    \\  [--keychain] 从钥匙串读取当前模型密钥，失败时不改用环境变量。
+    \\tanit credentials set|status|delete --confirm（设置密钥请用管道）
+    \\  密钥以明文保存在用户目录中，优先使用 TANIT_API_KEY。
     \\  [--model-policy 名称] 校验连接、模型能力、输出及请求体上限。
     \\  [--user-instructions] 加载用户指令。[--template 名称 --var 参数=值] 首轮应用模板。
     \\  [--agent 名称] 使用用户角色，不自动授予工具权限。
@@ -93,7 +93,7 @@ fn run(init: std.process.Init) !void {
         const model = init.environ_map.get("TANIT_MODEL") orelse return error.MissingModel;
         const protocol = std.meta.stringToEnum(config.Protocol, init.environ_map.get("TANIT_PROTOCOL") orelse "chat") orelse
             return error.InvalidConfig;
-        return @import("cli/credentials.zig").manage(io, init.gpa, args[2..], endpoint, model, protocol);
+        return @import("cli/credentials.zig").manage(io, init.gpa, try config.location(arena, init.environ_map), args[2..], endpoint, model, protocol);
     }
     var opts = try Options.parse(args[1..]);
     if ((opts.ask != null or opts.service != null) and
@@ -113,13 +113,17 @@ fn run(init: std.process.Init) !void {
     }
     var providers = try config.load(init.gpa, io, "", init.environ_map);
     defer providers.deinit(init.gpa);
-    if (opts.keychain) {
-        const active = &providers.active;
-        const key = try @import("cli/credentials.zig").read(init.gpa, active.endpoint, active.model, active.protocol);
-        std.crypto.secureZero(u8, active.key);
-        init.gpa.free(active.key);
-        active.key = key;
-        active.bearer = true;
+    const active = &providers.active;
+    if (active.endpoint.len != 0 and active.model.len != 0 and init.environ_map.get("TANIT_API_KEY") == null) {
+        const settings = try config.location(arena, init.environ_map);
+        if (settings.len != 0) {
+            const item = try runtime.credentials.Credential.init(arena, settings, active.endpoint, active.model, active.protocol);
+            if (try item.read(init.gpa, io)) |key| {
+                init.gpa.free(active.key);
+                active.key = key;
+                active.bearer = true;
+            }
+        }
     }
     const profile = providers.active;
     var constraints: runtime.Workflow.Constraints = .{

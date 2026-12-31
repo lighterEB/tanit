@@ -30,34 +30,15 @@ fn run(init: nanoui.Init) !void {
     const config = @import("config.zig");
     const path = try config.location(app.gpa, &vars);
     defer app.gpa.free(path);
-    var use_keychain = @import("core/credentials.zig").Credential.isSupported() and vars.get("TANIT_NO_KEYCHAIN") == null;
-    if (use_keychain) {
-        var args_arena = std.heap.ArenaAllocator.init(app.gpa);
-        defer args_arena.deinit();
-        const raw_args = if (nanoui.Init == std.process.Init.Minimal) init.args else init.minimal.args;
-        if (raw_args.toSlice(args_arena.allocator())) |slice| {
-            for (slice) |arg| {
-                if (std.mem.startsWith(u8, arg, "--nanoui-snapshot") or
-                    std.mem.startsWith(u8, arg, "--nanoui-script") or
-                    std.mem.startsWith(u8, arg, "--nanoui-play"))
-                {
-                    use_keychain = false;
-                    break;
-                }
-            }
-        } else |_| {}
-    }
     var invalid = false;
-    var catalog = config.load(app.gpa, app.io, path, &vars) catch |err| blk: {
+    const catalog = config.load(app.gpa, app.io, path, &vars) catch |err| blk: {
         if (err == error.OutOfMemory) return err;
         invalid = true;
         break :blk config.Catalog{ .active = try config.Profile.init(app.gpa, "", "", "") };
     };
-    if (use_keychain and !invalid) catalog.loadKeychain(app.gpa);
     var state: Workbench = .{ .allocator = app.gpa, .environ = &vars, .command_env = .fromMap(&vars), .files = .{ .system_root = vars.get("SystemRoot") }, .settings = .{
         .catalog = catalog,
         .path = path,
-        .use_keychain = use_keychain,
         .from_env = vars.get("TANIT_ENDPOINT") != null or vars.get("TANIT_MODEL") != null,
     } };
     defer state.deinit();

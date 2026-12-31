@@ -512,13 +512,6 @@ fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
                 });
             }
         }
-        // Keep test catalogs with empty endpoint selectable for unit tests.
-        if (list.items.len == 0 and q.len == 0 and cat.active.endpoint.len == 0 and cat.slotCount() == 1 and cat.active.models.len > 0) {
-            const pname = providers.displayName(c, cat.active, 0);
-            for (cat.active.models) |id| {
-                try list.append(a, .{ .name = id, .group = 0, .provider = pname, .endpoint = "", .tools = false, .web_search = false, .fast = false, .context_k = cat.active.context_kib });
-            }
-        }
     } else {
         for (s.models) |id| {
             if (!matches(id, q)) continue;
@@ -533,11 +526,27 @@ fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
 }
 
 pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, width: f32, chat: *runtime.Chat, running: bool) void {
+    const missing_key = chat.config.requires_key and chat.config.key.len == 0;
+    const empty = missing_key or if (s.catalog) |cat| cat.firstReady() == null else chat.config.endpoint.len == 0;
+    if (empty) {
+        if (s.open and s.popup_kind == .model) close(s, c, draft);
+        const first = if (s.catalog) |cat| cat.active.endpoint.len == 0 and cat.others.items.len == 0 else false;
+        const label = tr(if (missing_key) .add_api_key else if (first) .add_provider else .composer_providers);
+        const setup = ui.div(c).row().control().itemsCenter().gap(5).maxW(@min(296, @max(60, width))).px(7).h(27).rounded(7).clip();
+        defer setup.end();
+        c.addA11y(setup.index, .button, label, "", false, !running);
+        const hit = c.interact(setup.index, .{ .focusable = !running });
+        if (!running and (hit.hovered or hit.focus_visible)) _ = setup.bg(p.hover);
+        Icon.cpu.draw(c, 13, c.theme.muted);
+        ui.text(c, label, .{ .size = 12, .color = c.theme.muted, .truncate = .ellipsis });
+        if (!running and hit.clicked) {
+            s.configure = true;
+            c.changed = true;
+        }
+        return;
+    }
     const active = s.open and s.popup_kind == .model;
-    const empty = if (s.catalog) |cat| cat.firstReady() == null and (cat.active.endpoint.len != 0 or cat.active.models.len == 0) and chat.history.items.len == 0 else false;
-    const first = if (s.catalog) |cat| cat.active.endpoint.len == 0 and cat.others.items.len == 0 else false;
-    const setup = tr(if (first) .add_provider else .composer_providers);
-    const name = if (empty) setup else if (!s.needs_choice and s.model.text().len > 0) s.model.text() else tr(.choose_model);
+    const name = if (!s.needs_choice and s.model.text().len > 0) s.model.text() else tr(.choose_model);
     if (chat.changedEndpoint()) {
         if (s.open and s.popup_kind == .model) close(s, c, draft);
         const locked = ui.div(c).row().itemsCenter().gap(5).maxW(@min(280, @max(60, width))).px(7).h(27).clip();
@@ -584,21 +593,6 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
     trigger.end();
     if (it.clicked) toggle(s, c, true);
     if (!s.open or s.popup_kind != .model) return;
-    if (empty) {
-        const shield = ui.div(c).fixed().sizeFull().layer(19).occlude();
-        const dismiss = shield.clicked() or controls.escape(c);
-        shield.end();
-        if (dismiss) return close(s, c, draft);
-        const popup = nanoui.kit.popover(c, "provider-start", &s.open, c.rects.get(trigger.id()), .{ .placement = .top_end, .width = @min(310, c.size.w - 32), .padding = 14, .gap = 12, .dismissable = false }) orelse return;
-        defer popup.end();
-        _ = popup.div.bg(p.elevated).border(p.outline).rounded(12);
-        ui.text(c, tr(if (first) .first_provider_hint else .composer_no_ready), .{ .size = 13, .wrap = true });
-        if (ui.button(c, setup, .{ .variant = .primary, .size = 12, .focusable = true }).clicked) {
-            s.configure = true;
-            close(s, c, draft);
-        }
-        return;
-    }
     const search = searchBox(s, c, p, draft, trigger.id()) orelse return;
     defer search.popup.end();
     const items = models(s, c, chat, search.query) catch return controls.banner(c, p, tr(.draft_memory), .danger);

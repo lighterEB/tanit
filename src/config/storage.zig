@@ -183,7 +183,109 @@ fn preserveOriginal(a: Allocator, io: std.Io, path: []const u8, data: []const u8
     };
 }
 
-fn publish(io: std.Io, path: []const u8, data: []const u8, replace: bool) !void {
+pub const credentials_limit = 256 * 1024;
+
+pub const CredentialEntry = struct {
+    id: []const u8,
+    key: []const u8,
+};
+
+pub const CredentialsFile = struct {
+    version: u8 = 1,
+    entries: []const CredentialEntry = &.{},
+};
+
+pub fn credentialsPath(a: Allocator, settings_path: []const u8) ![]u8 {
+    if (settings_path.len == 0) return a.dupe(u8, "");
+    const dir = std.fs.path.dirname(settings_path) orelse return a.dupe(u8, "credentials.json");
+    return std.fs.path.join(a, &.{ dir, "credentials.json" });
+}
+
+// Length-prefixed SHA-256 hex ID keeps raw endpoints out of credentials.json metadata.
+pub fn credentialId(endpoint: []const u8, protocol: Protocol) [64]u8 {
+    var hash = std.crypto.hash.sha2.Sha256.init(.{});
+    for ([_][]const u8{ endpoint, @tagName(protocol) }) |field| {
+        var length: [8]u8 = undefined;
+        std.mem.writeInt(u64, &length, field.len, .big);
+        hash.update(&length);
+        hash.update(field);
+    }
+    return std.fmt.bytesToHex(hash.finalResult(), .lower);
+}
+
+pub fn saveCredentials(a: Allocator, io: std.Io, settings_path: []const u8, entries: []const CredentialEntry) !void {
+    const cred_path = try credentialsPath(a, settings_path);
+    defer a.free(cred_path);
+    if (cred_path.len == 0) return error.NoConfigDirectory;
+    for (entries) |entry| {
+        if (entry.key.len == 0 or entry.key.len > 4096 or std.mem.findAny(u8, entry.key, "\r\n\x00") != null) return error.InvalidCredential;
+    }
+    if (entries.len == 0) {
+        std.Io.Dir.cwd().deleteFile(io, cred_path) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+        return;
+    }
+    const file: CredentialsFile = .{ .version = 1, .entries = entries };
+    const bytes = try std.json.Stringify.valueAlloc(a, file, .{ .whitespace = .indent_2 });
+    defer {
+        std.crypto.secureZero(u8, bytes);
+        a.free(bytes);
+    }
+    if (bytes.len > credentials_limit) return error.FileTooBig;
+    try publish(io, cred_path, bytes, true);
+}
+
+pub fn loadCredentials(a: Allocator, io: std.Io, settings_path: []const u8) !std.StringHashMapUnmanaged([]u8) {
+    var map: std.StringHashMapUnmanaged([]u8) = .empty;
+    errdefer freeCredentials(a, &map);
+    const cred_path = try credentialsPath(a, settings_path);
+    defer a.free(cred_path);
+    if (cred_path.len == 0) return map;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, cred_path, a, .limited(credentials_limit)) catch |err| switch (err) {
+        error.FileNotFound => return map,
+        else => return err,
+    };
+    defer {
+        std.crypto.secureZero(u8, bytes);
+        a.free(bytes);
+    }
+    const parsed = try std.json.parseFromSlice(CredentialsFile, a, bytes, .{});
+    defer parsed.deinit();
+    if (parsed.value.version != 1) return error.InvalidConfig;
+    for (parsed.value.entries) |entry| {
+        if (entry.id.len == 0 or entry.id.len > 128) return error.InvalidConfig;
+        if (entry.key.len == 0 or entry.key.len > 4096 or std.mem.findAny(u8, entry.key, "\r\n\x00") != null) return error.InvalidConfig;
+        const id_copy = try a.dupe(u8, entry.id);
+        errdefer a.free(id_copy);
+        const key_copy = try a.dupe(u8, entry.key);
+        errdefer {
+            std.crypto.secureZero(u8, key_copy);
+            a.free(key_copy);
+        }
+        const gop = try map.getOrPut(a, id_copy);
+        if (gop.found_existing) {
+            a.free(id_copy);
+            std.crypto.secureZero(u8, gop.value_ptr.*);
+            a.free(gop.value_ptr.*);
+        }
+        gop.value_ptr.* = key_copy;
+    }
+    return map;
+}
+
+pub fn freeCredentials(a: Allocator, map: *std.StringHashMapUnmanaged([]u8)) void {
+    var it = map.iterator();
+    while (it.next()) |entry| {
+        a.free(entry.key_ptr.*);
+        std.crypto.secureZero(u8, entry.value_ptr.*);
+        a.free(entry.value_ptr.*);
+    }
+    map.deinit(a);
+}
+
+pub fn publish(io: std.Io, path: []const u8, data: []const u8, replace: bool) !void {
     var file = try std.Io.Dir.cwd().createFileAtomic(io, path, .{
         .replace = replace,
         .make_path = true,

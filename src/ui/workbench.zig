@@ -858,7 +858,13 @@ pub fn syncThreadConfig(s: *Workbench, t: *Thread) void {
     const cat = &s.settings.catalog;
     const locked = t.chat.history.items.len > 0;
     var prof_idx: ?usize = null;
-    if (!locked and t.pending_provider != null) return;
+    if (!locked) if (t.pending_provider) |origin| {
+        const restored = cat.findByOrigin(origin) orelse return;
+        const profile = cat.get(restored);
+        t.provider_endpoint.set(profile.endpoint);
+        t.provider_protocol = profile.protocol;
+        t.pending_provider = null;
+    };
     if (locked) {
         if (t.chat.origin) |origin| {
             prof_idx = cat.findByOrigin(origin);
@@ -870,7 +876,7 @@ pub fn syncThreadConfig(s: *Workbench, t: *Thread) void {
     } else {
         if (t.provider_endpoint.text().len != 0) {
             if (cat.findByEndpoint(t.provider_protocol, t.provider_endpoint.text())) |idx| {
-                if (cat.get(idx).isReady()) prof_idx = idx;
+                prof_idx = idx;
             }
         }
         if (prof_idx == null and t.provider_endpoint.text().len != 0) {
@@ -1324,6 +1330,15 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         s.composer.open = false;
         s.compact_menu = false;
         s.settings.show(if (configure) .endpoint else .appearance);
+        if (configure) {
+            const cfg = s.threads.items[s.active].chat.config;
+            if (cfg.requires_key and cfg.key.len == 0) {
+                if (s.settings.catalog.findByEndpoint(cfg.protocol, cfg.endpoint)) |idx| {
+                    s.settings.navigate(c, .{ .profile = idx });
+                    s.settings.key.focus();
+                }
+            }
+        }
         c.changed = true;
     }
     if (s.settings.visible) {
