@@ -11,7 +11,7 @@
 ## Language
 
 - Use English for repository documentation, code comments, commit messages, and pull requests.
-- Use Simplified Chinese for the product interface, including labels, prompts, and user-facing errors. Keep UI examples and test fixtures faithful to the product.
+- Provide English and Simplified Chinese desktop copy in `src/i18n/strings.zig`, including accessibility labels, prompts and user-facing errors. Follow the system UI language by default, falling back to English. Keep CLI messages in Simplified Chinese for now. Preserve user content, tool payloads, provider identifiers and machine-readable fields. Pin the fixture language when selecting controls by text.
 
 ## Desktop UI
 

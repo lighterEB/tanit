@@ -14,7 +14,7 @@ Use `docs/design.md` for shared rules and the affected surface. For settings, al
 ## Make the smallest consistent change
 
 - Reuse NanoUI controls and Moonstone/Obsidian roles. Keep conversation text spacious and lists compact. Prefer alignment to nested cards. Reserve emphasis for the primary action, focus and meaningful status. Do not import a website's palette or layout.
-- Write concise Simplified Chinese labels and errors. Say what happened and what the user can do. Keep commands, paths and model IDs exact. Let users distinguish long names before acting, without relying on hover or color alone.
+- Provide concise English and Simplified Chinese labels and errors through the paired desktop catalog. Check both locales at narrow widths, including keyboard focus and accessible names. Say what happened and what the user can do. Keep commands, paths and model IDs exact. Let users distinguish long names before acting, without relying on hover or color alone.
 - Trace the affected control from entry to exit, including keyboard focus, pending work, dismissal and failure where relevant. Keep drafts intact. Do not invent actions the host cannot perform.
 
 ## Check the affected path
