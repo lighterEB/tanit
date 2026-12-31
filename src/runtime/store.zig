@@ -128,7 +128,7 @@ pub fn restore(s: *Store, app: anytype) !void {
     for (data.threads) |t| {
         const has_multi = @hasDecl(@TypeOf(app.settings.catalog), "findByOrigin");
         const matched_idx: ?usize = if (has_multi) blk: {
-            if (t.origin) |origin| break :blk app.settings.catalog.findByOrigin(origin);
+            if (t.origin) |origin| break :blk app.settings.catalog.resolveConnection(origin);
             if (t.provider_origin) |origin| {
                 if (app.settings.catalog.findByOrigin(origin)) |idx| {
                     if (app.settings.catalog.get(idx).isReady()) break :blk idx;
@@ -152,13 +152,14 @@ pub fn restore(s: *Store, app: anytype) !void {
                 current.selected_model.set(t.requests[t.requests.len - 1].model);
             }
             if (has_multi) {
-                if (matched_idx == null and t.origin == null and t.provider_origin != null) {
-                    current.pending_provider = t.provider_origin;
+                if (matched_idx == null and (t.origin != null or t.provider_origin != null)) {
+                    current.pending_provider = t.origin orelse t.provider_origin;
                     current.provider_endpoint.clear();
                     current.chat.config = .{ .endpoint = "", .key = "" };
                 }
                 if (matched_idx) |idx| {
                     const prof = app.settings.catalog.get(idx);
+                    if (t.origin != null) current.chat.origin = prof.protocol.destination(prof.endpoint);
                     current.provider_endpoint.set(prof.endpoint);
                     current.provider_protocol = prof.protocol;
                     if (current.selected_model.text().len > 0) {
@@ -340,14 +341,10 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
             .changes = if (t.runtime.tracking.base) |b| try changes.cloneBaseline(a, b) else null,
             .draft = try a.dupe(u8, t.draft.text()),
             .model = if (@hasField(@TypeOf(t.*), "selected_model") and t.selected_model.text().len > 0) try a.dupe(u8, t.selected_model.text()) else null,
-            .provider_origin = if (@hasField(@TypeOf(t.*), "pending_provider") and t.pending_provider != null) t.pending_provider else if (@hasField(@TypeOf(t.*), "provider_endpoint") and chat.origin == null and t.provider_endpoint.text().len > 0) blk: {
-                const probe: @import("../core/chat.zig") = .{
-                    .allocator = a,
-                    .io = app.threads.items[0].chat.io,
-                    .config = .{ .protocol = t.provider_protocol, .endpoint = t.provider_endpoint.text(), .key = "" },
-                };
-                break :blk probe.destination();
-            } else null,
+            .provider_origin = if (@hasField(@TypeOf(t.*), "pending_provider") and t.pending_provider != null) t.pending_provider else if (@hasField(@TypeOf(t.*), "provider_endpoint") and chat.origin == null and t.provider_endpoint.text().len > 0)
+                t.provider_protocol.destination(t.provider_endpoint.text())
+            else
+                null,
             .messages = messages,
             .compact_history = chat.compact_history,
             .compact_results = t.runtime.compact_results,

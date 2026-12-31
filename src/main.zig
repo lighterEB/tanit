@@ -274,6 +274,25 @@ test "multi-provider picker hides unready providers, switches directly and track
     try std.testing.expect(!window.hasText(i18n.tr(.reasoning_low)) and !window.hasText(i18n.tr(.reasoning_xhigh)));
     window.key(.escape);
     window.settle(0.2);
+    const thread = state.threads.items[0];
+    thread.chat.origin = thread.chat.destination();
+    try thread.chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "history") });
+    try thread.chat.outcomes.append(a, .{ .end = 1, .kind = .stopped });
+    thread.draft.set("draft");
+    window.settle(0.2);
+    for ([_]bool{ false, true }) |approve| {
+        try clickControl(&window, i18n.tr(.choose_model));
+        window.settle(0.2);
+        try clickControl(&window, "gpt-5.4");
+        window.settle(0.2);
+        try std.testing.expectEqualStrings(p2.endpoint, thread.chat.config.endpoint);
+        try window.clickText(i18n.tr(if (approve) .switch_connection else .cancel));
+        window.settle(0.2);
+        try std.testing.expectEqualStrings(if (approve) p1.endpoint else p2.endpoint, thread.chat.config.endpoint);
+        try std.testing.expectEqualStrings("draft", thread.draft.text());
+        try std.testing.expectEqualStrings("history", thread.chat.history.items[0].content);
+        try std.testing.expect(thread.runtime.canResume(&thread.chat));
+    }
     // Opening provider details must not expose activation actions.
     state.settings.show(.endpoint);
     window.settle(0.3);
@@ -452,6 +471,16 @@ test "recovery bar appears only for resumable outcomes on the matching endpoint"
     try std.testing.expect(window.hasText(i18n.text(.en, .resume_task)) and window.hasText(i18n.text(.en, .compact_resume)));
     try std.testing.expect(window.hasText("半截回复") and !window.hasText(i18n.text(.zh_cn, .resume_task)));
     state.language = .zh_cn;
+    // Editing the only saved connection from Chat to Responses must keep the thread usable.
+    const replacement = try a.dupe(u8, "http://127.0.0.1:1/v1/responses");
+    a.free(state.settings.catalog.active.endpoint);
+    state.settings.catalog.active.endpoint = replacement;
+    state.settings.catalog.active.protocol = .responses;
+    state.restoreModel();
+    window.settle(0.2);
+    try std.testing.expect(t.chat.config.protocol == .responses and !t.chat.changedEndpoint());
+    try std.testing.expect(window.hasText(i18n.tr(.resume_task)));
+    try std.testing.expectEqualStrings("半截回复", t.chat.history.items[1].content);
     t.chat.outcomes.items[0].kind = .complete;
     window.settle(0.1);
     try std.testing.expect(!window.hasText(i18n.text(.zh_cn, .resume_task)));

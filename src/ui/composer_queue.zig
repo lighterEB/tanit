@@ -149,7 +149,7 @@ pub const Extras = struct {
 
     image_url: ?[]const u8 = null,
     fn settings(chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8) u64 {
-        const hash = std.hash.Wyhash.hash(@backingInt(ctrl.permissions.mode), chat.config.endpoint);
+        const hash = std.hash.Wyhash.hash(@backingInt(ctrl.permissions.mode), &chat.destination());
         return std.hash.Wyhash.hash(hash, model);
     }
 

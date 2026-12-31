@@ -27,6 +27,5 @@ pub const strings = .{
     .composer_other = Pair{ .zh_cn = "其他连接", .en = "Other connection" },
     .composer_context = Pair{ .zh_cn = "历史消息：{d} / {d} KiB", .en = "Message history: {d} / {d} KiB" },
     .composer_partial = Pair{ .zh_cn = "部分文件或技能无法列出。", .en = "Some files or skills could not be listed." },
-    .composer_locked_provider = Pair{ .zh_cn = "已有对话锁定在原供应商；请新建对话以切换其他供应商。", .en = "Existing chats stay on their original provider; start a new chat to switch providers." },
     .composer_no_ready = Pair{ .zh_cn = "没有可用模型，请检查供应商配置和模型列表。", .en = "No models available. Check your provider settings and model list." },
 };

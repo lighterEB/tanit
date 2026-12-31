@@ -65,6 +65,8 @@ const Thread = struct {
     provider_endpoint: ui.TextBuffer = .{},
     provider_protocol: @import("../config.zig").Protocol = .chat,
     pending_provider: ?[32]u8 = null,
+    transfer_target: ?[32]u8 = null,
+    transfer_model: ui.TextBuffer = .{},
     fast: bool = false,
     extras: @import("composer.zig").Extras = .{},
     unread: bool = false,
@@ -159,6 +161,7 @@ fn destroyThread(s: *Workbench, t: *Thread) void {
     t.saved_files.deinit();
     t.saved_panel.deinit();
     t.provider_endpoint.deinit();
+    t.transfer_model.deinit();
     t.selected_model.deinit();
     t.extras.deinit(s.allocator);
     t.runtime.deinit(&t.chat);
@@ -926,54 +929,29 @@ fn launch(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, inert: bool) vo
 
 pub fn syncThreadConfig(s: *Workbench, t: *Thread) void {
     const cat = &s.settings.catalog;
-    const locked = t.chat.history.items.len > 0;
-    var prof_idx: ?usize = null;
-    if (!locked) if (t.pending_provider) |origin| {
-        const restored = cat.findByOrigin(origin) orelse return;
-        const profile = cat.get(restored);
-        t.provider_endpoint.set(profile.endpoint);
-        t.provider_protocol = profile.protocol;
-        t.pending_provider = null;
-    };
-    if (locked) {
-        if (t.chat.origin) |origin| {
-            prof_idx = cat.findByOrigin(origin);
-        }
-        if (prof_idx == null) {
-            t.chat.config = .{ .endpoint = "", .key = "" };
-            return;
-        }
-    } else {
-        if (t.provider_endpoint.text().len != 0) {
-            if (cat.findByEndpoint(t.provider_protocol, t.provider_endpoint.text())) |idx| {
-                prof_idx = idx;
-            }
-        }
-        if (prof_idx == null and t.provider_endpoint.text().len != 0) {
-            // Never redirect an existing draft when its destination disappears.
-            const previous: Chat = .{ .allocator = s.allocator, .io = t.chat.io, .config = .{
-                .protocol = t.provider_protocol,
-                .endpoint = t.provider_endpoint.text(),
-                .key = "",
-            } };
-            t.pending_provider = previous.destination();
-            t.provider_endpoint.clear();
-            t.chat.config = .{ .endpoint = "", .key = "" };
-            t.fast = false;
-            return;
-        }
-        if (prof_idx == null) prof_idx = cat.firstReady();
+    if (t.chat.history.items.len != 0 and t.chat.origin == null) {
+        t.chat.config = .{ .endpoint = "", .key = "" };
+        return;
     }
-    const idx = prof_idx orelse {
-        if (!locked) {
-            const prev_tool = t.chat.config.tool_model;
-            t.chat.config = cat.active.providerForModel(t.selected_model.text(), t.chat.config.reasoning, t.fast);
-            if (t.runtime.mcp_owns_tool_model) t.chat.config.tool_model = prev_tool;
-        }
+    const selected = if (t.chat.history.items.len != 0) t.chat.origin else t.pending_provider orelse
+        if (t.provider_endpoint.text().len > 0) t.provider_protocol.destination(t.provider_endpoint.text()) else null;
+    const idx = if (selected) |origin| cat.resolveConnection(origin) orelse {
+        // A missing or ambiguous connection must never redirect a draft or history.
+        t.pending_provider = origin;
+        t.provider_endpoint.clear();
+        t.chat.config = .{ .endpoint = "", .key = "" };
+        t.fast = false;
+        return;
+    } else cat.firstReady() orelse {
+        t.chat.config = cat.active.providerForModel(t.selected_model.text(), t.chat.config.reasoning, t.fast);
         return;
     };
+    t.pending_provider = null;
     const prof = cat.get(idx);
+    if (t.chat.history.items.len != 0) t.chat.origin = prof.protocol.destination(prof.endpoint);
     if (!std.mem.eql(u8, t.provider_endpoint.text(), prof.endpoint) or t.provider_protocol != prof.protocol) {
+        t.runtime.permissions.clear();
+        t.runtime.disconnectMcp(&t.chat);
         t.provider_endpoint.set(prof.endpoint);
         t.provider_protocol = prof.protocol;
     }
@@ -1015,25 +993,52 @@ pub fn clearHistory(s: *Workbench) void {
     s.restoreModel();
 }
 
+fn selectModel(s: *Workbench, t: *Thread, idx: ?usize, model: []const u8) void {
+    if (idx) |i| {
+        const prof = s.settings.catalog.get(i);
+        if (t.provider_protocol != prof.protocol or !std.mem.eql(u8, t.provider_endpoint.text(), prof.endpoint)) {
+            t.fast = false;
+            t.chat.config.reasoning = null;
+            t.runtime.permissions.clear();
+            t.runtime.disconnectMcp(&t.chat);
+        }
+        t.pending_provider = null;
+        t.provider_endpoint.set(prof.endpoint);
+        t.provider_protocol = prof.protocol;
+        if (t.chat.history.items.len > 0) t.chat.origin = prof.protocol.destination(prof.endpoint);
+    }
+    if (!std.mem.eql(u8, t.selected_model.text(), model)) {
+        t.chat.config.reasoning = null;
+        t.fast = false;
+        if (t.runtime.mcp_owns_tool_model) t.runtime.disconnectMcp(&t.chat);
+    }
+    t.selected_model.set(model);
+    s.composer.model.set(model);
+    if (t.chat.failure) |err| switch (err) {
+        error.EndpointChanged, error.MissingKey, error.ImageUnsupported => t.chat.failure = null,
+        else => {},
+    };
+    s.syncThreadConfig(t);
+}
+
 fn applyModelChoice(s: *Workbench, c: *ui.Context, current: *Thread) void {
     if (s.composer.selected_choice) |choice| {
         s.composer.selected_choice = null;
-        if (choice.provider_idx) |pidx| if (pidx < s.settings.catalog.slotCount()) {
-            const prof = s.settings.catalog.get(pidx);
-            if (current.provider_protocol != prof.protocol or !std.mem.eql(u8, current.provider_endpoint.text(), prof.endpoint)) {
-                current.fast = false;
-                current.chat.config.reasoning = null;
+        if (current.runtime.isRunning(&current.chat) or current.runtime.mcpConnecting()) return;
+        if (choice.provider_idx) |idx| {
+            if (idx >= s.settings.catalog.slotCount()) return;
+            const prof = s.settings.catalog.get(idx);
+            if (!prof.isReady()) return;
+            if (current.chat.history.items.len != 0 and (current.chat.origin == null or
+                !prof.protocol.matchesService(prof.endpoint, current.chat.origin.?)))
+            {
+                current.transfer_target = prof.protocol.destination(prof.endpoint);
+                current.transfer_model.set(choice.model);
+                c.changed = true;
+                return;
             }
-            current.pending_provider = null;
-            current.provider_endpoint.set(prof.endpoint);
-            current.provider_protocol = prof.protocol;
-        };
-        if (!std.mem.eql(u8, current.selected_model.text(), choice.model)) {
-            current.chat.config.reasoning = null;
-            current.fast = false;
         }
-        current.selected_model.set(choice.model);
-        s.syncThreadConfig(current);
+        s.selectModel(current, choice.provider_idx, choice.model);
         c.changed = true;
     }
     if (s.composer.model_params_dirty) {
@@ -1622,7 +1627,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     const timeline_width = pane_width - @as(f32, if (panel_open) 5 else 0);
     const width = @max(260, @min(740, timeline_width - 44));
     if (t.pending_provider != null or t.chat.changedEndpoint()) {
-        controls.report(i18n.tr(if (t.pending_provider != null) .choose_again else .endpoint_changed), .{ .kind = .warning });
+        if (t.transfer_target == null) controls.report(i18n.tr(if (t.pending_provider != null) .choose_again else .endpoint_changed), .{ .kind = .warning });
     } else if (!t.runtime.isRunning(&t.chat)) {
         const notice = status(&t.chat, &t.runtime, c);
         if (notice.len != 0) {
@@ -1820,6 +1825,31 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             c.animating = true;
         }
     }
+    if (t.transfer_target) |target| {
+        const cat = s.settings.catalog;
+        const idx = cat.findByOrigin(target) orelse {
+            t.transfer_target = null;
+            c.changed = true;
+            return;
+        };
+        const profile = cat.get(idx);
+        const model = t.transfer_model.text();
+        const card = ui.div(c).column().wFull().gap(10).p(14).rounded(16).bg(p.elevated).border(p.outline);
+        defer card.end();
+        ui.text(c, i18n.fmt(c, .share_history, .{ model, profile.endpoint }), .{ .size = 13, .wrap = true });
+        const row = ui.div(c).row().wFull().justifyEnd().gap(8);
+        defer row.end();
+        const busy = t.runtime.isRunning(&t.chat) or t.runtime.mcpConnecting();
+        if (ui.button(c, i18n.tr(.cancel), .{ .variant = .ghost }).clicked or controls.escape(c)) {
+            t.transfer_target = null;
+            c.changed = true;
+        } else if (ui.button(c, i18n.tr(.switch_connection), .{ .variant = .primary, .disabled = busy or !profile.isReady() }).clicked) {
+            s.selectModel(t, idx, model);
+            t.transfer_target = null;
+            c.changed = true;
+        }
+        return;
+    }
     if (t.runtime.canResume(&t.chat)) {
         recoveryBar(s, c, p, t);
     }
@@ -1897,7 +1927,7 @@ fn sentDetails(c: *ui.Context, p: Palette, chat: *Chat, index: usize) void {
     ui.text(c, if (record.estimatedCost()) |cost| i18n.fmt(c, .price_estimate, .{cost}) else i18n.tr(.price_missing), .{ .size = 11.5, .color = c.theme.muted });
     if (record.native_search orelse false) ui.text(c, i18n.tr(.native_search), .{ .size = 11.5, .color = p.ring });
     if (record.history_excerpts orelse false) ui.text(c, i18n.tr(.compact_enabled), .{ .size = 11.5, .color = p.ring });
-    const target = if (chat.changedEndpoint()) record.destination else chat.config.endpoint;
+    const target = record.destination;
     ui.text(c, i18n.fmt(c, .request_metadata, .{ record.model, target, record.body_bytes, if (record.tools) i18n.tr(.tools_enabled) else i18n.tr(.tools_disabled), record.first + 1, record.end }), .{ .size = 12, .wrap = true, .leading = 1.4, .color = c.theme.muted });
     controls.divider(c, p);
     _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = 155 }, .gap = 6 }, c.print("sent-body-{d}", .{index}));

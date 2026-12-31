@@ -320,20 +320,24 @@ pub const Catalog = struct {
         return fallback;
     }
 
+    pub fn resolveConnection(self: Catalog, origin: [32]u8) ?usize {
+        if (self.findByOrigin(origin)) |exact| return exact;
+        var match: ?usize = null;
+        for (0..self.slotCount()) |i| {
+            const profile = self.get(i);
+            if (!profile.protocol.matchesService(profile.endpoint, origin)) continue;
+            if (match != null) return null;
+            match = i;
+        }
+        return match;
+    }
+
     pub fn findByOrigin(self: Catalog, origin: [32]u8) ?usize {
         var fallback: ?usize = null;
         for (0..self.slotCount()) |i| {
             const p = self.get(i);
             if (p.endpoint.len == 0) continue;
-            var digest: [32]u8 = undefined;
-            var hash = std.crypto.hash.sha2.Sha256.init(.{});
-            if (p.protocol != .chat) {
-                hash.update(@tagName(p.protocol));
-                hash.update("\x00");
-            }
-            hash.update(p.endpoint);
-            hash.final(&digest);
-            if (!std.mem.eql(u8, &origin, &digest)) continue;
+            if (!std.mem.eql(u8, &origin, &p.protocol.destination(p.endpoint))) continue;
             if (p.isReady()) return i;
             if (fallback == null) fallback = i;
         }

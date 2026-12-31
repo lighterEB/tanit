@@ -448,33 +448,27 @@ const Model = struct {
     web_search: bool,
     fast: bool,
     context_k: u32,
-    custom: bool = false,
 };
 
-fn currentProviderIndex(s: *Composer, chat: *runtime.Chat) ?usize {
+fn currentProviderIndex(s: *Composer) ?usize {
     if (s.needs_choice) return null;
     const cat = s.catalog orelse return null;
-    if (chat.history.items.len > 0) {
-        if (chat.origin) |origin| return cat.findByOrigin(origin);
-    }
     if (s.provider_endpoint.len != 0) {
-        if (cat.findByEndpoint(s.provider_protocol, s.provider_endpoint)) |idx| {
-            if (cat.get(idx).isReady()) return idx;
-        }
+        return cat.findByEndpoint(s.provider_protocol, s.provider_endpoint);
     }
     return cat.firstReady();
 }
 
 fn activeName(s: *Composer, c: *ui.Context, chat: *runtime.Chat) Text {
     if (s.catalog) |cat| {
-        if (currentProviderIndex(s, chat)) |idx| return providers.displayName(c, cat.get(idx), idx);
+        if (currentProviderIndex(s)) |idx| return providers.displayName(c, cat.get(idx), idx);
     }
     return providers.label(chat.config.protocol);
 }
 
-fn currentSpec(s: *Composer, chat: *runtime.Chat) ?ModelSpec {
+fn currentSpec(s: *Composer) ?ModelSpec {
     const cat = s.catalog orelse return null;
-    const idx = currentProviderIndex(s, chat) orelse return null;
+    const idx = currentProviderIndex(s) orelse return null;
     const profile = cat.get(idx);
     var spec = profile.findModel(s.model.text()) orelse return null;
     spec.fast = spec.fast and profile.protocol.metadata().priority;
@@ -524,15 +518,15 @@ fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
         }
     }
     if (!s.needs_choice and list.items.len == 0 and q.len > 0 and q.len <= 512 and std.mem.findAny(u8, q, "\r\n") == null) {
-        const cur_idx = currentProviderIndex(s, chat);
-        try list.append(a, .{ .name = q, .provider = tr(.custom_model), .group = cur_idx, .custom = true, .endpoint = chat.config.endpoint, .tools = false, .web_search = false, .fast = false, .context_k = chat.config.context_kib });
+        const cur_idx = currentProviderIndex(s);
+        try list.append(a, .{ .name = q, .provider = tr(.custom_model), .group = cur_idx, .endpoint = chat.config.endpoint, .tools = false, .web_search = false, .fast = false, .context_k = chat.config.context_kib });
     }
     return list.items;
 }
 
 pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, width: f32, chat: *runtime.Chat, running: bool) void {
     const missing_key = chat.config.requires_key and chat.config.key.len == 0;
-    const empty = missing_key or if (s.catalog) |cat| cat.firstReady() == null else chat.config.endpoint.len == 0;
+    const empty = if (s.catalog) |cat| cat.firstReady() == null else missing_key or chat.config.endpoint.len == 0;
     if (empty) {
         if (s.open and s.popup_kind == .model) close(s, c, draft);
         const first = if (s.catalog) |cat| cat.active.endpoint.len == 0 and cat.others.items.len == 0 else false;
@@ -552,17 +546,8 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
     }
     const active = s.open and s.popup_kind == .model;
     const name = if (!s.needs_choice and s.model.text().len > 0) s.model.text() else tr(.choose_model);
-    if (chat.changedEndpoint()) {
-        if (s.open and s.popup_kind == .model) close(s, c, draft);
-        const locked = ui.div(c).row().itemsCenter().gap(5).maxW(@min(280, @max(60, width))).px(7).h(27).clip();
-        defer locked.end();
-        c.addA11y(locked.index, .button, name, tr(.endpoint_changed), false, false);
-        Icon.cpu.draw(c, 13, c.theme.muted);
-        ui.text(c, name, .{ .size = 12, .mono = true, .color = c.theme.muted, .truncate = .middle });
-        return;
-    }
-    const cur_idx = currentProviderIndex(s, chat);
-    const cur_spec = currentSpec(s, chat);
+    const cur_idx = currentProviderIndex(s);
+    const cur_spec = currentSpec(s);
     const label = c.print("{s}", .{name});
     var ready_matches: usize = 0;
     if (s.catalog) |cat| {
@@ -606,13 +591,7 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
     const has_bottom = show_fast or show_think;
     const bottom_h: f32 = if (show_think) 102 else if (show_fast) 40 else 0;
     const h = @max(24, search.height - 34 - bottom_h);
-    const history_locked = chat.history.items.len > 0;
-    var available: usize = 0;
-    for (items) |item| {
-        const enabled = !history_locked or item.custom or (cur_idx != null and item.group == cur_idx);
-        if (enabled) available += 1;
-    }
-    search.navigate(s, c, available);
+    search.navigate(s, c, items.len);
     {
         const id = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = h }, .gap = 1 }, "saved-models");
         defer ui.end(c);
@@ -621,7 +600,7 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
         var has_last = false;
         var index: usize = 0;
         for (items) |item| {
-            const enabled = !history_locked or item.custom or (cur_idx != null and item.group == cur_idx);
+            const enabled = !running;
             if (!has_last or last_group != item.group) {
                 groupLabel(c, p, item.provider, item.endpoint);
                 last_group = item.group;
@@ -630,15 +609,15 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
             }
             const selected = (item.group == cur_idx or item.group == null) and std.mem.eql(u8, item.name, s.model.text());
             const focus = enabled and index == s.cursor;
-            if (enabled) index += 1;
+            index += 1;
             if (focus) search.scroll(c, id, y, h);
             y += 27;
             ui.key(c, c.print("{d}:{s}", .{ item.group orelse 9999, item.name }));
-            const tip = if (enabled) c.print("{s} · {s}", .{ item.provider, item.name }) else tr(.composer_locked_provider);
+            const tip = c.print("{s} · {s}", .{ item.provider, item.name });
             const row = ui.div(c).row().wFull().h(26).px(8).gap(4).itemsCenter().rounded(7).opacity(if (enabled) 1 else 0.5).tooltip(tip, .{});
             defer row.end();
             const choice = c.interact(row.index, .{});
-            c.addA11y(row.index, .button, item.name, item.provider, selected, enabled and !running);
+            c.addA11y(row.index, .button, item.name, item.provider, selected, enabled);
             if (selected) _ = row.bg(p.active) else if (enabled and (choice.hovered or focus)) _ = row.bg(p.hover);
             const text = ui.div(c).row().grow();
             ui.text(c, item.name, .{ .size = 12, .mono = true, .weight = .medium, .truncate = .middle });
@@ -660,9 +639,8 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
             }
             ui.text(c, c.print("{d}K", .{item.context_k}), .{ .size = 10, .mono = true, .color = p.hint });
             if (selected) Icon.check.draw(c, 11, p.ring);
-            if (enabled and !running and (choice.clicked or (search.accept and focus))) {
+            if (enabled and (choice.clicked or (search.accept and focus))) {
                 s.selected_choice = .{ .provider_idx = item.group, .model = item.name };
-                s.model.set(item.name);
                 return close(s, c, draft);
             }
         }

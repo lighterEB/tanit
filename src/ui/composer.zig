@@ -238,7 +238,7 @@ pub fn draw(
         ui.div(c).grow().end();
         const access_width = c.text.width(menu.accessLabel(controller.permissions.mode), .{ .size = 12.5 }) + 20;
         const reserved = access_width + @as(f32, if (running) 148 else 112) + @as(f32, if (mode) 78 else 0);
-        menu.picker(s, c, p, draft, width - reserved, chat, running);
+        menu.picker(s, c, p, draft, width - reserved, chat, running or controller.mcpConnecting());
     }
     if (running) {
         const enabled = !chat.stopping();

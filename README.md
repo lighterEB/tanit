@@ -214,8 +214,8 @@ Open **设置 → 供应商与模型** or choose **管理供应商与模型** fr
 
    The native adapters support streaming text and batches of function calls processed in order. Gemini retains function call signatures on replay. Responses reasoning items and Anthropic extended-thinking blocks are not replayed. Do not assume compatibility with models that require those blocks on tool continuation. Anthropic requests currently use `max_tokens: 4096`.
 
-3. Use **添加模型** for additional IDs. Select a saved ID to make it the default; the workbench picker can override it for the current conversation. Tool support applies only to the declared default model.
-4. **测试连接** sends a short, potentially billable streaming request without your history. **保存配置** stores a new provider without activating it. Select **设为当前** to use it for new conversations. Changing the active URL saves a separate entry. To resume an existing history, switch back to its original endpoint; otherwise choose **新建对话**.
+3. Use **添加模型** for additional IDs. Select a saved ID to make it the default; the workbench picker can override it for the current conversation. Each model has its own tool and reasoning settings.
+4. **测试连接** sends a short, potentially billable streaming request without your history. **保存配置** stores the provider. Use the model picker between turns to continue a chat with another model or protocol. Changing only the standard protocol suffix on the same service is automatic. For a different service address, review the destination before confirming. Canceling keeps the previous selection and draft. If a saved connection is unavailable, choose a model again.
 
 Enable **原生联网** on a model to prefer provider-hosted search and fall back to the search tool. Otherwise only the search tool is used. Both paths follow chat permissions. Enable **快速模式** to make the lightning toggle available in chat.
 
@@ -242,7 +242,7 @@ Quick prompts append to your draft without sending it. By default Return sends a
 
 Select rendered text to copy an excerpt. **复制回复** copies the original Markdown, including code fences.
 
-For Chat Completions, **高级选项 → 请求 Token 用量** requests streamed usage (off by default). Responses, Messages and Gemini read native usage events without the Chat option. **发送详情** shows counts per request, including individual tool continuations. Missing usage is not estimated. Switching endpoint or protocol invalidates discovery and prevents continuing an incompatible history.
+For Chat Completions, **高级选项 → 请求 Token 用量** requests streamed usage (off by default). Responses, Messages and Gemini read native usage events without the Chat option. **发送详情** shows counts per request, including individual tool continuations. Missing usage is not estimated. Each request uses the selected protocol and preserves the original transcript. Choose a vision-capable model if the retained history includes images.
 
 Long conversations display 24 turns at a time. **更早消息**, **较新消息** and **回到最新** change the reading position, not the stored history or request context. Use **⌘⇧J** on macOS or **Ctrl+Shift+J** on Windows to jump to the latest message from any page. With auto-follow enabled, scrolling up pauses following until you return to the bottom. An explicit jump works even when auto-follow is off and does not change the preference.
 
