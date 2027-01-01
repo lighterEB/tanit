@@ -10,6 +10,7 @@ pub const Outcome = struct {
     end: usize,
     kind: enum { complete, stopped, truncated, denied, tool_limit, context_limit, failed },
     http_status: u16 = 0,
+    failure_kind: ?enum { empty, stream, provider, tool } = null,
     verification: ?@import("agent.zig").Verification = null,
     tool_failures: ?usize = null,
     continued: ?bool = null,
@@ -30,23 +31,39 @@ pub const Outcome = struct {
                 .auth, .other => false,
             };
         }
+        if (self.kind == .failed and self.failure_kind != null) return true;
         return self.kind == .stopped or self.kind == .tool_limit or self.kind == .context_limit;
     }
 
     pub fn capture(chat: *const Chat, reason: ?anyerror) Outcome {
+        const connection_failed = chat.max_tool_calls == null and (if (reason) |err| switch (err) {
+            error.ConnectionRefused, error.NetworkUnreachable, error.ProxyConnectionFailed, error.EndOfStream, error.ConnectionResetByPeer => true,
+            else => false,
+        } else false);
         return .{
+            .failure_kind = if (reason) |err| switch (err) {
+                error.EmptyResponse => .empty,
+                error.InvalidStream, error.StreamTooLong => .stream,
+                error.ProviderError, error.UnsupportedFinish => .provider,
+                error.InvalidToolCall, error.UnknownTool, error.IncompleteToolCall, error.DuplicateCall => .tool,
+                else => null,
+            } else null,
             .continued = if (chat.continuing) true else null,
             .task = chat.taskSnapshot(),
             .end = chat.history.items.len,
-            .pause = if (reason) |err| switch (err) {
+            .pause = if (connection_failed) .connection else if (reason) |err| switch (err) {
                 error.RequestLimit => .requests,
                 error.OutputBudgetExceeded => .output,
                 error.Timeout => .timeout,
                 error.TaskTimeout => .task_timeout,
+                error.NoProgress, error.RepeatedToolFailure => .no_progress,
+                error.UnconfirmedOperation => .uncertain,
+                error.TextToolCall => .invalid_call,
+                error.ModelIdleTimeout => .connection,
                 else => null,
             } else null,
-            .kind = if (reason) |err| switch (err) {
-                error.Canceled, error.RequestLimit, error.OutputBudgetExceeded, error.Timeout, error.TaskTimeout => .stopped,
+            .kind = if (connection_failed) .stopped else if (reason) |err| switch (err) {
+                error.Canceled, error.RequestLimit, error.OutputBudgetExceeded, error.Timeout, error.TaskTimeout, error.NoProgress, error.RepeatedToolFailure, error.UnconfirmedOperation, error.TextToolCall, error.ModelIdleTimeout => .stopped,
                 error.Truncated => .truncated,
                 error.ToolDenied => .denied,
                 error.ToolLimit, error.TaskOperationLimit => .tool_limit,

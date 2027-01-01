@@ -73,9 +73,10 @@ pub fn encodeConfigured(
         try json.objectField("store");
         try json.write(false);
     }
-    if (tools != null) {
+    const guidance = if (tools != null) @import("tools.zig").Catalog.instructions else provider.finalInstructions(messages);
+    if (guidance) |instruction| {
         try json.objectField(if (anthropic) "system" else "instructions");
-        try json.write(@import("tools.zig").Catalog.instructions);
+        try json.write(instruction);
     }
     try json.objectField(if (anthropic) "messages" else "input");
     try json.beginArray();
@@ -179,6 +180,7 @@ pub fn consume(comptime Adapter: type, io: std.Io, a: Allocator, reader: *std.Io
     while (true) {
         try io.checkCancel();
         const data = try events.next(reader);
+        if (@hasDecl(@TypeOf(sink.*), "networkActivity")) sink.networkActivity();
         const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
         const parsed = std.json.parseFromSlice(Adapter.Event, a, data, options) catch |err| switch (err) {
             error.OutOfMemory => return err,

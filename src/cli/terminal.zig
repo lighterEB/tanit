@@ -148,7 +148,7 @@ fn status(turn: Turn) !void {
         .{
             chat.outcomes.items.len,
             chat.config.context_kib,
-            if (rt.policy.ask == null) 0 else chat.max_tool_calls,
+            if (rt.policy.ask == null) 0 else chat.max_tool_calls.?,
             if (rt.session == null) "临时对话" else "本地保存",
         },
     ));
