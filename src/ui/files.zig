@@ -154,6 +154,22 @@ pub fn openRoot(s: *Files, c: *ui.Context, id: usize, chat: *Chat, review: bool)
     return true;
 }
 
+pub fn findNames(s: *Files, c: *ui.Context, id: usize, chat: *Chat, query: []const u8) bool {
+    if (chat.project.len == 0 or query.len > 256) {
+        controls.notify(i18n.tr(if (chat.project.len == 0) .search_project_needed else .search_query), .warning);
+        return false;
+    }
+    s.navigate(c, chat, query, .filename);
+    if (s.notice) |key| {
+        controls.notify(i18n.tr(key), .warning);
+        s.notice = null;
+        return false;
+    }
+    s.owner = id;
+    s.filter.set(query);
+    return true;
+}
+
 pub fn openPath(s: *Files, c: *ui.Context, id: usize, chat: *Chat, path: []const u8, filter: []const u8) bool {
     if (chat.project.len == 0) return false;
     s.navigate(c, chat, path, .file);

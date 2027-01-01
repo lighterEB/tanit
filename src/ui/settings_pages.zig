@@ -91,7 +91,6 @@ pub fn draw(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
             controls.divider(c, p);
             Settings.infoRow(c, tr(.v6_lbl_licenses), tr(.v6_desc_licenses), null);
         },
-        .agents, .skills, .mcp => extensions(s, c, p, app),
         else => unreachable,
     }
 }
@@ -116,7 +115,7 @@ pub fn permissions(c: *ui.Context, p: Palette, app: anytype) void {
     }
 }
 
-fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
+pub fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
     const thread = app.threads.items[app.active];
     const controller = &thread.runtime;
     const panel = &s.extensions;
@@ -131,72 +130,10 @@ fn extensions(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
         }, &thread.chat, controller);
         s.loaded = s.page;
     }
-    if (s.page == .mcp) {
-        const bar = ui.div(c).row().wFull().justifyEnd().gap(8);
-        defer bar.end();
-        if (ui.button(c, tr(.v6_manage), .{ .size = 12, .variant = .secondary, .disabled = app.runtime_panel.busy() }).clicked) {
-            app.files.owner = null;
-            app.runtime_panel.owner = thread.id;
-            app.runtime_panel.selectTab(c, .mcp, &thread.chat, controller);
-            app.workspace.activate(thread.id, .workflow);
-            s.navigate(c, .exit);
-            return;
-        }
-    }
-    if (panel.busy() or s.loaded != s.page) {
+    if (s.loaded != s.page) {
         c.frameIn(0.05);
         return controls.hint(c, tr(.loading));
     }
-    if (panel.notice) |key| return controls.report(tr(key), .{ .kind = .danger });
-    const job = panel.job orelse return controls.report(tr(.load_failed), .{ .kind = .danger });
-    if (job.failure != null) return controls.report(tr(.load_failed), .{ .kind = .danger });
-    if (s.page == .agents) Settings.heading(c, .v6_agent_roles);
-    const box = group(c);
-    defer box.end();
-
-    switch (job.kind) {
-        .roles_list => {
-            const idle = !controller.isRunning(&thread.chat) and thread.chat.history.items.len == 0;
-            if (controller.role) |role| {
-                const row = Settings.rowInfo(c, i18n.fmt(c, .role_name, .{role}), "");
-                defer row.end();
-                if (ui.button(c, tr(.clear_role), .{ .variant = .ghost, .size = 12, .disabled = !idle }).clicked) controller.setRole(&thread.chat, null) catch {
-                    controls.notify(tr(.clear_role_failed), .danger);
-                };
-            } else Settings.infoRow(c, tr(.role_none), "", null);
-            for (job.names) |name| {
-                controls.divider(c, p);
-                ui.key(c, name);
-                const row = Settings.rowInfo(c, name, "");
-                defer row.end();
-                if (controller.role != null and std.mem.eql(u8, name, controller.role.?)) badge(c, p, tr(.current)) else if (ui.button(c, tr(.choose), .{ .variant = .secondary, .size = 12, .disabled = !idle }).clicked) controller.setRole(&thread.chat, name) catch {
-                    controls.notify(tr(.role_select_failed), .danger);
-                };
-            }
-        },
-        .skills_list => {
-            var any = false;
-            for (job.catalog.sources) |src| {
-                if (!src.skill) continue;
-                if (any) controls.divider(c, p);
-                any = true;
-                ui.key(c, src.path);
-                var enabled = !controller.skills.disabled.contains(src.path);
-                if (controls.toggleRow(c, p, c.print("{s} · {s}", .{ src.name, @tagName(src.scope) }), src.path, &enabled, false)) controller.skills.setEnabled(src.path, enabled) catch {
-                    controls.notify(tr(.skill_update_failed), .danger);
-                };
-            }
-            if (!any) Settings.infoRow(c, tr(.skills_empty), "", null);
-        },
-        .mcp_list => {
-            if (job.names.len == 0) Settings.infoRow(c, tr(.mcp_empty), "", null);
-            for (job.names, 0..) |name, i| {
-                if (i > 0) controls.divider(c, p);
-                const row = Settings.rowInfo(c, name, "");
-                defer row.end();
-                if (thread.chat.mcp) |client| if ((controller.isRunning(&thread.chat) or client.connected()) and std.mem.eql(u8, controller.mcp_name orelse "", name)) badge(c, p, tr(.mcp_online));
-            }
-        },
-        else => unreachable,
-    }
+    panel.review_draft = &thread.draft;
+    panel.view(c, p, &thread.chat, controller, app.composer.model.text(), app.environ);
 }

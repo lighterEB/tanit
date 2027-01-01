@@ -1,7 +1,7 @@
 const Pair = @import("strings.zig").Pair;
 
 pub const strings = .{
-    .ws_terminal = Pair{ .zh_cn = "后台任务", .en = "Background jobs" },
+    .ws_terminal = Pair{ .zh_cn = "任务", .en = "Tasks" },
     .ws_browser = Pair{ .zh_cn = "浏览器", .en = "Browser" },
     .ws_browser_external = Pair{ .zh_cn = "在系统浏览器中打开", .en = "Open in default browser" },
     .ws_page_failed = Pair{ .zh_cn = "网页加载失败，请检查地址或使用系统浏览器。", .en = "Page failed to load. Check the address or use your default browser." },

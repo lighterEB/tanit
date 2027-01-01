@@ -65,8 +65,7 @@ Palette pairs cold white moonstone paper with graphite actions in light mode, an
 - **Center conversation paper:**
   - **`44px` clean header:** Displays only the thread title (plus traffic lights and expand toggle when the sidebar is collapsed) and a restrained workspace/branch pill. Conversation actions live in the sidebar menu. Keep the workspace toggle at the right edge.
   - **Timeline:** Centered content column (`max-width: 740px`) with collapsible vertical tool-execution timeline and a bottom dock. The turn navigator is vertically centered in the left gutter above the dock and shows one tick per user message across all pages. The highlighted tick tracks the current turn. Nearby ticks expand on hover. Click, drag or use the arrow keys to navigate. A gentle highlight sweeps across the pending status until the reply starts. Respect reduced motion. Keep tool actions and provider summaries folded under one live status row throughout execution and streaming. The elapsed time above a finished reply expands to show request and tool counts, the ordered tool actions and any provider summary. Within each action, show failures while collapsed, reveal results on the first click and keep raw arguments folded. Pending tool approvals temporarily replace the composer in the dock. Keep the draft and attachments intact, let users scroll the details independently and restore input focus after a decision.
-- **Right tabbed workspace panel (collapsed by default):** `470px` wide, resizable from `360px` to `720px`, with one-click wide toggle (`680px`). Top bar holds closable rounded pill tabs on the left and **`+`** (launcher), **`⤢`** (expand), and **`◧`** (collapse) on the right.
-- **Rightmost vertical icon rail (`40px`, hidden in M1-minimal mode):** Five linear icon buttons for **审阅** (with change-count badge), **文件管理器**, **终端**, **Git**, and **浏览器**.
+- **Right workspace panel (collapsed by default):** `480px` wide, resizable from `320px` to `680px`. Its empty state uses a centered search field for project files or URLs and a compact card grid for Tasks, Files, Board and Browser. Roles, skills and MCP are configured in Settings and remain available through slash commands.
 
 ## Launcher and Composer
 
@@ -103,7 +102,7 @@ Sending the first message smoothly transitions the composer to a bottom-docked c
 - **Queued follow-ups** expand from the composer count. Removing a message preserves the order of the remaining messages, the draft and any pause. Resuming is a separate action.
 - **Tool activity** shows a count of failed, denied, canceled, uncertain or unreadable results beside the elapsed time. Inspect the expanded steps for the individual outcomes.
 
-- **Launcher (`+`):** Minimal centered stack of five cards (**审阅**, **文件管理器**, **终端**, **Git**, **浏览器**) without shortcut clutter.
+- **Launcher (`+`):** The tab chooser opens workspace tools. Review and Git require a project. The launcher accepts HTTP(S) addresses in any chat and searches project files by name.
 - **Review (**审阅**):** Toggle between **本轮改动** and **全部未提交**, view line diffs, mark files reviewed, and click any diff line to open an inline comment box (`⌘Enter` or **发给 Tanit**) that feeds `@path:line` straight back into the conversation.
 - **Files and lightweight editor (**文件管理器**):** Collapsible directory tree paired with a monospace line-numbered editor and save action in one panel.
 - **Lightweight terminal / command output (**终端**):** Warp-style collapsible structured command blocks (exit-status dot, duration, expandable output, and **将报错发到对话** on failure) above a `$ ` input bar and status footer. Avoids embedding a heavy VT emulator prematurely.

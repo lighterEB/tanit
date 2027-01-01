@@ -6,7 +6,7 @@ const i18n = @import("../i18n.zig");
 const Palette = @import("theme.zig").Palette;
 const Panel = @This();
 
-pub const Tab = enum { review, files, git, jobs, browser, workflow, board };
+pub const Tab = enum { review, files, git, jobs, browser, board };
 const Icon = @import("composer_icons.zig").Icon;
 const Entry = struct { tab: Tab, label: i18n.Key, icon: Icon, description: i18n.Key };
 const entries = [_]Entry{
@@ -15,7 +15,6 @@ const entries = [_]Entry{
     .{ .tab = .git, .label = .workspace_git, .icon = .branch, .description = .git_hint },
     .{ .tab = .jobs, .label = .ws_terminal, .icon = .terminal, .description = .ws_terminal_hint },
     .{ .tab = .browser, .label = .ws_browser, .icon = .globe, .description = .ws_browser_hint },
-    .{ .tab = .workflow, .label = .workflow, .icon = .bot, .description = .workflow_hint },
     .{ .tab = .board, .label = .board, .icon = .plan, .description = .board_hint },
 };
 
@@ -62,7 +61,7 @@ pub fn titleFor(tab: Tab) []const u8 {
 }
 
 fn availableTab(tab: Tab, bound: bool) bool {
-    return bound or tab == .jobs or tab == .browser or tab == .workflow or tab == .board;
+    return bound or tab == .jobs or tab == .browser or tab == .board;
 }
 
 pub fn divider(s: *Panel, c: *ui.Context, p: Palette, available: f32) void {
@@ -167,32 +166,60 @@ pub fn bar(s: *Panel, c: *ui.Context, p: Palette, width: f32, full: bool, bound:
     return null;
 }
 
-pub fn launcher(c: *ui.Context, p: Palette, bound: bool) ?Tab {
-    const body = ui.div(c).column().sizeFull().grow().itemsCenter().gap(12).px(18).py(if (c.size.h < 560) 10 else 24).clip();
-    c.node(body.index).style.scroll = true;
-    if (c.size.h >= 650) _ = body.center();
+const Launch = union(enum) { select: Tab, url, find };
+
+pub fn launcher(c: *ui.Context, p: Palette, bound: bool, width: f32, query: *ui.TextBuffer) ?Launch {
+    const body = ui.div(c).column().sizeFull().grow().itemsCenter().clip();
     defer body.end();
-    ui.text(c, i18n.tr(.panel_prompt), .{ .size = 12, .weight = .semibold, .color = p.hint });
-    const list = ui.div(c).column().wFull().maxW(268).gap(6);
-    defer list.end();
-    for (entries) |entry| {
-        if (!availableTab(entry.tab, bound)) continue;
-        const row = ui.div(c).row().control().wFull().itemsCenter().px(12).py(10).gap(11).rounded(10).bg(c.theme.surface).border(c.theme.border);
-        defer row.end();
-        const it = c.interact(row.index, .{ .focusable = true });
-        const label = i18n.tr(entry.label);
-        const desc = i18n.tr(entry.description);
-        c.addA11y(row.index, .button, label, desc, false, true);
-        if (it.hovered or it.focus_visible) _ = row.bg(p.hover).border(if (it.focus_visible) p.ring else p.outline);
-        const icon = ui.div(c).size(30, 30).rounded(8).center().bg(p.inset).border(c.theme.border);
-        entry.icon.draw(c, 13, c.theme.text);
-        icon.end();
-        const text = ui.div(c).column().grow().gap(1);
-        ui.text(c, label, .{ .size = 12.5, .weight = .semibold });
-        ui.text(c, desc, .{ .size = 11, .leading = 1.35, .color = p.hint, .wrap = true });
-        text.end();
-        if (it.clicked) return entry.tab;
+    c.node(body.index).style.scroll = true;
+    if (c.size.h >= 400) _ = body.justifyCenter();
+    const w = @min(width - 40, 576);
+    const group = ui.div(c).column().w(w).gap(14).py(16);
+    defer group.end();
+    const search = ui.div(c).row().wFull().h(44).itemsCenter().gap(8).px(15).roundedFull().bg(c.theme.surface).border(p.outline);
+    Icon.search.draw(c, 15, p.hint);
+    const input = ui.textField(c, query, .{ .bare = true, .width = .fill, .size = 13, .placeholder = i18n.tr(.workspace_search), .placeholder_color = p.hint });
+    search.end();
+    const q = std.mem.trim(u8, query.text(), " \t\r\n");
+    if (q.len != 0) {
+        const url = std.mem.find(u8, q, "://") != null;
+        if (!bound and !url) {
+            controls.hint(c, i18n.tr(.search_project_needed));
+        } else {
+            const label = i18n.tr(if (url) .ws_browser_open else .find_names);
+            if (ui.button(c, label, .{ .variant = .secondary, .focusable = true }).clicked or input.submitted)
+                return if (url) .url else .find;
+        }
     }
-    if (!bound) ui.text(c, i18n.tr(.panel_attach), .{ .size = 12, .wrap = true, .color = c.theme.muted });
+    const head = ui.div(c).row().wFull().itemsCenter().pt(8).gap(8);
+    ui.text(c, i18n.tr(.workspace_open), .{ .size = 13, .weight = .medium, .color = p.hint });
+    ui.div(c).grow().end();
+    var extra: ?Tab = null;
+    if (bound) for ([_]Tab{ .review, .git }) |tab| {
+        if (ui.button(c, titleFor(tab), .{ .variant = .ghost, .size = 12, .focusable = true }).clicked) extra = tab;
+    };
+    head.end();
+    if (extra) |tab| return .{ .select = tab };
+    const columns: usize = if (w < 380) 2 else 4;
+    const card_width = @floor((w + 8) / @as(f32, @floatFromInt(columns))) - 8;
+    const list = ui.div(c).row().wFull().wrapRows(8).gap(8);
+    defer list.end();
+    for ([_]Tab{ .jobs, .files, .board, .browser }) |tab| {
+        const entry = entries[@backingInt(tab)];
+        const card = ui.div(c).column().control().w(card_width).h(82).px(12).py(14).justifyBetween().rounded(14).bg(p.subtle);
+        defer card.end();
+        const hit = c.interact(card.index, .{ .focusable = true });
+        const label = i18n.tr(entry.label);
+        c.addA11y(card.index, .button, label, i18n.tr(entry.description), false, true);
+        if (hit.hovered or hit.focus_visible) _ = card.bg(p.hover);
+        if (hit.focus_visible) _ = card.border(p.ring);
+        entry.icon.draw(c, 16, c.theme.muted);
+        ui.text(c, label, .{ .size = 12.5, .weight = .medium, .truncate = .middle });
+        if (hit.clicked) {
+            if (tab == .files and !bound) {
+                controls.notify(i18n.tr(.search_project_needed), .info);
+            } else return .{ .select = tab };
+        }
+    }
     return null;
 }

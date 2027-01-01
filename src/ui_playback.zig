@@ -295,7 +295,7 @@ test "a growing long reply keeps the reading position until explicitly following
     } else return error.MissingTimelineCursor;
 }
 
-test "workflow panel switches runtime tabs without losing the draft and yields to files" {
+test "workspace search and extension settings preserve the draft" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
@@ -318,10 +318,23 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     window.settle(0.1);
     try clickControl(&window, i18n.tr(.open_workspace));
     window.settle(0.2);
-    try std.testing.expect(window.hasText(i18n.tr(.panel_prompt)));
+    try std.testing.expect(window.hasText(i18n.tr(.workspace_open)));
     window.drag(678, 250, 760, 250);
     window.settle(0.1);
     try std.testing.expect(state.workspace.width < 480 and state.workspace.width >= 320);
+    state.threads.items[0].launch_query.set("sample");
+    window.settle(0.2);
+    try clickControl(&window, i18n.tr(.find_names));
+    window.settle(0.2);
+    try std.testing.expect(state.workspace.active == .files);
+    try std.testing.expectEqualStrings("sample", state.files.filter.text());
+    for (window.ctx.a11y_items.items) |item| {
+        if (std.mem.eql(u8, item.label, i18n.tr(.close)) and std.mem.eql(u8, item.value, i18n.tr(.files))) {
+            window.ctx.a11yPress(item.id);
+            break;
+        }
+    } else return error.MissingFilesClose;
+    window.settle(0.2);
     try clickControl(&window, i18n.tr(.board));
     window.settle(0.2);
     try std.testing.expect(window.hasText(root));
@@ -333,17 +346,14 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     try window.clickText(i18n.tr(.ws_browser));
     window.settle(0.2);
     try std.testing.expect(state.workspace.active == .browser);
-    try clickControl(&window, i18n.tr(.workspace_tools));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.workflow));
-    window.settle(0.2);
-    try std.testing.expect(state.runtime_panel.owner == state.threads.items[0].id);
-    try std.testing.expect(window.hasText(i18n.tr(.current_chat)));
-    for ([_][]const u8{ i18n.tr(.skills), "MCP" }) |tab| {
-        try window.clickText(tab);
+    for ([_]@import("ui/runtime_panel.zig").Tab{ .roles, .skills, .mcp }) |tab| {
+        state.composer.requested_tab = tab;
+        window.settle(0.2);
+        try std.testing.expect(state.settings.visible and state.settings.extensions.tab == tab);
+        try std.testing.expect(state.workspace.active == .browser);
+        window.key(.escape);
         window.settle(0.2);
     }
-    try std.testing.expect(state.runtime_panel.tab == .mcp);
     for ([_][]const u8{ i18n.tr(.ws_terminal), i18n.tr(.workspace_review) }, 0..) |tab, i| {
         try clickControl(&window, i18n.tr(.workspace_tools));
         window.settle(0.2);
@@ -373,12 +383,7 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     window.settle(0.2);
     try window.clickText(i18n.tr(.ws_browser));
     window.settle(0.2);
-    // The workflow tab is already open. Its menu entry has the same label.
-    try clickControl(&window, i18n.tr(.workflow));
-    window.settle(0.2);
-    try window.clickText(i18n.tr(.skills));
-    window.settle(0.2);
-    try std.testing.expect(state.runtime_panel.tab == .skills and state.runtime_panel.owner != null);
+    try std.testing.expect(state.workspace.active == .browser);
     try std.testing.expectEqualStrings("保留草稿", state.threads.items[0].draft.text());
 }
 

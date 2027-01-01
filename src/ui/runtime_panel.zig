@@ -335,11 +335,10 @@ pub fn view(
     controller: *Controller,
     model: []const u8,
     environ: ?*const std.process.Environ.Map,
-    width: f32,
 ) void {
     defer controls.deliver(&s.notice, if (s.notice_error) .danger else .success);
     ui.key(c, "runtime-panel");
-    const panel = ui.div(c).column().w(width).hFull().grow().bg(p.inset).clip();
+    const panel = ui.div(c).column().sizeFull().grow().bg(p.inset).clip();
     defer panel.end();
     const body = ui.div(c).column().sizeFull().grow().p(12).gap(10);
     defer body.end();
@@ -347,13 +346,7 @@ pub fn view(
     if (s.tab != .jobs and s.tab != .changes) {
         const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
         defer row.end();
-        {
-            const tabs = controls.segmentTrack(c, p);
-            defer tabs.end();
-            for ([_]Tab{ .roles, .skills, .mcp }, [_][]const u8{ i18n.tr(.roles), i18n.tr(.skills), "MCP" }) |tab, label| {
-                if (controls.segmentItemCompact(c, p, label, s.tab == tab, loading, 7, 11.5)) return s.selectTab(c, tab, chat, controller);
-            }
-        }
+        ui.text(c, i18n.tr(.current_chat), .{ .size = 12, .color = p.hint });
         if (controls.iconButton(c, p, "arrow.clockwise", i18n.tr(.refresh), false) and !loading) return s.selectTab(c, s.tab, chat, controller);
     }
     if (loading) {
@@ -411,7 +404,6 @@ fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Con
     {
         const sec = ui.div(c).column().wFull().gap(6);
         defer sec.end();
-        controls.sectionHead(c, p, i18n.tr(.current_chat));
         const row = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(8);
         const label = if (controller.role) |r| i18n.fmt(c, .role_name, .{r}) else i18n.tr(.role_none);
         ui.text(c, label, .{ .size = 12.5, .weight = .medium, .color = c.theme.text, .wrap = true });

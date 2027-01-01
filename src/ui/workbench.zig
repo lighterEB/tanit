@@ -56,6 +56,7 @@ const Thread = struct {
     message_minutes: std.ArrayList(?u16) = .empty,
     copied: ?message_actions.Feedback = null,
     runtime: runtime.Controller,
+    launch_query: ui.TextBuffer = .{},
     console: @import("console.zig") = .{},
     saved_workspace: Workspace = .{},
     board: Board = .{},
@@ -162,6 +163,7 @@ fn destroyThread(s: *Workbench, t: *Thread) void {
         s.swapWorkspace(t);
         s.workspace_thread = null;
     }
+    t.launch_query.deinit();
     t.console.deinit();
     t.saved_files.deinit();
     t.saved_panel.deinit();
@@ -1387,14 +1389,14 @@ fn openTab(s: *Workbench, c: *ui.Context, t: *Thread, tab: Workspace.Tab, subtab
             s.files.owner = null;
             s.runtime_panel.owner = null;
         },
-        .workflow, .jobs, .review => {
+        .jobs, .review => {
             if (s.runtime_panel.busy()) return;
             s.files.owner = null;
             s.runtime_panel.owner = t.id;
             s.runtime_panel.selectTab(c, subtab orelse switch (tab) {
                 .jobs => .jobs,
                 .review => .changes,
-                else => .roles,
+                else => unreachable,
             }, &t.chat, &t.runtime);
         },
     }
@@ -1423,7 +1425,28 @@ fn workspaceView(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, full: bo
     }
     controls.divider(c, p);
     if (s.workspace.active == null) {
-        if (Workspace.launcher(c, p, bound)) |tab| s.openTab(c, t, tab, null);
+        if (Workspace.launcher(c, p, bound, width, &t.launch_query)) |action| {
+            const query = std.mem.trim(u8, t.launch_query.text(), " \t\r\n");
+            switch (action) {
+                .select => |tab| s.openTab(c, t, tab, null),
+                .url => {
+                    s.browser_dock.open(s.window, t.id, query) catch {
+                        controls.notify(i18n.tr(.ws_url_failed), .danger);
+                        return;
+                    };
+                    s.openTab(c, t, .browser, null);
+                    s.runtime_panel.url_owner = t.id;
+                    s.runtime_panel.url.set(query);
+                },
+                .find => {
+                    if (!s.files.findNames(c, t.id, &t.chat, query)) return;
+                    s.runtime_panel.owner = null;
+                    s.workspace.activate(t.id, .files);
+                },
+            }
+            if (s.workspace.active != null) t.launch_query.clear();
+            c.changed = true;
+        }
         return;
     } else if (s.workspace.active == .board) {
         const action = t.board.draw(c, p, &t.chat, &t.runtime, status(&t.chat, &t.runtime, c), s.runtime_panel.busy()) orelse return;
@@ -1449,7 +1472,7 @@ fn workspaceView(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, full: bo
         if (s.workspace.active == .jobs and bound) {
             const switcher = ui.div(c).row().wFull().px(12).pt(10);
             const track = controls.segmentTrack(c, p);
-            if (controls.segmentItemCompact(c, p, i18n.tr(.ws_terminal), !t.console.local, false, 9, 12)) t.console.local = false;
+            if (controls.segmentItemCompact(c, p, i18n.tr(.jobs), !t.console.local, false, 9, 12)) t.console.local = false;
             if (controls.segmentItemCompact(c, p, i18n.tr(.local_command), t.console.local, false, 9, 12)) t.console.local = true;
             track.end();
             switcher.end();
@@ -1460,7 +1483,7 @@ fn workspaceView(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, full: bo
             }
         }
         s.runtime_panel.review_draft = &t.draft;
-        s.runtime_panel.view(c, p, &t.chat, &t.runtime, s.composer.model.text(), s.environ, width);
+        s.runtime_panel.view(c, p, &t.chat, &t.runtime, s.composer.model.text(), s.environ);
     } else if (s.files.owner == t.id and bound) {
         s.files.view(c, p, &t.chat, &t.draft, width);
     }
@@ -1833,12 +1856,23 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     if (s.workspace.owner != current.id) s.closeWorkspace();
     if (s.composer.requested_tab) |tab| {
         s.composer.requested_tab = null;
-        if (tab == .jobs) current.console.local = s.composer.local_command;
-        s.openTab(c, current, switch (tab) {
-            .changes => .review,
-            .jobs => .jobs,
-            else => .workflow,
-        }, tab);
+        switch (tab) {
+            .roles, .skills, .mcp => {
+                s.settings.show(switch (tab) {
+                    .roles => .agents,
+                    .skills => .skills,
+                    .mcp => .mcp,
+                    else => unreachable,
+                });
+                c.changed = true;
+                return;
+            },
+            .jobs => {
+                current.console.local = s.composer.local_command;
+                s.openTab(c, current, .jobs, tab);
+            },
+            .changes => s.openTab(c, current, .review, tab),
+        }
     }
     s.composer.local_command = false;
     if (s.composer.request_git) {

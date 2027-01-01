@@ -1030,6 +1030,10 @@ fn surface(s: *Settings, c: *ui.Context, app: anytype, narrow: bool, blocked: bo
     }
     controls.divider(c, p);
 
+    switch (s.page) {
+        .agents, .skills, .mcp => return @import("settings_pages.zig").extensions(s, c, p, app),
+        else => {},
+    }
     // NanoUI draws the scrollbar inside the scroll viewport. Keep its rail
     // at the panel edge, outside the centered editor and its hit targets.
     const stage = ui.div(c).column().sizeFull().grow();
@@ -1041,7 +1045,8 @@ fn surface(s: *Settings, c: *ui.Context, app: anytype, narrow: bool, blocked: bo
     switch (s.page) {
         .endpoint => if (s.detail) s.endpoint(c, p, app) else providers.view(c, s, p),
         .network => s.networkPage(c, p),
-        .appearance, .shortcuts, .about, .agents, .skills, .mcp => @import("settings_pages.zig").draw(s, c, p, app),
+        .appearance, .shortcuts, .about => @import("settings_pages.zig").draw(s, c, p, app),
+        .agents, .skills, .mcp => unreachable,
         .security => {
             {
                 const policy = section(c, .v6_sec_policy);
