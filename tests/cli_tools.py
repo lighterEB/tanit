@@ -127,9 +127,11 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert '已省略' in report['text'] and 'late\n标准错误：\nwarning' in report['text']
         assert len(report['text'].encode()) < 6400
         for args in ({}, {'path': 42}, {'path': 'note.txt', 'file': 'blocked'}):
-            actions = [('read_file', args)]
+            actions = [('read_file', args)] * 2
             bad = run('read', [], 'InvalidToolCall')
-            assert bad[-2]['expected'] == 'read_file(path)' and len(calls) == 1
+            assert bad[-2]['expected'].startswith('read_file(') and len(calls) == 2
+            assert json.loads(calls[1]['messages'][-1]['content'])['invalid_arguments']
+            assert bad[-1]['task']['operations'] == 0
         calls.clear()
         pipe = subprocess.run([cli, 'chat', '--project', '.', '--ask-tools', 'read', '任务'],
                               cwd=root, env=env, input=b'yes\n', capture_output=True, timeout=4)
@@ -163,7 +165,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         actions = [('read_file', dict(path=name)) for name in documents]
         trace = run('read', [True]*3, extra=('--compact-results', '--context-kib', '32', '--session', 'large.json'))
         assert [e['compacted_results'] for e in trace if e['type'] == 'request'] == [0, 1, 2, 2]
-        wire = calls[-1]['messages']
+        guidance, *wire = calls[-1]['messages']
+        assert guidance['role'] == 'system'
         assert len(json.dumps(wire, ensure_ascii=False, separators=(',', ':')).encode()) <= 32768
         saved = json.loads((root / 'large.json').read_text())['messages']
         for i, original in enumerate(documents.values(), 1):
@@ -179,7 +182,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         (root / 'duplicate.txt').write_text(full)
         actions = [('read_file', dict(path='duplicate.txt'))] * 2
         trace = run('read', [True, True], extra=('--compact-results', '--context-kib', '32', '--session', 'dup.json'))
-        wire = calls[-1]['messages']
+        guidance, *wire = calls[-1]['messages']
+        assert guidance['role'] == 'system'
         assert [e['compacted_results'] for e in trace if e['type'] == 'request'] == [0, 0, 1]
         assert '重复' in json.loads(wire[2]['content'])['text'] and json.loads(wire[4]['content'])['text'] == full
         saved = json.loads((root / 'dup.json').read_text())['messages']
@@ -189,7 +193,8 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                    ('edit_file', dict(path='duplicate.txt', old_text='MIDDLE', new_text='UPDATED')),
                    ('read_file', dict(path='duplicate.txt'))]
         run('read,edit', [True]*3, extra=('--compact-results', '--context-kib', '32', '--session', 'revised.json'))
-        wire = calls[-1]['messages']
+        guidance, *wire = calls[-1]['messages']
+        assert guidance['role'] == 'system'
         assert '旧版本' in json.loads(wire[2]['content'])['text']
         assert json.loads(wire[6]['content'])['text'] == full.replace('MIDDLE', 'UPDATED')
         original = json.loads((root / 'revised.json').read_text())['messages']
@@ -201,7 +206,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         data = json.loads(calls[-1]['messages'][-1]['content'])
         assert data['status'] == 'success' and '目标\n尾行' in data['text'] and 'outside' not in data['text']
         assert '10002' in data['text'] and 'start_line' in calls[0]['tools'][0]['function']['parameters']['properties']
-        actions = [('read_file', dict(path='big.txt', start_line=1))]
+        actions = [('read_file', dict(path='big.txt', start_line=1))] * 2
         run('read', [], 'InvalidToolCall')
         before = target.read_text()
         actions = [('read_file', dict(path='note.txt')), ('read_file', dict(path='note.txt', start_line=1, end_line=1)),
@@ -222,7 +227,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert files == [dict(path='c', text=documents['c']), dict(path='note.txt', text=target.read_text())]
         actions = [('read_files', dict(paths=['a', 'b', 'c']))]
         run('read', [], 'ToolLimit', budget=2, extra=batch)
-        actions = [('read_files', dict(paths=['a', 'a']))]
+        actions = [('read_files', dict(paths=['a', 'a']))] * 2
         run('read', [], 'InvalidToolCall', extra=batch)
         actions = [('read_files', dict(paths=['note.txt', 'missing.txt']))]
         partial = run('read', [True, True], extra=batch)
@@ -260,7 +265,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         interrupt_after = None
         snapshot = json.loads((root / 'interrupted.json').read_text())
         assert snapshot['outcomes'][0]['kind'] == 'stopped' and snapshot['outcomes'][0]['verification'] == 'passed'
-        assert snapshot['messages'] == calls[1]['messages']
+        assert calls[1]['messages'] == [guidance, *snapshot['messages']]
 
         def status_report(session, command='/status'):
             master, slave = pty.openpty()
@@ -288,7 +293,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert 'new_name' in api.read_text() and 'old_name' in consumer.read_text()
         partial = (root / 'repair.json').read_bytes()
         recorded = json.loads(partial)['messages']
-        assert recorded == calls[-1]['messages']
+        assert calls[-1]['messages'] == [guidance, *recorded]
         report = status_report('repair.json')
         assert len(calls) == 4 and (root / 'repair.json').read_bytes() == partial
         assert '已修改：api.py' in report and 'consumer.py' not in report, report
@@ -331,7 +336,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         actions = [reads[1], edits[1], test]
         resumed_trace = run('read,edit,command', [True] * 3, extra=repair)
         assert resumed_trace[-1]['verification'] == 'passed' and len(calls) == 4
-        assert calls[0]['messages'][:len(recorded)] == recorded
+        assert calls[0]['messages'][:len(recorded) + 1] == [guidance, *recorded]
         subprocess.run(['python3', '-B', 'consumer.py'], cwd=root, env=env, check=True)
         # Keep the last write per path and require the entire saved batch to match its request.
         actions = [('read_files', dict(paths=['api.py', 'consumer.py'])),

@@ -265,7 +265,8 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
         assert not actions and len(calls) == 4
         partial = session.read_bytes()
         saved = json.loads(partial)
-        assert saved['messages'] == calls[-1]['messages'] and saved['outcomes'][-1]['kind'] == 'stopped'
+        guidance, *transcript = calls[-1]['messages']
+        assert guidance['role'] == 'system' and saved['messages'] == transcript and saved['outcomes'][-1]['kind'] == 'stopped'
         assert saved['outcomes'][0]['task']['requests'] == len(calls), saved['outcomes'][0]['task']
         assert saved['outcomes'][0]['task']['operations'] == 3
         assert git('diff', '--name-only').splitlines() == ['api.py']
@@ -282,10 +283,11 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0),
             actions.extend([bridge, check, read('bridge.py'), bridge, read('client.py'), client, check])
             result = term.send('/continue --compact', *([True] * 7))
             assert not actions and len(calls) == 12, result
-            handoff, = calls[4]['messages']
+            assert calls[4]['messages'][0] == guidance
+            handoff, = calls[4]['messages'][1:]
             assert 'edit_file' in handoff['content'] and 'api.py' in handoff['content']
             for body in calls[4:]:
-                assert goal in body['messages'][0]['content'] and 'PRIVATE-BODY' not in str(body)
+                assert goal in next(m for m in body['messages'] if m['role'] == 'user')['content'] and 'PRIVATE-BODY' not in str(body)
             receipts = [json.loads(body['messages'][-1]['content']) for body in calls[5:]]
             assert receipts[0]['status'] == receipts[1]['status'] == 'failed', receipts[:2]
             assert '本轮读取' in receipts[0]['text'] and 'ImportError' in receipts[1]['text']

@@ -51,8 +51,9 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
 
     def run(*args, stdin='', code=0):
         calls.clear()
-        r = subprocess.run([cli, *args], cwd=root, env=env, input=stdin, encoding='utf-8',
+        r = subprocess.run([cli, *args], cwd=root, env=env, input=stdin.encode('utf-8'),
                            capture_output=True, timeout=8)
+        r.stdout, r.stderr = r.stdout.decode(), r.stderr.decode()
         assert r.returncode == code, (r.returncode, r.stderr)
         return r.stdout
 
@@ -135,7 +136,9 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
                 active.wait(timeout=4)
         interrupted = json.loads((root / 'interrupted.json').read_text())
         assert interrupted['outcomes'][0]['kind'] == 'stopped'
-        assert interrupted['messages'] == calls[1]['messages']
+        guidance, *transcript = calls[1]['messages']
+        assert guidance['role'] == 'system' and 'No further tools' in guidance['content']
+        assert 'tools' not in calls[1] and interrupted['messages'] == transcript
         if os.name == 'posix':
             master, slave = pty.openpty()
             try:
@@ -221,7 +224,9 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert [e['compacted_results'] for e in map(json.loads, trace.splitlines()) if e['type'] == 'request'] == [0, 1]
         excerpt = json.loads(calls[1]['messages'][-1]['content'])['text']
         assert excerpt.startswith('开头') and excerpt.endswith('结尾') and '省略' in excerpt
-        assert len(json.dumps(calls[1]['messages'], ensure_ascii=False, separators=(',', ':')).encode()) <= 32768
+        # The byte budget applies to the canonical transcript before protocol guidance.
+        assert calls[1]['messages'][0] == guidance
+        assert len(json.dumps(calls[1]['messages'][1:], ensure_ascii=False, separators=(',', ':')).encode()) <= 32768
         assert json.loads(json.loads((root / 'large.json').read_text())['messages'][2]['content'])['text'] == data
         print('PASS: short command, stdin, turn boundaries, recovery, zero budget and opt-in compaction')
     finally:

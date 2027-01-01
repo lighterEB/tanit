@@ -68,10 +68,11 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert '待办：补测试' in terminal('/reopen 3\n/brief') and not calls
         status = terminal('/status')
         assert '待办 1 项' in status and '保留约束' not in status and not calls
-        env['TANIT_MODEL'] = 'other'
+        endpoint = env['TANIT_ENDPOINT']
+        env['TANIT_ENDPOINT'] = endpoint.replace('127.0.0.1', 'localhost')
         send('--with-brief', code=1)
         assert not calls
-        env['TANIT_MODEL'] = 'fixture'
+        env['TANIT_ENDPOINT'] = endpoint
         send()
         assert calls[0]['messages'] == [{'role': 'user', 'content': '继续'}]
         data = json.loads(session.read_text())
@@ -80,7 +81,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         events = send('--with-brief', '--allow-read', 'sample.txt')
         assert len(calls) == 2 and events[1]['first'] == 2 and events[0]['brief_bytes'] > 0
         for body in calls:
-            text = body['messages'][0]['content']
+            text = next(m for m in body['messages'] if m['role'] == 'user')['content']
             assert text.count('保留约束') == 1 and '新摘要' in text and '待办：补测试' in text
             assert '旧历史' not in text and text.endswith('继续')
         saved = json.loads(session.read_text())

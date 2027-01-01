@@ -156,15 +156,21 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         assert 'tools' not in calls[-1]
         interact('/mcp connect', True)
         pid = int((root / 'pid').read_text())
-        interact('stall', True)
+        before = len(calls)
+        assert 'UnconfirmedOperation' in interact('stall', True)
         gone(pid)
-        assert 'tools' not in calls[-1] and json.loads(calls[-1]['messages'][-1]['content'])['status'] == 'failed'
+        assert len(calls) == before + 1
+        result = json.loads(json.loads(session.read_text())['messages'][-1]['content'])
+        assert result['status'] == 'failed' and result['uncertain']
         assert (root / 'received').read_text().splitlines() == ['ok', 'fail', 'stall']
         interact('/mcp connect', True)
         pid = int((root / 'pid').read_text())
-        interact('wrong-id', True)
+        before = len(calls)
+        assert 'UnconfirmedOperation' in interact('wrong-id', True)
         gone(pid)
-        assert json.loads(calls[-1]['messages'][-1]['content'])['status'] == 'failed'
+        assert len(calls) == before + 1
+        result = json.loads(json.loads(session.read_text())['messages'][-1]['content'])
+        assert result['status'] == 'failed' and result['uncertain']
         interact('/mcp connect', True)
         pid = int((root / 'pid').read_text())
         assert all('EXCLUDED' not in str(c) and 'ROLE' in str(c) and '目标目录' in str(c) for c in calls)

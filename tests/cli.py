@@ -104,8 +104,9 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         env['TANIT_PROTOCOL'] = protocol
         path = {'anthropic': 'messages', 'responses': 'responses', 'chat': 'chat/completions'}[protocol]
         env['TANIT_ENDPOINT'] = f'http://127.0.0.1:{server.server_port}/{gateway}/{path}'
-        r = subprocess.run([cli, *args], cwd=root, env=env, input='任务\n继续', encoding='utf-8',
+        r = subprocess.run([cli, *args], cwd=root, env=env, input='任务\n继续'.encode('utf-8'),
                            capture_output=True, timeout=8)
+        r.stdout, r.stderr = r.stdout.decode(), r.stderr.decode()
         assert r.returncode == (0 if ok else 1), (args, r.returncode, r.stderr)
         assert 'private-error-body' not in r.stdout + r.stderr
         assert 'local-test-key' not in r.stdout + r.stderr and 'private-file' not in str(calls)
