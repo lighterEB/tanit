@@ -422,7 +422,7 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     try std.testing.expectEqualStrings("第二条草稿", state.threads.items[1].draft.text());
 }
 
-test "sidebar searches clipped titles and message bodies" {
+test "search panel finds clipped titles and message bodies without changing drafts" {
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
@@ -436,7 +436,12 @@ test "sidebar searches clipped titles and message bodies" {
     var window: nanoui.ui.Tester = undefined;
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
     defer window.deinit();
-    state.search_visible = true;
+    thread.draft.set("draft");
+    window.settle(0.2);
+    try clickControl(&window, i18n.tr(.search_chats));
+    window.settle(0.2);
+    try std.testing.expect(window.hasText(i18n.tr(.search_folder)));
+    try clickControl(&window, i18n.tr(.chats));
     state.search.set("absent-token");
     window.settle(0.3);
     try std.testing.expect(window.hasText(i18n.tr(.no_chats)));
@@ -446,6 +451,10 @@ test "sidebar searches clipped titles and message bodies" {
     state.search.set("case-42");
     window.settle(0.3);
     try std.testing.expect(!window.hasText(i18n.tr(.no_chats)));
+    window.key(.enter);
+    window.settle(0.2);
+    try std.testing.expect(!state.search_visible);
+    try std.testing.expectEqualStrings("draft", thread.draft.text());
 }
 
 test "recovery bar appears only for resumable outcomes on the matching endpoint" {
@@ -492,15 +501,6 @@ test "recovery bar appears only for resumable outcomes on the matching endpoint"
     t.chat.origin = @splat(0);
     window.settle(0.1);
     try std.testing.expect(!window.hasText(i18n.text(.zh_cn, .resume_task)));
-}
-
-test "approval card renders scoped read, MCP and background process actions" {
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    const runtime = @import("runtime.zig");
-    const tools = @import("core/tools.zig");
-    const profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "m", "");
-    var chat: runtime.Chat = .{
     t.chat.origin = t.chat.destination();
     t.chat.outcomes.items[0].kind = .context_limit;
     window.settle(0.2);
@@ -512,6 +512,15 @@ test "approval card renders scoped read, MCP and background process actions" {
     try std.testing.expect(std.mem.find(u8, next.draft.text(), "任务") != null);
     try std.testing.expect(std.mem.find(u8, next.draft.text(), "半截回复") == null);
     try std.testing.expectEqualStrings("半截回复", t.chat.history.items[1].content);
+}
+
+test "approval card renders scoped read, MCP and background process actions" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const runtime = @import("runtime.zig");
+    const tools = @import("core/tools.zig");
+    const profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "m", "");
+    var chat: runtime.Chat = .{
         .allocator = a,
         .io = io,
         .config = profile.provider(),

@@ -9,6 +9,7 @@ const Files = @This();
 const Action = @import("git_action.zig");
 
 owner: ?usize = null,
+recent: [12]ui.TextBuffer = @splat(.{}),
 job: ?*Load = null,
 previous: ?*Load = null,
 filter: ui.TextBuffer = .{},
@@ -28,7 +29,7 @@ const search = @import("../core/search.zig");
 const instructions = @import("../core/instructions.zig");
 const View = enum { directory, file, filename, content, status, unstaged, staged, catalog, instruction };
 
-const Load = struct {
+pub const Load = struct {
     arena: std.heap.ArenaAllocator,
     io: std.Io,
     root: []const u8,
@@ -44,6 +45,7 @@ const Load = struct {
     stop: std.Io.Event = .unset,
     text: []const u8 = "",
     failure: ?anyerror = null,
+    remembered: bool = false,
 
     fn run(l: *Load) void {
         defer l.done.set(l.io);
@@ -80,7 +82,7 @@ const Load = struct {
         }
     }
 
-    fn destroy(l: *Load) void {
+    pub fn destroy(l: *Load) void {
         if (l.parent) |parent| parent.destroy();
         l.task.cancel(l.io);
         const a = l.arena.child_allocator;
@@ -91,6 +93,7 @@ const Load = struct {
 };
 
 pub fn deinit(s: *Files) void {
+    for (&s.recent) |*path| path.deinit();
     if (s.mutation) |action| action.destroy();
     s.git_error.deinit();
     if (s.previous) |l| l.destroy();
@@ -122,6 +125,17 @@ pub fn update(s: *Files, c: *ui.Context, id: usize, project: []const u8) void {
         if (!l.done.isSet()) {
             if (s.owner == null) l.stop.set(l.io);
             c.frameIn(0.05);
+        } else if (l.mode == .file and !l.remembered and l.failure == null and s.owner != null) {
+            l.remembered = true;
+            var pos = s.recent.len - 1;
+            for (&s.recent, 0..) |*path, i| {
+                if (std.mem.eql(u8, path.text(), l.path)) {
+                    pos = i;
+                    break;
+                }
+            }
+            while (pos > 0) : (pos -= 1) std.mem.swap(ui.TextBuffer, &s.recent[pos], &s.recent[pos - 1]);
+            s.recent[0].set(l.path);
         } else if (s.owner == null) {
             l.destroy();
             s.job = null;
@@ -138,6 +152,33 @@ pub fn openRoot(s: *Files, c: *ui.Context, id: usize, chat: *Chat, review: bool)
     s.owner = id;
     s.navigate(c, chat, "", if (review) .status else .directory);
     return true;
+}
+
+pub fn openPath(s: *Files, c: *ui.Context, id: usize, chat: *Chat, path: []const u8, filter: []const u8) bool {
+    if (chat.project.len == 0) return false;
+    s.navigate(c, chat, path, .file);
+    if (s.notice) |key| {
+        controls.notify(i18n.tr(key), .warning);
+        s.notice = null;
+        return false;
+    }
+    s.owner = id;
+    if (filter.len > 0) {
+        s.filter.set(filter);
+        s.show_filter = true;
+    }
+    return true;
+}
+
+pub fn load(chat: *Chat, path: []const u8, mode: View) !*Load {
+    const l = try chat.allocator.create(Load);
+    errdefer chat.allocator.destroy(l);
+    l.* = .{ .io = chat.io, .root = undefined, .path = undefined, .mode = mode, .system_root = chat.command_env.system_root, .arena = .init(chat.allocator) };
+    errdefer l.arena.deinit();
+    l.root = try l.arena.allocator().dupe(u8, chat.project);
+    l.path = try l.arena.allocator().dupe(u8, path);
+    l.task = try chat.io.concurrent(Load.run, .{l});
+    return l;
 }
 
 fn navigate(s: *Files, c: *ui.Context, chat: *Chat, path: []const u8, mode: View) void {
@@ -158,13 +199,7 @@ fn navigate(s: *Files, c: *ui.Context, chat: *Chat, path: []const u8, mode: View
 
 fn start(s: *Files, chat: *Chat, path: []const u8, mode: View) !void {
     if (s.job) |old| if (!old.done.isSet()) return error.Busy;
-    const l = try chat.allocator.create(Load);
-    errdefer chat.allocator.destroy(l);
-    l.* = .{ .io = chat.io, .root = undefined, .path = undefined, .mode = mode, .system_root = s.system_root, .arena = .init(chat.allocator) };
-    errdefer l.arena.deinit();
-    l.root = try l.arena.allocator().dupe(u8, chat.project);
-    l.path = try l.arena.allocator().dupe(u8, path);
-    l.task = try chat.io.concurrent(Load.run, .{l});
+    const l = try load(chat, path, mode);
     // Widgets built earlier this frame may still borrow old names and text.
     s.previous = s.job;
     // Keep just the expanded branch. A sibling navigation transfers the

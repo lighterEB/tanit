@@ -44,7 +44,7 @@ thread_menu_anchor: ?ui.Rect = null,
 thread_menu_confirm_delete: bool = false,
 show_archived: bool = false,
 workspaces_collapsed: bool = false,
-workspace_results_collapsed: bool = false,
+finder: @import("search_panel.zig") = .{},
 pending_thread_op: ?union(enum) { fork: Fork, archive: usize, delete: usize } = null,
 files: @import("files.zig") = .{},
 runtime_panel: @import("runtime_panel.zig") = .{},
@@ -76,6 +76,7 @@ const Thread = struct {
     archived: bool = false,
     page_end: ?usize = null,
     match_index: ?usize = null,
+    highlight_until: f64 = 0,
     locate: ?usize = null,
     turns: std.ArrayList(usize) = .empty,
     indexed: usize = 0,
@@ -85,13 +86,13 @@ const Thread = struct {
     show_requests: bool = false,
     launch_motion: ?struct { start: f64, y: f32 } = null,
 
-    fn title(t: *Thread) []const u8 {
+    pub fn title(t: *Thread) []const u8 {
         if (t.chat.history.items.len == 0) return i18n.tr(.untitled);
         var lines = std.mem.tokenizeAny(u8, t.chat.history.items[0].content, "\r\n");
         return std.mem.trim(u8, lines.next() orelse i18n.tr(.untitled), " \t");
     }
 
-    fn preview(c: *ui.Context, line: []const u8) []const u8 {
+    pub fn preview(c: *ui.Context, line: []const u8) []const u8 {
         // Bound shaping cost for pasted single-line messages, keeping identifying suffixes.
         if (line.len <= 128) return line;
         var end: usize = 96;
@@ -356,6 +357,7 @@ pub fn deinit(s: *Workbench) void {
     s.runtime_panel.deinit();
     s.files.deinit();
     s.threads.deinit(s.allocator);
+    s.finder.deinit();
     s.search.deinit();
     s.composer.deinit();
     s.settings.deinit(s.allocator);
@@ -407,11 +409,6 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
             if (c.size.w >= 820) s.collapsed = true;
             s.compact_menu = false;
         }
-        if (controls.iconButton(c, p, "magnifyingglass", i18n.tr(.search_chats), s.search_visible)) {
-            s.search_visible = !s.search_visible;
-            if (s.search_visible) s.search.focus() else s.search.clear();
-            c.changed = true;
-        }
         ui.div(c).grow().end();
     }
     {
@@ -430,23 +427,18 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
             s.createThread();
         }
     }
-    if (s.search_visible) {
-        const search = ui.div(c).row().itemsCenter().wFull().gap(6).px(8).h(29).rounded(7).bg(p.hover);
+    {
+        const search = ui.div(c).row().control().wFull().h(32).px(9).gap(9).itemsCenter().rounded(8);
         defer search.end();
-        @import("composer_icons.zig").Icon.search.draw(c, 13, p.hint);
-        const field = ui.textField(c, &s.search, .{ .bare = true, .size = 12, .width = .fill, .placeholder = i18n.tr(.search_chats) });
-        if (field.focused) _ = search.bg(c.theme.surface).border(p.ring);
-        if (field.focused and !s.compact_menu and controls.escape(c)) {
-            s.search.clear();
-            s.search_visible = false;
-            s.threads.items[s.active].draft.focus();
-            c.changed = true;
-        }
-        if (s.search.text().len > 0 and controls.iconButton(c, p, "xmark", i18n.tr(.clear_search), false)) {
-            s.search.clear();
-            s.search.focus();
-            c.changed = true;
-        }
+        c.addA11y(search.index, .button, i18n.tr(.search_chats), "", s.search_visible, true);
+        const hit = c.interact(search.index, .{ .focusable = true });
+        if (hit.hovered or hit.focus_visible or s.search_visible) _ = search.bg(p.hover);
+        if (hit.focus_visible) _ = search.border(p.ring);
+        @import("composer_icons.zig").Icon.search.draw(c, 15, p.hint);
+        ui.text(c, i18n.tr(.search_chats), .{ .size = 12.5, .weight = .medium, .color = p.hint });
+        ui.div(c).grow().end();
+        ui.text(c, if (mac) "⌘K" else "Ctrl+K", .{ .size = 10.5, .mono = true, .color = p.hint });
+        if (hit.clicked) s.openSearch(c);
     }
     {
         ui.scroll(c, .{ .width = .fill, .height = .fill, .grow = 1, .gap = 1 });
@@ -467,49 +459,33 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
 
 fn groups(s: *Workbench, c: *ui.Context) !void {
     const p = s.palette;
-    const query = std.mem.trim(u8, s.search.text(), " \t");
     const arena = c.alloc();
     var projects: std.array_hash_map.String(std.ArrayList(usize)) = .empty;
     var chats: std.ArrayList(usize) = .empty;
     var archived: std.ArrayList(usize) = .empty;
-    var remote_shown = false;
     for (s.projects.items.items) |entry| {
-        if (entry.source != .remote and std.ascii.findIgnoreCase(entry.name, query) != null) try projects.put(arena, entry.roots[0], .empty);
+        if (entry.source != .remote) try projects.put(arena, entry.roots[0], .empty);
     }
     var i = s.threads.items.len;
     while (i > 0) {
         i -= 1;
         const t = s.threads.items[i];
         const path = t.chat.project;
-        t.match_index = null;
-        if (query.len != 0) {
-            var pos = t.chat.history.items.len;
-            while (pos > 0) {
-                pos -= 1;
-                const msg = t.chat.history.items[pos];
-                if (msg.role != .tool and std.ascii.findIgnoreCase(msg.content, query) != null) {
-                    t.match_index = pos;
-                    break;
-                }
-            }
-        }
-        const matches = query.len == 0 or t.match_index != null;
         const sent = t.chat.history.items.len > 0;
         if (t.archived) {
-            if (sent and matches) try archived.append(arena, i);
+            if (sent) try archived.append(arena, i);
             continue;
         }
         if (path.len == 0) {
-            if (sent and matches) try chats.append(arena, i);
-        } else if ((sent and matches) or std.ascii.findIgnoreCase(std.fs.path.basename(path), query) != null) {
+            if (sent) try chats.append(arena, i);
+        } else {
             const primary = if (s.projects.findLocal(path)) |project| project.roots[0] else path;
             const entry = try projects.getOrPut(arena, primary);
             if (!entry.found_existing) entry.value_ptr.* = .empty;
             if (sent) try entry.value_ptr.append(arena, i);
         }
     }
-    if (query.len == 0) s.workspace_results_collapsed = false;
-    const folded = if (query.len == 0) &s.workspaces_collapsed else &s.workspace_results_collapsed;
+    const folded = &s.workspaces_collapsed;
     {
         const Icon = @import("composer_icons.zig").Icon;
         const head = ui.div(c).row().wFull().itemsCenter().pt(10).pb(3);
@@ -541,8 +517,7 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
     }
     if (!folded.*) {
         for (s.projects.items.items) |entry| {
-            if (entry.source != .remote or (std.ascii.findIgnoreCase(entry.name, query) == null and std.ascii.findIgnoreCase(entry.remote_host, query) == null)) continue;
-            remote_shown = true;
+            if (entry.source != .remote) continue;
             const remote = ui.div(c).column().wFull().px(6).py(4).gap(2);
             defer remote.end();
             ui.text(c, c.print("{s} · {s}", .{ entry.name, i18n.tr(.remote_offline) }), .{ .size = 12, .weight = .semibold, .wrap = true });
@@ -583,7 +558,7 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
                 s.newInProject(path);
                 return;
             }
-            if (!collapsed.value or query.len != 0) {
+            if (!collapsed.value) {
                 const children = ui.div(c).column().wFull().gap(1);
                 defer children.end();
                 for (group.items) |index| s.threadButton(c, index);
@@ -595,14 +570,14 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
         ui.text(c, i18n.tr(.chats), .{ .size = 12, .weight = .medium, .color = p.hint });
         section.end();
         for (chats.items) |index| s.threadButton(c, index);
-    } else if (query.len != 0 and !folded.* and !remote_shown and projects.count() == 0 and archived.items.len == 0) ui.text(c, i18n.tr(.no_chats), .{ .size = 12, .color = p.hint });
+    }
     if (archived.items.len != 0) {
         const header = ui.div(c).row().control().wFull().px(6).pt(10).pb(3).gap(5).itemsCenter().rounded(6);
         const hit = c.interact(header.index, .{ .focusable = true });
         c.addA11y(header.index, .button, i18n.tr(.archived_chats), "", s.show_archived, true);
         if (hit.hovered or hit.focus_visible) _ = header.bg(p.hover);
         const Icon = @import("composer_icons.zig").Icon;
-        (if (s.show_archived or query.len != 0) Icon.chevDown else Icon.chevRight).draw(c, 10, p.hint);
+        (if (s.show_archived) Icon.chevDown else Icon.chevRight).draw(c, 10, p.hint);
         ui.text(c, i18n.tr(.archived_chats), .{ .size = 11, .weight = .semibold, .color = p.hint });
         ui.text(c, c.print("{d}", .{archived.items.len}), .{ .size = 11, .color = p.hint });
         header.end();
@@ -610,10 +585,86 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
             s.show_archived = !s.show_archived;
             c.changed = true;
         }
-        if (s.show_archived or query.len != 0) {
+        if (s.show_archived) {
             for (archived.items) |index| s.threadButton(c, index);
         }
     }
+}
+
+fn selectThread(s: *Workbench, c: *ui.Context, index: usize, match: ?usize) void {
+    const t = s.threads.items[index];
+    const selected = index == s.active;
+    t.match_index = match;
+    t.highlight_until = c.time + 1.6;
+    s.active = index;
+    t.unread = false;
+    if (!selected) s.restoreModel();
+    if (t.match_index) |hit_index| {
+        const history = t.chat.history.items;
+        var last = history.len;
+        while (pageStart(history, last) > hit_index) last = pageStart(history, last);
+        t.page_end = if (last < history.len) last else null;
+        t.jump_to_latest = false;
+        t.descent = null;
+        t.locate = hit_index;
+        t.picked_turn = null;
+    }
+    t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
+    s.thread_menu_id = null;
+    s.thread_menu_confirm_delete = false;
+    s.compact_menu = false;
+    c.changed = true;
+}
+
+fn openSearch(s: *Workbench, c: *ui.Context) void {
+    s.compact_menu = false;
+    s.workspace.menu = false;
+    s.thread_menu_id = null;
+    s.composer.open = false;
+    s.search_visible = true;
+    s.finder.reset();
+    s.search.clear();
+    s.search.focus();
+    c.changed = true;
+}
+
+fn openFolder(s: *Workbench, c: *ui.Context) void {
+    const path = @import("project.zig").pick(&s.threads.items[s.active].chat) orelse return;
+    defer s.allocator.free(path);
+    s.newInProject(path);
+    c.changed = true;
+}
+
+fn searchOverlay(s: *Workbench, c: *ui.Context) void {
+    const current = s.threads.items[s.active];
+    s.switchWorkspace(current);
+    s.files.update(c, current.id, current.chat.project);
+    ui.key(c, "global-search");
+    const action = s.finder.draw(c, s.palette, &s.search, s.threads.items, s.active, &s.projects, &s.files) catch {
+        controls.report(i18n.tr(.no_memory), .{ .kind = .danger });
+        return;
+    } orelse return;
+    switch (action) {
+        .cancel => {},
+        .new => s.createThread(),
+        .folder => s.openFolder(c),
+        .chat => |hit| {
+            s.selectThread(c, hit.index, hit.message);
+            const t = s.threads.items[s.active];
+            s.switchWorkspace(t);
+            if (c.size.w < 820 or c.size.w - s.workspace.width - @as(f32, if (s.collapsed) 0 else 242) < 365) s.workspace.hidden = true;
+        },
+        .file => |hit| {
+            if (!s.files.openPath(c, current.id, &current.chat, hit.path, hit.filter)) return;
+            s.runtime_panel.owner = null;
+            s.workspace.activate(current.id, .files);
+        },
+    }
+    s.search_visible = false;
+    s.finder.stop();
+    s.search.clear();
+    s.threads.items[s.active].draft.focus();
+    c.changed = true;
 }
 
 fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
@@ -634,26 +685,7 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
     const show_more = menu_open or wrap_hovered or it.hovered or it.focus_visible;
     if (selected) _ = wrap.bg(s.palette.selection) else if (show_more) _ = wrap.bg(s.palette.hover);
     if (it.focus_visible) _ = wrap.border(s.palette.ring);
-    if (it.clicked) {
-        s.active = index;
-        t.unread = false;
-        if (!selected) s.restoreModel();
-        if (t.match_index) |hit_index| {
-            const history = t.chat.history.items;
-            var last = history.len;
-            while (pageStart(history, last) > hit_index) last = pageStart(history, last);
-            t.page_end = if (last < history.len) last else null;
-            t.jump_to_latest = false;
-            t.descent = null;
-            t.locate = hit_index;
-            t.picked_turn = null;
-        }
-        t.visited = std.Io.Timestamp.now(t.chat.io, .real).toMilliseconds();
-        s.thread_menu_id = null;
-        s.thread_menu_confirm_delete = false;
-        s.compact_menu = false;
-        c.changed = true;
-    }
+    if (it.clicked) s.selectThread(c, index, null);
     const name = ui.div(c).row().grow().clip();
     ui.text(c, title, .{ .size = 13, .weight = if (selected or t.unread) .medium else .regular, .color = if (selected or t.unread or show_more) c.theme.text else c.theme.muted, .truncate = .middle });
     name.end();
@@ -913,7 +945,12 @@ fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, 
     const user = m.role == .user;
     const block = ui.div(c).column().wFull().gap(3);
     defer block.end();
-    if (t.match_index == index and s.search.text().len != 0) _ = block.bg(s.palette.ring.alpha(0.07)).rounded(8);
+    if (t.match_index == index) {
+        if (c.time < t.highlight_until) {
+            _ = block.bg(s.palette.ring.alpha(0.07)).rounded(8);
+            c.frameIn(@floatCast(t.highlight_until - c.time));
+        } else t.match_index = null;
+    }
     if (user) {
         _ = block.itemsEnd();
         const bubble = ui.div(c).column().maxW(width * 0.84).rounded(14).px(14).py(9).bg(s.palette.bubble);
@@ -922,6 +959,13 @@ fn message(s: *Workbench, c: *ui.Context, t: *Thread, index: usize, width: f32, 
         if (m.image) |url| @import("composer_queue.zig").previewImage(c, url, width * 0.7);
         ui.text(c, m.content, .{ .wrap = true, .size = s.palette.reading_size, .line_height = s.palette.reading_size * 1.54 });
     } else {
+        // Older sessions could record a text-only tool attempt as a completed reply.
+        if (index > 0 and t.chat.history.items[index - 1].role == .tool and
+            std.mem.startsWith(u8, std.mem.trimStart(u8, m.content, " \t\r\n"), @import("../core/provider.zig").dsml_calls))
+        {
+            ui.text(c, i18n.tr(.unexecuted_call), .{ .size = 13, .color = c.theme.muted, .wrap = true });
+            return;
+        }
         replyBody(c, s.palette, m.content);
     }
     const minute = if (index < t.message_minutes.items.len) t.message_minutes.items[index] else null;
@@ -959,13 +1003,6 @@ fn toolActivity(c: *ui.Context, p: Palette, records: []const Message, index: usi
     if (m.tool_calls) |calls| {
         if (index + 1 < records.len and records[index + 1].role == .tool) {
             const result = records[index + 1];
-        // Older sessions could record a text-only tool attempt as a completed reply.
-        if (index > 0 and t.chat.history.items[index - 1].role == .tool and
-            std.mem.startsWith(u8, std.mem.trimStart(u8, m.content, " \t\r\n"), @import("../core/provider.zig").dsml_calls))
-        {
-            ui.text(c, i18n.tr(.unexecuted_call), .{ .size = 13, .color = c.theme.muted, .wrap = true });
-            return;
-        }
             if (calls.len == 1 and std.mem.eql(u8, calls[0].id, result.tool_call_id orelse "")) {
                 ui.key(c, c.print("step-{d}", .{index}));
                 step(c, p, m, result);
@@ -1602,7 +1639,7 @@ fn settingsUnderlay(s: *Workbench, c: *ui.Context) void {
     if (panel_width == available) return;
     const paper = ui.div(c).column().sizeFull().grow().itemsCenter().bg(c.theme.surface).clip();
     defer paper.end();
-    const header = ui.div(c).row().wFull().h(43).pl(if (hidden and @import("builtin").os.tag == .macos) 76 else 12).itemsCenter().gap(8);
+    const header = ui.div(c).row().wFull().h(c.title_bar_height).pl(if (hidden and @import("builtin").os.tag == .macos) 76 else 12).itemsCenter().gap(8);
     if (hidden) {
         const icon = ui.div(c).size(26, 26).center();
         ui.icon(c, "sidebar.left", .{ .size = 14, .color = c.theme.muted });
@@ -1644,13 +1681,15 @@ pub fn afterFrame(ptr: *anyopaque, c: *ui.Context) void {
         dock.close(window);
         return;
     }
-    const obscured = s.settings.visible or s.project_form.visible or s.workspace.menu or s.composer.open or s.compact_menu or s.thread_menu_id != null or s.workspace.hidden or s.workspace.active != .browser;
+    const obscured = s.search_visible or s.settings.visible or s.project_form.visible or s.workspace.menu or s.composer.open or s.compact_menu or s.thread_menu_id != null or s.workspace.hidden or s.workspace.active != .browser;
     dock.place(if (!obscured and dock.slot != null) c.rects.get(dock.slot.?) else null);
 }
 
 pub fn view(s: *Workbench, c: *ui.Context) void {
     s.browser_dock.slot = null;
     i18n.select(s.language.resolve(s.system_locale));
+    // Keep native caption controls and workbench content on the same center.
+    c.title_bar_height = 44;
     const previous_scope = s.notifications.bind(s.allocator);
     defer Notifications.restore(previous_scope);
     s.applyPendingThreadOp();
@@ -1691,6 +1730,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     } else if (s.storage_warning) |key| {
         controls.report(i18n.tr(key), .{ .kind = .warning, .duration = 0 });
     }
+    s.finder.reap(c);
     s.settings.poll(s, c);
     defer controls.deliver(&s.settings.notice, if (s.settings.failed) .danger else .success);
     s.composer.catalog = &s.settings.catalog;
@@ -1714,7 +1754,6 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         const before = s.projects.items.items.len;
         if (s.project_form.draw(c, p, &target.chat, &s.projects)) |root| {
             s.workspaces_collapsed = false;
-            s.workspace_results_collapsed = false;
             s.newInProject(root);
         }
         if (s.projects.items.items.len > before) s.notify(i18n.tr(.project_created), .{ .kind = .success });
@@ -1729,7 +1768,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         s.composer.request_settings = false;
         s.settings.show(.appearance);
     }
-    if (!s.settings.visible and (s.composer.configure or c.shortcut(.{ .key = ',', .cmd = true }) or c.shortcut(.{ .key = ',', .ctrl = true }))) {
+    if (!s.search_visible and !s.settings.visible and (s.composer.configure or c.shortcut(.{ .key = ',', .cmd = true }) or c.shortcut(.{ .key = ',', .ctrl = true }))) {
         const configure = s.composer.configure;
         s.composer.configure = false;
         s.composer.open = false;
@@ -1751,14 +1790,16 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         ui.key(c, "settings");
         return s.settings.view(c, s);
     }
+    if (!s.composer.open and s.thread_menu_id == null) {
+        if (!s.search_visible and c.shortcut((ui.Shortcut{ .cmd = true, .key = 'k' }).native())) s.openSearch(c);
+        if (s.search_visible) {
+            defer s.settingsUnderlay(c);
+            return s.searchOverlay(c);
+        }
+        if (c.shortcut((ui.Shortcut{ .cmd = true, .key = 'o' }).native())) s.openFolder(c);
+    }
     if (!s.composer.open and (c.shortcut(.{ .key = 'n', .cmd = true }) or c.shortcut(.{ .key = 'n', .ctrl = true }))) {
         s.createThread();
-        c.changed = true;
-    }
-    if (!s.composer.open and s.thread_menu_id == null and c.shortcut((ui.Shortcut{ .cmd = true, .key = 'k' }).native())) {
-        if (c.size.w < 820) s.compact_menu = true else s.collapsed = false;
-        s.search_visible = true;
-        s.search.focus();
         c.changed = true;
     }
     const wide = c.size.w >= 820;
@@ -1831,7 +1872,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     const inline_status = current.page_end == null and current.chat.job != null and !current.chat.stopping() and current.runtime.pendingApproval() == null;
     const header_status = !inline_status and room >= 510 and current.runtime.isRunning(&current.chat) and current.chat.failure == null and !current.chat.changedEndpoint();
     {
-        const header = ui.div(c).row().wFull().h(43).pl(left).pr(right).itemsCenter().gap(8).windowDrag();
+        const header = ui.div(c).row().wFull().h(c.title_bar_height).pl(left).pr(right).itemsCenter().gap(8).windowDrag();
         defer header.end();
         if (rail == 0) {
             if (controls.iconButton(c, p, "sidebar.left", i18n.tr(.expand_sidebar), false)) {

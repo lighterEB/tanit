@@ -60,7 +60,7 @@ Palette pairs cold white moonstone paper with graphite actions in light mode, an
 
 ## Spatial Architecture
 
-- **Left sidebar (`236px`):** Window controls, collapse toggle, brand header, **新建对话**, search filter, grouped conversation list, and bottom **设置** plus quick light/dark toggle. Becomes an overlay drawer below `800px`. When collapsed, macOS traffic lights remain visible at the top-left of the primary paper.
+- **Left sidebar (`236px`):** Window controls, collapse toggle, brand header, **新建对话**, search entry, grouped conversation list, and bottom **设置** plus quick light/dark toggle. Becomes an overlay drawer below `800px`. When collapsed, macOS traffic lights remain visible at the top-left of the primary paper.
   - Search the full first nonempty line, not just its preview. Preserve both ends of long titles and model IDs when space is limited.
 - **Center conversation paper:**
   - **`44px` clean header:** Displays only the thread title (plus traffic lights and expand toggle when the sidebar is collapsed) and a restrained workspace/branch pill. Conversation actions live in the sidebar menu. Keep the workspace toggle at the right edge.

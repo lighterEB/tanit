@@ -18,9 +18,11 @@ test "macOS keeps the I-beam while moving inside an editor and releases it on ex
     defer window.deinit();
     window.settle(1);
     const c = &window.ctx;
-    state.search_visible = true;
-    window.settle(0.2);
     for ([_]*nanoui.ui.TextBuffer{ &state.threads.items[0].draft, &state.search }) |buffer| {
+        if (buffer == &state.search) {
+            try clickControl(&window, i18n.tr(.search_chats));
+            window.settle(0.2);
+        }
         const field = c.rects.get(buffer.last_id) orelse return error.MissingInput;
         window.moveTo(field.x + 4, field.y + field.h / 2);
         const hot = c.hot;
@@ -30,7 +32,7 @@ test "macOS keeps the I-beam while moving inside an editor and releases it on ex
         c.updateHot();
         if (hot != c.hot or c.wants_moves) window.frame() else c.cursor_text = c.pointerOverText();
         try std.testing.expect(c.cursor == .text or (c.cursor == null and c.cursor_text));
-        window.moveTo(900, 130);
+        window.moveTo(12, 130);
         try std.testing.expect(c.cursor != .text and !c.cursor_text);
     }
 }
