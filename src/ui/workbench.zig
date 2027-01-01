@@ -10,6 +10,7 @@ const Notifications = @import("notifications.zig");
 const message_actions = @import("message_actions.zig");
 const Fork = struct { id: usize, end: ?usize = null, action: message_actions.Action = .branch };
 const Workspace = @import("workspace_panel.zig");
+const Board = @import("session_board.zig");
 
 window: ?*@import("nanoui").Window = null,
 browser_dock: @import("browser.zig") = .{},
@@ -57,6 +58,7 @@ const Thread = struct {
     runtime: runtime.Controller,
     console: @import("console.zig") = .{},
     saved_workspace: Workspace = .{},
+    board: Board = .{},
     saved_files: @import("files.zig") = .{},
     saved_panel: @import("runtime_panel.zig") = .{},
     draft: ui.TextBuffer = .{},
@@ -625,7 +627,7 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
     c.addA11y(row.index, .button, title, detail, selected, true);
     const it = c.interact(row.index, .{ .focusable = true });
     const show_more = menu_open or wrap_hovered or it.hovered or it.focus_visible;
-    if (selected) _ = wrap.bg(s.palette.selection);
+    if (selected) _ = wrap.bg(s.palette.selection) else if (show_more) _ = wrap.bg(s.palette.hover);
     if (it.focus_visible) _ = wrap.border(s.palette.ring);
     if (it.clicked) {
         s.active = index;
@@ -650,17 +652,24 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
     const name = ui.div(c).row().grow().clip();
     ui.text(c, title, .{ .size = 13, .weight = if (selected or t.unread) .medium else .regular, .color = if (selected or t.unread or show_more) c.theme.text else c.theme.muted, .truncate = .middle });
     name.end();
-    if (t.runtime.pendingApproval() != null) {
-        controls.badge(c, i18n.tr(.pending_approval), s.palette.ring.alpha(0.14), s.palette.ring, null);
-    } else if (running) {
-        dot(c, s.palette.ring);
-    } else if (failed) {
-        ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
+    if (detail.len != 0) {
+        const mark = ui.div(c).row().itemsCenter().tooltip(detail, .{});
+        defer mark.end();
+        if (t.runtime.pendingApproval() != null) {
+            controls.badge(c, i18n.tr(.pending_approval), s.palette.warning_bg, s.palette.warning, null);
+        } else if (running) {
+            controls.badge(c, i18n.tr(if (t.chat.stopping()) .stopping else .running), s.palette.inset, c.theme.text, null);
+        } else if (failed) {
+            ui.icon(c, "exclamationmark.triangle", .{ .size = 12, .color = c.theme.danger });
+        } else if (t.unread) {
+            dot(c, s.palette.ring);
+        }
     }
     row.end();
     const more = ui.div(c).size(22, 22).center().control().rounded(5).opacity(if (show_more) 1 else 0).tooltip(i18n.tr(.thread_actions), .{});
     const mit = c.interact(more.index, .{ .focusable = true });
     c.addA11y(more.index, .button, i18n.tr(.thread_actions), title, menu_open, true);
+    if (mit.focus_visible) _ = more.opacity(1).border(s.palette.ring);
     if (mit.hovered or mit.focus_visible or menu_open) _ = more.bg(s.palette.active);
     @import("composer_icons.zig").Icon.ellipsis.draw(c, 13, if (mit.hovered or menu_open) c.theme.text else c.theme.muted);
     more.end();
@@ -974,8 +983,10 @@ fn elapsedRow(c: *ui.Context, p: Palette, outcome: Chat.Outcome, records: []cons
     const group = ui.div(c).column().wFull().gap(5);
     defer group.end();
     const row = ui.div(c).row().h(26).itemsCenter().gap(7).control().rounded(4);
-    const state = c.state(struct { open: bool = false }, "elapsed");
-    c.addA11y(row.index, .button, label, "", state.open, true);
+    const state = c.state(struct { open: bool = false, issues: ?usize = null }, "elapsed");
+    if (state.issues == null) state.issues = Board.toolIssues(c, records);
+    const warning = if (state.issues.? > 0) i18n.fmt(c, .tool_issues, .{state.issues.?}) else "";
+    c.addA11y(row.index, .button, label, warning, state.open, true);
     const hit = c.interact(row.index, .{ .focusable = true });
     if (hit.clicked) {
         state.open = !state.open;
@@ -984,6 +995,7 @@ fn elapsedRow(c: *ui.Context, p: Palette, outcome: Chat.Outcome, records: []cons
     if (hit.focus_visible) _ = row.border(p.ring);
     const color = if (hit.hovered or state.open) c.theme.muted else p.hint;
     ui.text(c, label, .{ .size = 14, .color = color });
+    if (warning.len > 0) ui.text(c, warning, .{ .size = 12, .color = p.warning });
     ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = color });
     row.end();
     if (state.open) {
@@ -1011,6 +1023,7 @@ fn activityRow(c: *ui.Context, p: Palette, icon: []const u8, title: []const u8, 
         c.changed = true;
     }
     if (hit.hovered or hit.focus_visible) _ = row.bg(p.hover);
+    if (hit.focus_visible) _ = row.border(p.ring);
     if (!busy) ui.icon(c, icon, .{ .size = 13, .color = c.theme.muted });
     if (busy) shimmer(c, title) else ui.text(c, title, .{ .size = 13, .color = if (hit.hovered or state.open) c.theme.text else c.theme.muted, .truncate = .middle });
     const subject = ui.div(c).row().grow().clip();
@@ -1317,6 +1330,14 @@ fn openTab(s: *Workbench, c: *ui.Context, t: *Thread, tab: Workspace.Tab, subtab
             s.files.owner = null;
             s.runtime_panel.owner = t.id;
         },
+        .board => {
+            if (s.runtime_panel.busy()) {
+                controls.report(i18n.tr(.read_pending), .{ .kind = .warning });
+                return;
+            }
+            s.files.owner = null;
+            s.runtime_panel.owner = null;
+        },
         .workflow, .jobs, .review => {
             if (s.runtime_panel.busy()) return;
             s.files.owner = null;
@@ -1354,6 +1375,25 @@ fn workspaceView(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, full: bo
     controls.divider(c, p);
     if (s.workspace.active == null) {
         if (Workspace.launcher(c, p, bound)) |tab| s.openTab(c, t, tab, null);
+        return;
+    } else if (s.workspace.active == .board) {
+        const action = t.board.draw(c, p, &t.chat, &t.runtime, status(&t.chat, &t.runtime, c), s.runtime_panel.busy()) orelse return;
+        c.changed = true;
+        switch (action) {
+            .back => s.toggleWorkspace(t),
+            .files => s.openTab(c, t, .files, null),
+            .review => s.openTab(c, t, .review, null),
+            .path => |path| {
+                s.workspace.activate(t.id, .review);
+                s.runtime_panel.inspectPath(c, t.id, &t.chat, &t.runtime, path);
+            },
+            .output => |id| {
+                t.console.local = false;
+                s.openTab(c, t, .jobs, null);
+                s.runtime_panel.showOutput(c, &t.chat, &t.runtime, id);
+            },
+        }
+        return;
     } else if (s.workspace.active == .browser) {
         s.runtime_panel.browser(c, p, &s.browser_dock, s.window);
     } else if (s.runtime_panel.owner == t.id) {
@@ -1423,12 +1463,7 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) void {
         if (web_call) if (parsed) |value| {
             if (value.status == .failed) state.reason = webFailure(value);
         };
-        state.status = if (parsed) |value| switch (value.status) {
-            .success => .success,
-            .failed => .failure,
-            .denied => .denied,
-            .canceled => .interrupted,
-        } else .invalid_record;
+        state.status = Board.toolStatus(parsed);
     }
     // activityRow can grow NanoUI's state map and invalidate the entry pointer.
     const outcome = state.*;
@@ -1485,16 +1520,7 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) void {
 
 fn writtenFiles(s: *Workbench, c: *ui.Context, t: *Thread, turn_start: usize, records: []const Message) void {
     const p = s.palette;
-    var paths: std.StringArrayHashMapUnmanaged(usize) = .empty;
-    var i: usize = 0;
-    while (i + 1 < records.len) : (i += 1) {
-        const write = @import("../runtime/recovery.zig").recordedWrite(c.alloc(), records[i], records[i + 1]) catch continue;
-        if (write) |req| {
-            const entry = paths.getOrPut(c.alloc(), req.path) catch break;
-            if (!entry.found_existing) entry.value_ptr.* = 0;
-            entry.value_ptr.* += 1;
-        }
-    }
+    const paths = Board.recordedWrites(c, records);
     if (paths.count() > 0) {
         ui.key(c, c.print("files-{d}", .{turn_start}));
         const files = ui.div(c).column().wFull().p(10).gap(3).rounded(9).bg(p.bubble).border(p.divider);
@@ -2007,15 +2033,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             outcome_index += 1;
             if (!final_reply) elapsedRow(c, p, outcome, history[activity_start..outcome.end]);
             activity_start = outcome.end;
-            const reason: []const u8 = switch (outcome.kind) {
-                .complete => continue,
-                .stopped => i18n.tr(.turn_stopped),
-                .truncated => i18n.tr(.turn_truncated),
-                .denied => i18n.tr(.turn_denied),
-                .tool_limit => i18n.tr(.turn_limit),
-                .context_limit => i18n.tr(.context_limit),
-                .failed => if (outcome.http_status == 0) i18n.tr(.turn_failed) else i18n.fmt(c, .turn_http, .{outcome.http_status}),
-            };
+            const reason = Board.turnReason(c, outcome) orelse continue;
             const row = ui.div(c).row().itemsCenter().gap(6);
             defer row.end();
             ui.icon(c, if (outcome.kind == .failed) "xmark.octagon" else "info.circle", .{

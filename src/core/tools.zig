@@ -232,6 +232,7 @@ pub const Request = struct {
 };
 
 pub const Result = struct {
+    uncertain: ?bool = null,
     web_failure: ?@import("web.zig").Failure = null,
     status: enum { success, failed, denied, canceled },
     text: []const u8,

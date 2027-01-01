@@ -52,6 +52,21 @@ pub fn badge(c: *ui.Context, label: []const u8, bg: ui.Color, fg: ui.Color, bord
     ui.text(c, label, .{ .size = 11, .weight = .medium, .color = fg });
 }
 
+pub fn disclosure(c: *ui.Context, p: Palette, title: []const u8, open: bool) bool {
+    const row = ui.div(c).row().control().itemsCenter().h(26).gap(5).px(5).rounded(6);
+    defer row.end();
+    const hit = c.interact(row.index, .{ .focusable = true });
+    c.addA11y(row.index, .button, title, "", open, true);
+    if (hit.hovered) _ = row.bg(p.hover);
+    if (hit.focus_visible) _ = row.border(p.ring);
+    const Icon = @import("composer_icons.zig").Icon;
+    const glyph: Icon = if (open) .chevDown else .chevRight;
+    glyph.draw(c, 11, p.hint);
+    ui.text(c, title, .{ .size = 12, .weight = .semibold, .color = c.theme.muted });
+    if (hit.clicked) c.changed = true;
+    return hit.clicked;
+}
+
 pub fn iconButton(c: *ui.Context, p: Palette, icon: []const u8, label: []const u8, active: bool) bool {
     const button = ui.div(c).control().size(28, 28).center().rounded(7).tooltip(label, .{});
     defer button.end();

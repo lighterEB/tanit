@@ -139,6 +139,7 @@ pub fn previewImage(c: *ui.Context, url: []const u8, width: f32) void {
 pub const Extras = struct {
     pending: std.ArrayList([]const u8) = .empty,
     paused: bool = false,
+    expanded: bool = false,
     queue_settings: u64 = 0,
 
     history_cursor: ?usize = null,
@@ -156,6 +157,7 @@ pub const Extras = struct {
     pub fn enqueue(e: *Extras, chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8, text: []const u8) !void {
         const a = chat.allocator;
         if (e.pending.items.len == 0) {
+            e.expanded = false;
             e.queue_settings = settings(chat, ctrl, model);
             e.paused = false;
         } else if (e.queue_settings != settings(chat, ctrl, model)) e.paused = true;
@@ -300,6 +302,41 @@ pub const Extras = struct {
         return out.items;
     }
 
+    fn followUps(e: *Extras, c: *ui.Context, p: Palette, chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8) void {
+        const controls = @import("controls.zig");
+        const items = e.pending.items;
+        const head = ui.div(c).row().wFull().itemsCenter().gap(6);
+        const count = i18n.fmt(c, .queue_count, .{items.len});
+        if (controls.disclosure(c, p, count, e.expanded)) e.expanded = !e.expanded;
+        const preview = ui.div(c).row().grow().clip();
+        if (!e.expanded) ui.text(c, c.print("{s}", .{items[0]}), .{ .size = 12, .truncate = .middle });
+        preview.end();
+        const resume_queue = e.paused and !ctrl.isRunning(chat) and ui.button(c, i18n.tr(.queue_resume), .{ .size = 12, .variant = .ghost }).clicked;
+        var cancel: ?usize = if (!e.expanded and controls.iconButton(c, p, "xmark", i18n.tr(.queue_remove), false)) 0 else null;
+        head.end();
+        if (e.expanded) {
+            _ = ui.scrollBox(c, .{ .width = .fill, .height = .{ .px = if (c.size.h < 560) 62 else 104 }, .gap = 4 }, "follow-ups");
+            defer ui.end(c);
+            for (items, 0..) |item, i| {
+                ui.keyInt(c, @intFromPtr(item.ptr));
+                const line = ui.div(c).row().wFull().itemsCenter().gap(6).pr(8);
+                defer line.end();
+                const body = ui.div(c).column().grow().clip();
+                ui.text(c, c.print("{s}", .{item}), .{ .size = 12, .wrap = true });
+                body.end();
+                if (controls.iconButton(c, p, "xmark", i18n.fmt(c, .queue_remove_at, .{i + 1}), false)) cancel = i;
+            }
+        }
+        if (cancel) |i| {
+            chat.allocator.free(e.pending.orderedRemove(i));
+        } else if (resume_queue) {
+            e.paused = false;
+            e.queue_settings = settings(chat, ctrl, model);
+            e.sendNext(chat, ctrl, model);
+            c.changed = true;
+        }
+    }
+
     pub fn chips(e: *Extras, c: *ui.Context, p: Palette, chat: *runtime.Chat, ctrl: *runtime.Controller, model: []const u8, width: f32) void {
         if (e.image_url) |url| {
             const row = ui.div(c).row().wFull().itemsCenter().gap(6);
@@ -312,24 +349,7 @@ pub const Extras = struct {
                 c.changed = true;
             }
         }
-        if (e.pending.items.len != 0) {
-            const row = ui.div(c).row().wFull().itemsCenter().gap(6);
-            defer row.end();
-            ui.text(c, i18n.fmt(c, .queue_count, .{e.pending.items.len}), .{ .size = 11.5, .color = p.hint });
-            const label = ui.div(c).row().grow().clip();
-            ui.text(c, c.print("{s}", .{e.pending.items[0]}), .{ .size = 12, .truncate = .ellipsis });
-            label.end();
-            if (e.paused and !ctrl.isRunning(chat) and ui.button(c, i18n.tr(.queue_resume), .{ .size = 12, .variant = .ghost }).clicked) {
-                e.paused = false;
-                e.queue_settings = settings(chat, ctrl, model);
-                e.sendNext(chat, ctrl, model);
-                c.changed = true;
-            }
-            if (@import("controls.zig").iconButton(c, p, "xmark", i18n.tr(.queue_remove), false) and e.pending.items.len != 0) {
-                chat.allocator.free(e.pending.orderedRemove(0));
-                c.changed = true;
-            }
-        }
+        if (e.pending.items.len != 0) e.followUps(c, p, chat, ctrl, model);
         const queue = &ctrl.skills.queue;
         const running = ctrl.isRunning(chat);
         if (e.attachments.items.len == 0 and (queue.items.len == 0 or running)) return;

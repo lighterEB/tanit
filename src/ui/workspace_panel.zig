@@ -6,7 +6,7 @@ const i18n = @import("../i18n.zig");
 const Palette = @import("theme.zig").Palette;
 const Panel = @This();
 
-pub const Tab = enum { review, files, git, jobs, browser, workflow };
+pub const Tab = enum { review, files, git, jobs, browser, workflow, board };
 const Icon = @import("composer_icons.zig").Icon;
 const Entry = struct { tab: Tab, label: i18n.Key, icon: Icon, description: i18n.Key };
 const entries = [_]Entry{
@@ -16,6 +16,7 @@ const entries = [_]Entry{
     .{ .tab = .jobs, .label = .ws_terminal, .icon = .terminal, .description = .ws_terminal_hint },
     .{ .tab = .browser, .label = .ws_browser, .icon = .globe, .description = .ws_browser_hint },
     .{ .tab = .workflow, .label = .workflow, .icon = .bot, .description = .workflow_hint },
+    .{ .tab = .board, .label = .board, .icon = .plan, .description = .board_hint },
 };
 
 owner: ?usize = null,
@@ -61,7 +62,7 @@ pub fn titleFor(tab: Tab) []const u8 {
 }
 
 fn availableTab(tab: Tab, bound: bool) bool {
-    return bound or tab == .jobs or tab == .browser or tab == .workflow;
+    return bound or tab == .jobs or tab == .browser or tab == .workflow or tab == .board;
 }
 
 pub fn divider(s: *Panel, c: *ui.Context, p: Palette, available: f32) void {
@@ -90,7 +91,7 @@ pub fn bar(s: *Panel, c: *ui.Context, p: Palette, width: f32, full: bool, bound:
     var ended = false;
     defer if (!ended) strip.end();
     const ordered = s.order[0..s.tabs.count()];
-    for (ordered) |id| {
+    for (ordered, 0..) |id, index| {
         const entry = entries[@backingInt(id)];
         const active = id == s.active;
         ui.keyInt(c, @backingInt(entry.tab));
@@ -123,6 +124,7 @@ pub fn bar(s: *Panel, c: *ui.Context, p: Palette, width: f32, full: bool, bound:
         const x = ui.div(c).size(16, 16).center().control().rounded(4);
         const dismiss = c.interact(x.index, .{ .focusable = true });
         c.addA11y(x.index, .button, i18n.tr(.close), title, false, true);
+        if (dismiss.focus_visible) _ = x.border(p.ring);
         if (dismiss.hovered or dismiss.focus_visible) _ = x.bg(p.hover);
         Icon.x.draw(c, 11, p.hint);
         x.end();
@@ -134,7 +136,7 @@ pub fn bar(s: *Panel, c: *ui.Context, p: Palette, width: f32, full: bool, bound:
             }
             if (ordered.len == 1) return .empty;
             s.closing = id;
-            return .{ .select = if (ordered[0] == id) ordered[1] else ordered[0] };
+            return .{ .select = if (index + 1 < ordered.len) ordered[index + 1] else ordered[index - 1] };
         }
     }
     strip.end();

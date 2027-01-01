@@ -99,6 +99,10 @@ Sending the first message smoothly transitions the composer to a bottom-docked c
 
 ## Workspace Panels and Standalone Settings
 
+- **Board (看板)** opens from the workspace launcher or tab chooser. Keep the current approval request above the scrollable sections and route review back to the original conversation. Show the project folder, latest turn, background task output links and recorded writes only when available. Section folding belongs to the conversation. A recorded write describes an action in history, not the current Git diff.
+- **Queued follow-ups** expand from the composer count. Removing a message preserves the order of the remaining messages, the draft and any pause. Resuming is a separate action.
+- **Tool activity** shows a count of failed, denied, canceled, uncertain or unreadable results beside the elapsed time. Inspect the expanded steps for the individual outcomes.
+
 - **Launcher (`+`):** Minimal centered stack of five cards (**审阅**, **文件管理器**, **终端**, **Git**, **浏览器**) without shortcut clutter.
 - **Review (**审阅**):** Toggle between **本轮改动** and **全部未提交**, view line diffs, mark files reviewed, and click any diff line to open an inline comment box (`⌘Enter` or **发给 Tanit**) that feeds `@path:line` straight back into the conversation.
 - **Files and lightweight editor (**文件管理器**):** Collapsible directory tree paired with a monospace line-numbered editor and save action in one panel.

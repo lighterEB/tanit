@@ -190,6 +190,18 @@ test "reading older turns across a resize preserves the draft and allows returni
     try window.init(a, .init(&state, Workbench.view), .{ .width = 1100, .height = 720 });
     defer window.deinit();
     window.settle(1);
+    for ([_][]const u8{ "first", "remove me", "last" }) |text| try t.extras.enqueue(&t.chat, &t.runtime, "fixture", text);
+    t.extras.paused = true;
+    window.settle(0.2);
+    try clickControl(&window, i18n.fmt(&window.ctx, .queue_count, .{@as(usize, 3)}));
+    window.settle(0.2);
+    try clickControl(&window, i18n.fmt(&window.ctx, .queue_remove_at, .{@as(usize, 2)}));
+    window.settle(0.2);
+    try std.testing.expect(t.extras.paused and t.extras.pending.items.len == 2);
+    try std.testing.expectEqualStrings("first", t.extras.pending.items[0]);
+    try std.testing.expectEqualStrings("last", t.extras.pending.items[1]);
+    try clickControl(&window, i18n.fmt(&window.ctx, .queue_count, .{@as(usize, 2)}));
+    window.settle(0.2);
     try std.testing.expect(window.hasText("回复 53") and !window.hasText("回复 1"));
     try window.clickText(i18n.tr(.earlier));
     window.settle(0.2);
@@ -294,6 +306,7 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
         .command_env = .{ .home = root },
         .settings = .{ .catalog = .{ .active = profile }, .path = "" },
     };
+    state.language = .zh_cn;
     defer state.deinit();
     try state.start(.{ .allocator = a, .io = io, .config = profile.provider(), .project = try a.dupe(u8, root) });
     state.threads.items[0].draft.set("保留草稿");
@@ -307,6 +320,14 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     window.drag(678, 250, 760, 250);
     window.settle(0.1);
     try std.testing.expect(state.workspace.width < 480 and state.workspace.width >= 320);
+    try clickControl(&window, i18n.tr(.board));
+    window.settle(0.2);
+    try std.testing.expect(window.hasText(root));
+    try clickControl(&window, i18n.tr(.board_project));
+    window.settle(0.2);
+    try std.testing.expect(!window.hasText(root));
+    try clickControl(&window, i18n.tr(.workspace_tools));
+    window.settle(0.2);
     try window.clickText(i18n.tr(.ws_browser));
     window.settle(0.2);
     try std.testing.expect(state.workspace.active == .browser);
@@ -450,6 +471,7 @@ test "unbound chats can open the right sidebar and launch browser without a proj
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
+    state.language = .en;
     defer state.deinit();
     try state.start(.{ .allocator = a, .io = std.testing.io, .config = profile.provider() });
     var window: nanoui.ui.Tester = undefined;
@@ -463,6 +485,27 @@ test "unbound chats can open the right sidebar and launch browser without a proj
     try window.clickText(i18n.tr(.ws_browser));
     window.settle(0.3);
     try std.testing.expect(state.workspace.active == .browser);
+    window.resize(600, 480);
+    window.settle(0.2);
+    try clickControl(&window, i18n.tr(.workspace_tools));
+    window.settle(0.2);
+    try clickControl(&window, i18n.tr(.board));
+    window.settle(0.2);
+    try std.testing.expect(window.hasText(i18n.tr(.board_empty)) and !window.hasText(i18n.tr(.board_project)));
+    // Closing the active middle tab should leave the neighboring jobs view visible.
+    try clickControl(&window, i18n.tr(.workspace_tools));
+    window.settle(0.2);
+    try clickControl(&window, i18n.tr(.ws_terminal));
+    window.settle(0.2);
+    try clickControl(&window, i18n.tr(.board));
+    window.settle(0.2);
+    for (window.ctx.a11y_items.items) |item| {
+        if (!std.mem.eql(u8, item.label, i18n.tr(.close)) or !std.mem.eql(u8, item.value, i18n.tr(.board))) continue;
+        window.ctx.a11yPress(item.id);
+        break;
+    } else return error.MissingBoardClose;
+    window.settle(0.2);
+    try std.testing.expect(window.hasText(i18n.tr(.allow_jobs)) and !window.hasText(i18n.tr(.board)));
 }
 
 test "clearing history removes chats and drafts while keeping providers and removing dead stubs" {

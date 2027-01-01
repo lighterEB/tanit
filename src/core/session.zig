@@ -14,7 +14,7 @@ pub const Outcome = struct {
     tool_failures: ?usize = null,
     continued: ?bool = null,
     task: ?Task = null,
-    pause: ?enum { requests, output, timeout, task_timeout } = null,
+    pause: ?enum { requests, output, timeout, task_timeout, no_progress, uncertain, invalid_call, connection } = null,
 
     pub fn continuationStart(turns: []const Outcome) usize {
         if (turns.len == 0) return 0;

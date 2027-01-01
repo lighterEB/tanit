@@ -653,6 +653,24 @@ fn mcpTab(
     }
 }
 
+pub fn jobLabel(c: *ui.Context, state: @import("../core/command/manager.zig").State) []const u8 {
+    return switch (state) {
+        .running => i18n.tr(.running),
+        .uncertain => i18n.tr(.job_unverified),
+        .stopped => i18n.tr(.stopped),
+        .timeout => i18n.tr(.job_timeout),
+        .failure => i18n.tr(.job_monitor),
+        .unknown => i18n.tr(.job_unknown),
+        .exited => |code| i18n.fmt(c, .job_exit, .{code}),
+        .signal => |sig| i18n.fmt(c, .job_signal, .{sig}),
+        .abnormal => i18n.tr(.job_abnormal),
+    };
+}
+
+pub fn showOutput(s: *Panel, c: *ui.Context, chat: *Chat, controller: *Controller, id: usize) void {
+    s.startLoad(c, chat, controller, .job_output, "", id);
+}
+
 fn jobsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Controller) void {
     ui.text(c, i18n.tr(.ws_terminal_note), .{ .size = 11.5, .wrap = true, .color = p.hint });
     var enabled = controller.background;
@@ -699,17 +717,7 @@ fn jobsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Cont
         ui.keyInt(c, item.id);
         const card = ui.div(c).column().wFull().px(9).py(7).gap(4).rounded(8).bg(p.inset).border(p.divider);
         const head = ui.div(c).row().wFull().itemsCenter().justifyBetween().gap(6);
-        const state = switch (item.state) {
-            .running => i18n.tr(.running),
-            .uncertain => i18n.tr(.job_unverified),
-            .stopped => i18n.tr(.stopped),
-            .timeout => i18n.tr(.job_timeout),
-            .failure => i18n.tr(.job_monitor),
-            .unknown => i18n.tr(.job_unknown),
-            .exited => |code| i18n.fmt(c, .job_exit, .{code}),
-            .signal => |sig| i18n.fmt(c, .job_signal, .{sig}),
-            .abnormal => i18n.tr(.job_abnormal),
-        };
+        const state = jobLabel(c, item.state);
         ui.text(c, c.print("#{d} · {s}", .{ item.id, state }), .{ .size = 12.5, .weight = .medium, .wrap = true });
         if (item.running) controls.badge(c, i18n.tr(.running), p.success_bg, c.theme.success, null);
         head.end();
@@ -718,7 +726,7 @@ fn jobsTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Cont
         if (ui.button(c, i18n.tr(.view_output), .{ .variant = .ghost, .size = 11.5 }).clicked) {
             btns.end();
             card.end();
-            return s.startLoad(c, chat, controller, .job_output, "", item.id);
+            return s.showOutput(c, chat, controller, item.id);
         }
         if (item.running and ui.button(c, i18n.tr(.stop), .{ .variant = .danger, .size = 11.5 }).clicked) {
             manager.requestStop(item.id) catch {
