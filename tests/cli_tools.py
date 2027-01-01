@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         for args in ({}, {'path': 42}, {'path': 'note.txt', 'file': 'blocked'}):
             actions = [('read_file', args)] * 2
             bad = run('read', [], 'InvalidToolCall')
-            assert bad[-2]['expected'].startswith('read_file(') and len(calls) == 2
+            assert bad[-2]['expected'] == 'read_file(path)' and len(calls) == 2
             assert json.loads(calls[1]['messages'][-1]['content'])['invalid_arguments']
             assert bad[-1]['task']['operations'] == 0
         calls.clear()
