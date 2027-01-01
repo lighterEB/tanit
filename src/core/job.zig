@@ -46,7 +46,7 @@ temperature: ?f64,
 search_endpoint: ?[]const u8,
 command_env: @import("command.zig").Environment,
 tools: bool,
-max_tool_calls: usize,
+max_tool_calls: ?usize,
 task_start: ?usize,
 max_requests: ?usize,
 task_operations: ?usize,
@@ -83,15 +83,17 @@ files_read: usize = 0,
 arena: std.heap.ArenaAllocator,
 builder: @import("calls.zig").Builder = .{},
 round_text: std.ArrayList(u8) = .empty,
+check_prefix: bool = false,
+prefix_len: usize = 0,
+leading_space: std.ArrayList(u8) = .empty,
+network_ms: std.atomic.Value(i64) = .init(0),
 prompt: ?agent.Approval = null,
 decision: std.Io.Event = .unset,
 approved: bool = false,
-pairs: [agent.hard_max_calls * 2]provider.Message = undefined,
-published: usize = 0,
+pairs: std.ArrayList(provider.Message) = .empty,
 consumed: usize = 0,
 destination_label: []const u8,
-requests: [agent.hard_max_calls + 1]@import("context.zig").Sent = undefined,
-sent_count: usize = 0,
+requests: std.ArrayList(@import("context.zig").Sent) = .empty,
 recorded: usize = 0,
 mutex: std.Io.Mutex = .init,
 summary: std.ArrayList(u8) = .empty,
@@ -182,16 +184,29 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
     j.reasoning_value = try arena.dupe(u8, chat.config.reasoning_value);
     j.network = try chat.config.network.snapshot(arena);
     errdefer j.network.wipeSnapshot();
+    // The host can grow its history while the worker borrows message payloads.
+    if (brief.len == 0) j.messages = try arena.dupe(provider.Message, j.messages);
     j.messages = try @import("context/builder.zig").overlay(arena, j.messages, brief, j.budget);
     j.tools = @import("tools.zig").Catalog.fromSink(j) != null;
     j.supervisor = try j.io.concurrent(supervise, .{j});
     return j;
 }
 
+// Allocate publication slots before sending a request or authorizing a batch.
+pub fn reserve(j: *Job, calls: usize) !void {
+    try j.mutex.lock(j.io);
+    defer j.mutex.unlock(j.io);
+    if (calls == 0) {
+        try j.requests.ensureUnusedCapacity(j.allocator, 1);
+    } else {
+        try j.pairs.ensureUnusedCapacity(j.allocator, 2 * calls);
+    }
+}
+
 pub fn sent(j: *Job, first: usize, end: usize, bytes: usize) void {
     j.mutex.lockUncancelable(j.io);
     defer j.mutex.unlock(j.io);
-    j.requests[j.sent_count] = .{
+    j.requests.appendAssumeCapacity(.{
         .first = first,
         .end = end,
         .body_bytes = bytes,
@@ -203,21 +218,20 @@ pub fn sent(j: *Job, first: usize, end: usize, bytes: usize) void {
         .output_price = j.output_price,
         .history_excerpts = if (j.compact_history and j.messages.len > 1) true else null,
         .compacted_results = if (j.compacted == 0) null else j.compacted,
-    };
-    j.sent_count += 1;
+    });
     j.updated.set(j.io);
 }
 
 pub fn reportUsage(j: *Job, usage: provider.Usage) void {
     j.mutex.lockUncancelable(j.io);
     defer j.mutex.unlock(j.io);
-    j.requests[j.sent_count - 1].usage = usage;
+    j.requests.lastPtr().?.usage = usage;
 }
 
 pub fn confirmSearch(j: *Job) void {
     j.mutex.lockUncancelable(j.io);
     defer j.mutex.unlock(j.io);
-    j.requests[j.sent_count - 1].native_search = true;
+    j.requests.lastPtr().?.native_search = true;
     j.updated.set(j.io);
 }
 
@@ -236,13 +250,57 @@ pub fn appendSummary(j: *Job, text: []const u8) !void {
     j.updated.set(j.io);
 }
 
+pub fn networkActivity(j: *Job) void {
+    j.network_ms.store(std.Io.Timestamp.now(j.io, .awake).toMilliseconds(), .monotonic);
+}
+
+pub fn idle(j: *Job) bool {
+    if (j.max_tool_calls != null or j.stop.isSet() or j.done.isSet()) return false;
+    switch (j.phase.load(.acquire)) {
+        .connecting, .awaiting_headers, .streaming_before_text, .streaming_after_text => {},
+        else => return false,
+    }
+    return std.Io.Timestamp.now(j.io, .awake).toMilliseconds() - j.network_ms.load(.monotonic) >= 180_000;
+}
+
 pub fn append(j: *Job, text: []const u8) !void {
+    // Only hold the ambiguous start of a reply. Never interpret text as a call.
+    if (j.check_prefix) {
+        const bytes = if (j.prefix_len == 0) std.mem.trimStart(u8, text, " \t\r\n") else text;
+        const rest = provider.dsml_calls[j.prefix_len..];
+        if (std.mem.startsWith(u8, bytes, rest)) {
+            j.prefix_len = provider.dsml_calls.len;
+            return;
+        }
+        if (std.mem.startsWith(u8, rest, bytes)) {
+            try j.leading_space.appendSlice(j.allocator, text[0 .. text.len - bytes.len]);
+            j.prefix_len += bytes.len;
+            return;
+        }
+        try j.finishPrefix();
+    }
+    try j.appendText(text);
+}
+
+fn appendText(j: *Job, text: []const u8) !void {
     if (j.tools) try j.round_text.appendSlice(j.allocator, text);
     if (j.search_query != null) {
         if (j.searched) try j.flushSearch();
         return;
     }
     try j.flushText(text);
+}
+
+pub fn finishPrefix(j: *Job) !void {
+    if (!j.check_prefix) return;
+    j.check_prefix = false;
+    if (j.prefix_len == provider.dsml_calls.len) return if (j.max_tool_calls == null) error.TextToolCall else error.ToolLimit;
+    if (j.leading_space.items.len != 0) {
+        try j.appendText(j.leading_space.items);
+        j.leading_space.clearRetainingCapacity();
+    }
+    if (j.prefix_len != 0) try j.appendText(provider.dsml_calls[0..j.prefix_len]);
+    j.prefix_len = 0;
 }
 
 pub fn flushSearch(j: *Job) !void {
@@ -274,9 +332,7 @@ pub fn ask(j: *Job, prompt: agent.Approval) !bool {
 pub fn publish(j: *Job, assistant: provider.Message, result: provider.Message) !void {
     j.mutex.lockUncancelable(j.io);
     if (j.checkpoint_pairs) j.checkpoint_done.reset();
-    j.pairs[j.published] = assistant;
-    j.pairs[j.published + 1] = result;
-    j.published += 2;
+    j.pairs.appendSliceAssumeCapacity(&.{ assistant, result });
     j.pending.clearRetainingCapacity();
     j.updated.set(j.io);
     j.mutex.unlock(j.io);
@@ -325,9 +381,12 @@ pub fn cancel(j: *Job) void {
 
 pub fn destroy(j: *Job) void {
     j.allocator.free(j.destination_label);
+    j.pairs.deinit(j.allocator);
+    j.requests.deinit(j.allocator);
     j.summary.deinit(j.allocator);
     j.pending.deinit(j.allocator);
     j.builder.deinit(j.allocator);
+    j.leading_space.deinit(j.allocator);
     j.round_text.deinit(j.allocator);
     j.network.wipeSnapshot();
     j.arena.deinit();

@@ -120,7 +120,6 @@ mcp_connection: ?*McpConnectJob = null,
 mcp_owns_tool_model: bool = false,
 workflow_arena: std.heap.ArenaAllocator,
 runner: ?Turn.Runner = null,
-compact_results: bool = true,
 background: bool = false,
 track_changes: bool = false,
 checkpoint_urgent: bool = false,
@@ -421,7 +420,7 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
     chat.range_read = true;
     chat.multi_edit = true;
     chat.scoped_search = true;
-    chat.compact_results = self.compact_results;
+    chat.compact_results = true;
     chat.manager = if (self.background) self.manager else null;
     const continuing = mode == .continuation or mode == .handoff;
     const turn: Turn = .{
@@ -445,7 +444,14 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
         .capacity = prepared.capacity,
         .tracking = &self.tracking,
     };
-    const runner = Turn.start(turn, "", text, mode, self.sink()) catch |err| {
+    const runner = Turn.start(turn, "", text, mode, self.sink()) catch |err| recover: {
+        // This preflight error occurs before a request or operation can be sent.
+        if (mode == .continuation and err == error.ResumeContextMissing) {
+            break :recover Turn.start(turn, "", text, .handoff, self.sink()) catch |failure| {
+                chat.failure = failure;
+                return failure;
+            };
+        }
         chat.failure = err;
         return err;
     };
@@ -547,12 +553,12 @@ pub fn takeCheckpointUrgent(self: *Controller) bool {
     return value;
 }
 
-test "controller enforces role ceilings, clears queued skills and auto-approves task read grants" {
+test "long task respects role and read grants, pauses on repeated evidence and resumes" {
     const fixture = struct {
-        fn serve(listener: *Io.net.Server) !void {
+        fn serve(listener: *Io.net.Server, dir: Io.Dir) !void {
             const io = std.testing.io;
             const headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
-            for (0..3) |step| {
+            for (0..25) |step| {
                 const stream = try listener.accept(io);
                 defer stream.close(io);
                 var read_buf: [4096]u8 = undefined;
@@ -571,8 +577,13 @@ test "controller enforces role ceilings, clears queued skills and auto-approves 
                 var write_buf: [2048]u8 = undefined;
                 var writer = stream.writer(io, &write_buf);
                 try writer.interface.writeAll(headers);
-                if (step < 2) {
-                    const id = if (step == 0) "r1" else "r2";
+                if (step == 22) try std.testing.expect(std.mem.find(u8, body, "Change approach") != null);
+                if (step < 24) {
+                    var name: [32]u8 = undefined;
+                    const id = try std.fmt.bufPrint(&name, "r{d}", .{step});
+                    // Same path, changing evidence. Only the final five reads are identical.
+                    if (step < 20) try dir.writeFile(io, .{ .sub_path = "a.txt", .data = id });
+                    try std.testing.expect(std.mem.find(u8, body, "\"tools\":") != null);
                     try std.testing.expect(std.mem.find(u8, body, "run_command") == null);
                     try writer.interface.print(
                         "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"{s}\",\"type\":\"function\",\"function\":{{\"name\":\"read_file\",\"arguments\":\"{{\\\"path\\\":\\\"a.txt\\\"}}\"}}}}]}},\"finish_reason\":\"tool_calls\"}}]}}\n\n" ++
@@ -615,6 +626,7 @@ test "controller enforces role ceilings, clears queued skills and auto-approves 
         .io = io,
         .config = .{ .endpoint = endpoint, .key = "", .tool_model = "m1" },
         .project = try a.dupe(u8, root),
+        .max_tool_calls = null,
     };
     defer chat.deinit();
     var ctrl = Controller.init(a, io, root, root, .{ .home = root });
@@ -625,10 +637,10 @@ test "controller enforces role ceilings, clears queued skills and auto-approves 
     try ctrl.setRole(&chat, "reader");
     try std.testing.expectError(error.ProfileModelMismatch, ctrl.startTurn(&chat, "other", "hi", .normal));
 
-    var server_task = try io.concurrent(fixture.serve, .{&listener});
+    var server_task = try io.concurrent(fixture.serve, .{ &listener, tmp.dir });
     defer server_task.cancel(io) catch {};
     ctrl.track_changes = true;
-    try ctrl.startTurn(&chat, "m1", "读两次", .normal);
+    try ctrl.startTurn(&chat, "m1", "Read updates", .normal);
     var approvals: usize = 0;
     while (try ctrl.poll(&chat)) {
         if (ctrl.pendingApproval()) |req| {
@@ -639,6 +651,13 @@ test "controller enforces role ceilings, clears queued skills and auto-approves 
             try io.sleep(.fromMilliseconds(10), .awake);
         }
     }
+    try std.testing.expectEqual(@as(?anyerror, error.NoProgress), chat.failure);
+    try std.testing.expectEqual(24, chat.sent_requests.items.len);
+    try std.testing.expectEqual(24, chat.files_read);
+    try std.testing.expect(ctrl.canResume(&chat));
+    try std.testing.expect(chat.outcomes.last().?.pause == .no_progress);
+    try ctrl.startTurn(&chat, "m1", "Continue", .continuation);
+    while (try ctrl.poll(&chat)) try io.sleep(.fromMilliseconds(10), .awake);
     try server_task.await(io);
     try std.testing.expectEqual(@as(usize, 1), approvals);
     try std.testing.expect(ctrl.takeCheckpointUrgent());

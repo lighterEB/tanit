@@ -173,7 +173,7 @@ pub fn run(io: Io, arena: Allocator, env: Environment, root: []const u8, command
     var done: Io.Event = .unset;
     var task = io.concurrent(collect, .{ io, arena, &child, &done }) catch |err| {
         if (!group.stop()) std.log.err("Could not terminate command group", .{});
-        return err;
+        return if (err == error.Canceled) err else error.CommandUnconfirmed;
     };
     // The supervisor controls the deadline even after both pipes have closed.
     done.waitTimeout(io, timeout) catch |err| {
@@ -183,9 +183,9 @@ pub fn run(io: Io, arena: Allocator, env: Environment, root: []const u8, command
     };
     const output = task.await(io) catch |err| {
         if (!group.stop()) std.log.err("Could not terminate command group", .{});
-        return err;
+        return if (err == error.Canceled or err == error.Timeout) err else error.CommandUnconfirmed;
     };
-    if (windows and !group.stop()) std.log.err("Could not terminate command group", .{});
+    if (windows and !group.stop()) return error.CommandUnconfirmed;
     return output;
 }
 

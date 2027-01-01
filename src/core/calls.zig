@@ -20,6 +20,7 @@ pub const Delta = struct {
     } = null,
 };
 
+// Bound a single model response independently of the number of tool rounds.
 pub const limit = 16;
 
 // Stream indices may include non-tool outputs. Keep only tool slots, in wire order.

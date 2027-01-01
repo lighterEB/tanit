@@ -166,7 +166,7 @@ The shorter of `--timeout` and the remaining task time applies, including tool a
 time between turns. `/status` reports active time and the remaining allowance. After a task timeout, reopen with
 a larger cumulative limit to continue. Older snapshots without elapsed time cannot enforce a retroactive time cap.
 
-With `--compact-results` or desktop result compaction enabled, a new turn can shorten older successful
+On desktop or with CLI `--compact-results`, a new turn can shorten older successful
 tool results when this retains more complete turns. If the current turn alone would overflow, Tanit also
 compacts its outgoing evidence. Older identical successful
 full reads of the same path become short references. After a successful edit and a fresh full read, the older
@@ -238,13 +238,15 @@ For example, with an existing local server on port 8080:
 TANIT_ENDPOINT=http://127.0.0.1:8080/v1/chat/completions TANIT_MODEL=local zig build run
 ```
 
-Quick prompts append to your draft without sending it. By default Return sends and Shift+Return inserts a line break. In **常规** choose Cmd+Return or Ctrl+Return to send and use Return for a line break. Choose **停止** to stop a response without discarding received text. Tanit never retries automatically. **新建对话** reuses an unsent draft. The sidebar filters by title. To remove an idle thread, choose **删除对话 → 确认删除** in its header.
+Quick prompts append to your draft without sending it. By default Return sends and Shift+Return inserts a line break. In **常规** choose Cmd+Return or Ctrl+Return to send and use Return for a line break. Choose **停止** to stop a response without discarding received text. The desktop retries selected connection failures once before the request is sent. It never automatically resends a submitted request. **新建对话** reuses an unsent draft. Search opens from the sidebar and searches chat titles and message content in a centered overlay. To remove an idle thread, choose **删除对话 → 确认删除** in its header.
 
 Select rendered text to copy an excerpt. **复制回复** copies the original Markdown, including code fences.
 
 For Chat Completions, **高级选项 → 请求 Token 用量** requests streamed usage (off by default). Responses, Messages and Gemini read native usage events without the Chat option. **发送详情** shows counts per request, including individual tool continuations. Missing usage is not estimated. Each request uses the selected protocol and preserves the original transcript. Choose a vision-capable model if the retained history includes images.
 
 Long conversations display 24 turns at a time. **更早消息**, **较新消息** and **回到最新** change the reading position, not the stored history or request context. Use **⌘⇧J** on macOS or **Ctrl+Shift+J** on Windows to jump to the latest message from any page. With auto-follow enabled, scrolling up pauses following until you return to the bottom. An explicit jump works even when auto-follow is off and does not change the preference.
+
+Desktop conversations continue without a fixed total tool count. Repeated identical results can pause a turn. Choose **继续执行** to resume. If the history no longer fits, Tanit uses the goal and recent operation records. When the current turn exceeds the context limit even after shortening tool results, **在新对话中继续** prepares an editable draft in a separate conversation. Review it before sending. The original chat stays intact.
 
 Set **消息发送上限** per profile to 128 KiB, 512 KiB (default), 2 MiB or 8 MiB of encoded messages. A temporary model ID change keeps the active profile’s budget. Before a send, the composer warns if older turns will be omitted or the draft exceeds the limit. Each continuation recalculates the window with its tool results included. Expand **发送详情** to inspect the model, destination, actual request size and included messages. Only complete turns are omitted; they remain local. If the current turn alone is too large, sending stops. This byte limit is not a token count or a guarantee that an endpoint accepts the request.
 

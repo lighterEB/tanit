@@ -145,10 +145,14 @@ pub const Request = struct {
             },
             .run_command, .start_process => {
                 const args = try std.json.parseFromSliceLeaky(struct { command: []const u8 }, arena, arguments, options);
-                if (args.command.len > 4096 or std.mem.trim(u8, args.command, " ").len == 0) return error.InvalidToolCall;
+                if (args.command.len > 4096 or std.mem.trim(u8, args.command, " \t\n").len == 0) return error.InvalidToolCall;
                 var chars = (try std.unicode.Utf8View.init(args.command)).iterator();
                 while (chars.nextCodepoint()) |ch| switch (ch) {
-                    0...31,
+                    // Newlines and tabs are valid shell script separators.
+                    // Reject the remaining control characters that can hide
+                    // content or corrupt the command record.
+                    0...8,
+                    11...31,
                     127...159,
                     0x061c,
                     0x200b...0x200f,
@@ -232,11 +236,31 @@ pub const Request = struct {
 };
 
 pub const Result = struct {
+    invalid_arguments: ?bool = null,
     uncertain: ?bool = null,
+
     web_failure: ?@import("web.zig").Failure = null,
     status: enum { success, failed, denied, canceled },
     text: []const u8,
+
+    pub fn invalidArguments(self: Result) bool {
+        return self.status == .failed and (self.invalid_arguments == true or
+            std.mem.startsWith(u8, self.text, "No action was performed. Correct the argument names and types for "));
+    }
 };
+
+test "run_command accepts multiline shell scripts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const script = "python3 -c \"\nfor i in range(2):\n\tprint(i)\n\"";
+    const args = try std.json.Stringify.valueAlloc(a, .{ .command = script }, .{});
+    try std.testing.expectEqualStrings(script, (try Request.parseArgs(a, .run_command, args)).script);
+    for ([_][]const u8{ " \n\t", "echo a\rb", "echo \x1b[2J" }) |invalid| {
+        const input = try std.json.Stringify.valueAlloc(a, .{ .command = invalid }, .{});
+        try std.testing.expectError(error.InvalidToolCall, Request.parseArgs(a, .run_command, input));
+    }
+}
 
 pub const Context = struct {
     env: command.Environment,
@@ -295,7 +319,7 @@ pub const Context = struct {
             const client = ctx.mcp orelse return error.ToolDenied;
             const result = client.call(arena, external.name, external.arguments) catch |err| switch (err) {
                 error.Canceled, error.OutOfMemory => return err,
-                else => return .{ .status = .failed, .text = "本地服务调用失败，结果未确认。请核对后再继续。" },
+                else => return .{ .status = .failed, .uncertain = true, .text = "本地服务调用失败，结果未确认。请核对后再继续。" },
             };
             return .{ .status = if (result.failed) .failed else .success, .text = result.text };
         }
@@ -308,9 +332,11 @@ pub const Context = struct {
             ctx.exited_one = false;
             const timeout: std.Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(ctx.command_timeout) } };
             const output = command.run(io, arena, ctx.env, root, req.script, timeout) catch |err| return .{
+                .uncertain = if (err == error.Timeout or err == error.CommandUnconfirmed) true else null,
                 .status = .failed,
                 .text = switch (err) {
                     error.OutOfMemory, error.Canceled => return err,
+                    error.CommandUnconfirmed => "无法确认命令结果，请检查实际变更。",
                     error.Timeout => try arena.print("命令超过 {d} 秒，已请求终止。", .{ctx.command_timeout}),
                     else => "无法启动或读取命令，请检查项目路径与系统权限。",
                 },

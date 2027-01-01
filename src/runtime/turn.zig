@@ -41,7 +41,7 @@ pub const Start = struct {
     max_output_tokens: ?u32,
     turn_output_tokens: ?u32,
     check_required: bool,
-    max_tool_calls: usize,
+    max_tool_calls: ?usize,
     max_requests: ?usize,
     context_tokens: ?u32,
     task_limits: task_core.Limits,
@@ -232,6 +232,7 @@ pub const Runner = struct {
     hold_approvals: bool = false,
     approval: ?agent.Approval = null,
     timed_out: bool = false,
+    idle_timeout: bool = false,
     defer_end: bool = false,
     end_emitted: bool = false,
     failure: ?anyerror = null,
@@ -301,6 +302,10 @@ pub const Runner = struct {
                 };
             }
         }
+        if (chat.job) |job| if (!self.timed_out and job.idle()) {
+            self.idle_timeout = true;
+            self.cancel();
+        };
         chat.poll() catch |err| {
             self.failure = err;
             self.cancel();
@@ -379,7 +384,11 @@ pub const Runner = struct {
     fn finalize(self: *Runner, sink: EventSink) !void {
         if (self.done) return;
         const chat = self.turn.chat;
-        if (self.timed_out and chat.outcomes.items.len > self.previous_turns) {
+        if (self.idle_timeout and chat.outcomes.items.len > self.previous_turns) {
+            self.failure = error.ModelIdleTimeout;
+            chat.failure = self.failure;
+            chat.outcomes.lastPtr().?.* = Chat.Outcome.capture(chat, self.failure);
+        } else if (self.timed_out and chat.outcomes.items.len > self.previous_turns) {
             const reason = if (self.task_ms != null and (self.turn_ms == null or self.task_ms.? <= self.turn_ms.?))
                 error.TaskTimeout
             else
@@ -407,7 +416,8 @@ pub const Runner = struct {
 
 fn emitEnd(chat: *const Chat, cursor: *const Cursor, model: []const u8, failure: ?anyerror, sink: EventSink) !void {
     const requests = chat.sent_requests.items[cursor.request_start..];
-    var usage: [agent.hard_max_calls + 1]?provider.Usage = undefined;
+    const usage = try chat.allocator.alloc(?provider.Usage, requests.len);
+    defer chat.allocator.free(usage);
     for (requests, 0..) |request, i| usage[i] = request.usage;
     const http_status: ?u16 = if (chat.http_status != 0) chat.http_status else null;
     try sink.emit(.{ .end = .{
@@ -428,7 +438,7 @@ fn emitEnd(chat: *const Chat, cursor: *const Cursor, model: []const u8, failure:
         .verification = chat.verification,
         .first_text_ms = cursor.first_ms,
         .elapsed_ms = cursor.elapsed(),
-        .usage = usage[0..requests.len],
+        .usage = usage,
     } });
 }
 

@@ -22,7 +22,7 @@ fn run(ctx: *tools.Context, req: tools.Request, a: Allocator) ![]const u8 {
 pub fn execute(ctx: *tools.Context, req: tools.Request, a: Allocator) !tools.Result {
     const text = run(ctx, req, a) catch |err| switch (err) {
         error.OutOfMemory, error.Canceled => return err,
-        error.JobCleanupFailed => return .{ .status = .failed, .text = "后台进程清理未确认，请核对项目与进程状态。" },
+        error.JobCleanupFailed => return .{ .status = .failed, .uncertain = true, .text = "后台进程清理未确认，请核对项目与进程状态。" },
         error.TooManyJobs => return .{ .status = .failed, .text = "后台并发已达上限，请先等待或停止已有进程。" },
         error.JobHistoryFull => return .{ .status = .failed, .text = "本次会话的后台进程记录已满。" },
         else => return .{ .status = .failed, .text = if (req.process == .start)

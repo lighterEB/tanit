@@ -5,9 +5,50 @@ const Call = @import("calls.zig").Call;
 const Message = provider.Message;
 
 pub const max_calls = 4;
-pub const hard_max_calls = @import("calls.zig").limit;
+pub const hard_max_calls = 16; // CLI operation budget.
 pub const Approval = struct { request: tools.Request, round: usize, id: []const u8 };
 pub const Verification = enum { missing, passed, failed, stale };
+
+// Compare normalized requests and actual results, including short A/B/C cycles.
+// Payloads are borrowed from the turn arena. A successful write resets the window.
+const Progress = struct {
+    const Sample = struct {
+        request: tools.Request,
+        result: tools.Result,
+
+        fn same(a: Sample, b: Sample) bool {
+            return a.result.status == b.result.status and a.request.eql(b.request) and
+                std.mem.eql(u8, a.result.text, b.result.text);
+        }
+    };
+    recent: [15]Sample = undefined,
+    len: usize = 0,
+
+    fn observe(self: *Progress, req: tools.Request, result: tools.Result, running: bool) usize {
+        if (result.status == .success and (req.kind == .edit or req.kind == .create or
+            (running and (req.process == .wait or req.process == .status or req.process == .output))))
+        {
+            self.len = 0;
+            return 0;
+        }
+        if (self.len == self.recent.len) {
+            std.mem.copyForwards(Sample, self.recent[0 .. self.len - 1], self.recent[1..]);
+            self.len -= 1;
+        }
+        self.recent[self.len] = .{ .request = req, .result = result };
+        self.len += 1;
+        for (1..4) |period| {
+            var matched: usize = 0;
+            while (matched + period < self.len) : (matched += 1) {
+                const i = self.len - 1 - matched;
+                if (!self.recent[i].same(self.recent[i - period])) break;
+            }
+            const cycles = 1 + matched / period;
+            if (cycles >= 3) return cycles;
+        }
+        return 0;
+    }
+};
 
 // The request task owns the transcript. Only complete pairs are published to the UI.
 pub fn run(j: anytype) !void {
@@ -28,6 +69,8 @@ pub fn run(j: anytype) !void {
         if (m.image != null) return error.ImageUnsupported;
     };
     var transcript: std.ArrayList(Message) = .empty;
+    var excerpts = std.heap.ArenaAllocator.init(j.allocator);
+    defer excerpts.deinit();
     var round: usize = 0;
     var context: tools.Context = .{
         .env = j.command_env,
@@ -37,8 +80,10 @@ pub fn run(j: anytype) !void {
         .mcp = j.mcp,
         .task_id = j.task_id,
     };
-    var failures: [hard_max_calls]tools.Request = undefined;
-    var failed_count: usize = 0;
+    var failures: std.ArrayList(tools.Request) = .empty;
+    const automatic = j.max_tool_calls == null;
+    const max_operations = j.max_tool_calls orelse std.math.maxInt(usize);
+    var progress: Progress = .{};
     var corrected = false;
     const search = @import("native_search.zig");
     var route = search.route(j);
@@ -56,14 +101,18 @@ pub fn run(j: anytype) !void {
         try j.io.checkCancel();
         if (j.stop.isSet()) return error.Canceled;
         if (j.task_start) |start| if (window.start > start) return error.ContextTooLarge;
-        if (j.max_requests) |limit| if (j.sent_count >= limit) return error.RequestLimit;
+        if (j.max_requests) |limit| if (j.requests.items.len >= limit) return error.RequestLimit;
         const selected = if (round == 0) j.messages[initial..] else transcript.items[window.start - initial ..];
         if (j.remaining_output) |remaining| {
             if (remaining == 0) return error.OutputBudgetExceeded;
             j.max_output_tokens = @min(j.max_output_tokens orelse remaining, remaining);
         }
         // Leave a final response round after the last permitted operation.
-        if (round + preflight >= j.max_tool_calls and round != 0) j.tools = false;
+        if (round + preflight >= max_operations and round != 0) {
+            j.tools = false;
+        }
+        j.check_prefix = automatic or (!j.tools and round != 0);
+        try j.reserve(0);
         var rejected = false;
         var fallback: [1]Call = undefined;
         var response = provider.stream(j.io, j.allocator, j.uri, j.key, j.model, selected, window.start, j) catch |err| blk: {
@@ -71,8 +120,9 @@ pub fn run(j: anytype) !void {
             rejected = true;
             break :blk null;
         };
+        try j.finishPrefix();
         if (!rejected) if (j.remaining_output) |remaining| {
-            const usage = j.requests[j.sent_count - 1].usage orelse return error.OutputUsageMissing;
+            const usage = j.requests.last().?.usage orelse return error.OutputUsageMissing;
             const spent = usage.completion_tokens orelse return error.OutputUsageMissing;
             if (spent > j.max_output_tokens.?) return error.OutputBudgetExceeded;
             j.remaining_output = remaining - @as(u32, @intCast(spent));
@@ -85,7 +135,7 @@ pub fn run(j: anytype) !void {
                     j.native_search = .none;
                     route = .none;
                     if (query.len == 0 or query.len > 512 or std.mem.findAny(u8, query, "\r\n\x00") != null) return error.NativeSearchUnsupported;
-                    fallback[0] = try search.fallbackCall(arena, query, j.sent_count);
+                    fallback[0] = try search.fallbackCall(arena, query, j.requests.items.len);
                     response = &fallback;
                 } else try j.flushSearch();
                 j.search_flushed = 0;
@@ -103,15 +153,14 @@ pub fn run(j: anytype) !void {
         };
         if (j.remaining_output == 0) return error.OutputBudgetExceeded;
         const count = batch_calls.len;
-        if (round != 0 and round + preflight >= j.max_tool_calls) return error.ToolLimit;
+        if (round != 0 and round + preflight >= max_operations) return error.ToolLimit;
         if (!j.tools) return error.ToolsDisabled;
-        if (count > j.max_tool_calls -| (round + preflight)) return error.ToolLimit;
+        if (count > max_operations -| (round + preflight)) return error.ToolLimit;
         if (j.task_operations) |limit| if (round + preflight + count > limit) return error.TaskOperationLimit;
         if (j.read_once != null and count > 1) return error.ToolLimit;
-        if (round == 0) {
-            try transcript.ensureTotalCapacityPrecise(arena, selected.len + j.max_tool_calls * 2);
-            transcript.appendSliceAssumeCapacity(selected);
-        }
+        if (round == 0) try transcript.appendSlice(arena, selected);
+        try transcript.ensureUnusedCapacity(arena, count * 2);
+        try j.reserve(count);
         for (batch_calls) |call| {
             for (transcript.items[j.messages.len - initial ..]) |message| {
                 if (message.tool_call_id) |id| if (std.mem.eql(u8, id, call.id)) return error.DuplicateCall;
@@ -120,8 +169,9 @@ pub fn run(j: anytype) !void {
         const initial_catalog = tools.Catalog.fromSink(j) orelse return error.ToolsDisabled;
         // A read_files call spends one approval per path. Validate the entire
         // response before the first side effect, then recheck live availability.
-        var requests: [hard_max_calls]?tools.Request = undefined;
+        var requests: [@import("calls.zig").limit]?tools.Request = undefined;
         var operations: usize = 0;
+        var invalid_batch = false;
         for (batch_calls, 0..) |call, index| {
             const operation_request: ?tools.Request = initial_catalog.invocation(arena, call, j.required_check) catch |err| switch (err) {
                 error.OutOfMemory, error.UnknownTool, error.InvalidPath, error.ReproductionRequired, error.ToolDenied => return err,
@@ -133,20 +183,21 @@ pub fn run(j: anytype) !void {
                         return error.InvalidToolCall;
                     }
                     corrected = true;
+                    invalid_batch = true;
                     break :blk null;
                 },
             };
             requests[index] = operation_request;
             operations += if (operation_request) |req| if (req.batch) |batch| batch.count else @as(usize, 1) else 1;
         }
-        if (operations > j.max_tool_calls -| (round + preflight)) return error.ToolLimit;
+        if (operations > max_operations -| (round + preflight)) return error.ToolLimit;
         if (j.task_operations) |limit| if (round + preflight + operations > limit) return error.TaskOperationLimit;
         if (j.native_search != .none and j.searched) route = .none;
         j.native_search = .none;
         for (batch_calls, 0..) |call, call_index| {
             try j.io.checkCancel();
             if (j.stop.isSet()) return error.Canceled;
-            if (round + preflight >= j.max_tool_calls) return error.ToolLimit;
+            if (round + preflight >= max_operations) return error.ToolLimit;
             if (j.task_operations) |limit| if (round + preflight >= limit) return error.TaskOperationLimit;
             const catalog = if (call_index == 0) initial_catalog else tools.Catalog.fromSink(j) orelse return error.ToolsDisabled;
             const operation_request = requests[call_index];
@@ -158,10 +209,10 @@ pub fn run(j: anytype) !void {
             const output: tools.Result = result_block: {
                 var req = operation_request orelse {
                     round += 1;
-                    break :result_block .{ .status = .failed, .text = try arena.print("No action was performed. Correct the argument names and types for {s} using its schema.", .{tools.signature(call.function.name).?}) };
+                    break :result_block .{ .status = .failed, .invalid_arguments = true, .text = try arena.print("No action was performed. Correct the argument names and types for {s} using its schema.", .{tools.signature(call.function.name).?}) };
                 };
                 if (req.web) |*action| {
-                    if (action.search and route != .none and round + 1 + preflight < j.max_tool_calls) {
+                    if (action.search and route != .none and round + 1 + preflight < max_operations) {
                         action.* = try search.approval(j, route, action.text);
                     } else {
                         action.destination = context.web.destination(action.*);
@@ -169,12 +220,12 @@ pub fn run(j: anytype) !void {
                         action.public_lookup = action.isExplicit(j.user_input);
                     }
                 }
-                for (failures[0..failed_count]) |failed| {
+                for (failures.items) |failed| {
                     if (failed.eql(req)) return error.RepeatedToolFailure;
                 }
                 const cost = if (req.batch) |batch| batch.count else 1;
                 if (j.task_operations) |limit| if (round + cost + preflight > limit) return error.TaskOperationLimit;
-                if (cost > j.max_tool_calls -| (round + preflight)) return error.ToolLimit;
+                if (cost > max_operations -| (round + preflight)) return error.ToolLimit;
                 for (0..cost) |index| {
                     round += 1;
                     const operation = if (req.batch) |batch|
@@ -215,9 +266,11 @@ pub fn run(j: anytype) !void {
                             else => {},
                         };
                     }
-                    failures[failed_count] = req;
-                    failed_count += 1;
-                } else failed_count = 0;
+                    // Avoid blindly replaying a failed side effect. Read-only failures
+                    // on the desktop can recover if the resource changes.
+                    if (!automatic or req.kind == .command or req.kind == .edit or req.kind == .create)
+                        try failures.append(arena, req);
+                } else failures.clearRetainingCapacity();
                 if (req.kind == .read and outcome.status == .success) j.files_read += cost;
                 if (j.required_check != null) {
                     if (checking and approved) {
@@ -247,20 +300,35 @@ pub fn run(j: anytype) !void {
             j.round_text.clearRetainingCapacity();
             if (!approved) return error.ToolDenied;
             if (output.status == .canceled) return error.Canceled;
+            if (output.uncertain == true) return error.UnconfirmedOperation;
             if (j.require_repro) {
                 if (!context.exited_one) return error.ReproductionRequired;
                 j.require_repro = false;
             }
             if (j.read_once != null and output.status == .failed) return error.ReadFailed;
+            var outgoing = result;
+            if (automatic) if (operation_request) |req| {
+                const running = output.status == .success and req.process_id != null and j.manager != null and
+                    try j.manager.?.isRunning(j.task_id, req.process_id.?);
+                const repeats = progress.observe(req, output, running);
+                if (repeats >= 5) return error.NoProgress;
+                if (repeats == 3) {
+                    var notice = output;
+                    notice.text = try arena.print("{s}\n[Tanit] This sequence returned identical results three times. Change approach or answer from the evidence already collected.", .{output.text});
+                    outgoing.content = try std.json.Stringify.valueAlloc(arena, notice, .{ .emit_null_optional_fields = false });
+                }
+            };
             transcript.appendAssumeCapacity(assistant);
-            transcript.appendAssumeCapacity(result);
-            window.extend(j.messages, &.{ assistant, result }) catch |err| {
+            transcript.appendAssumeCapacity(outgoing);
+            window.extend(j.messages, &.{ assistant, outgoing }) catch |err| {
                 if (!j.compact_results) return err;
                 const pairs = transcript.items[j.messages.len - initial ..];
-                const originals = j.pairs[0..j.published];
-                j.compacted = try @import("context.zig").rebalance(arena, &window, j.messages, originals, pairs);
+                const originals = j.pairs.items;
+                _ = excerpts.reset(.retain_capacity);
+                j.compacted = try @import("context.zig").rebalance(excerpts.allocator(), &window, j.messages, originals, pairs);
             };
         }
+        if (automatic and !invalid_batch) corrected = false;
         j.builder.deinit(j.allocator);
         j.builder = .{};
     }

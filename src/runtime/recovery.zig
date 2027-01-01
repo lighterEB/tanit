@@ -3,7 +3,7 @@ const std = @import("std");
 const Chat = @import("../core/chat.zig");
 const tools = @import("../core/tools.zig");
 const Message = @import("../core/provider.zig").Message;
-const max_operations = @import("../core/agent.zig").hard_max_calls;
+const inspection_limit = 64;
 const workspace = @import("../core/workspace.zig");
 const Batch = @import("../core/read_batch.zig");
 const Allocator = std.mem.Allocator;
@@ -148,7 +148,7 @@ pub fn inspect(a: Allocator, chat: *const Chat, check_root: ?[]const u8) !Summar
     while (from > 0) {
         from -= 1;
         if (history[from].role != .tool) continue;
-        if (count == max_operations * 4) {
+        if (count == inspection_limit) {
             from += 1;
             break;
         }

@@ -119,13 +119,13 @@ The first request borrows the selected suffix. Only a tool continuation needs a 
 
 `Chat.waitForUpdate` waits for streamed output, an approval request, a published tool pair or completion under one deadline; the desktop retains non-blocking `poll`. The CLI has no ambient project permission. A supplied read grant narrows the advertised tool schema to one exact path. The core validates the parsed request against the grant before asking the host and removes the tool on continuation. A failed read terminates the CLI turn rather than claiming a successful result. Explicit project instructions and skills contribute text only.
 
-Messages adapters track overlapping thinking, text and tool blocks by index. Thinking and signature payloads are not emitted as assistant text. A second tool call, an unclosed block or a delta for the wrong block cannot enter the approval loop.
+Messages adapters track overlapping thinking, text and tool blocks by index. Thinking and signature payloads are not emitted as assistant text. An unclosed block or a delta for the wrong block cannot enter the approval loop.
 
 ### Local workflow boundaries
 
 `core/profiles.zig` and `core/guidance.zig` load explicitly selected user profiles and directory guidance. `runtime/workflow.zig`
 checks role capabilities before constructing the transient context overlay. Role names, not instruction text, are
-bound to saved CLI sessions. The runtime applies role limits to explicit task budgets or the prior continuation limits.
+bound to saved CLI sessions. The runtime applies role limits to explicit task budgets or the prior continuation limits. The desktop does not expose a tool-count setting. Foreground work has no cumulative call cap. Role limits, approval decisions, cancellation and context budgets still apply.
 Qualified skill names restrict selection, not discovery permissions. User guidance, role, directory guidance,
 first-turn literal template and skill form an ordered overlay, not a saved user message.
 
@@ -153,7 +153,7 @@ credentials or tool arguments are required. A connection failure and a turn dead
 
 ### Request and response
 
-Each worker snapshots the protocol and model. Chat Completions uses `messages`; Responses uses `input` with `store: false`; Anthropic Messages uses `messages` and a 4096-token output limit. Gemini discovers models at `/v1beta/models` and sends `contents` to `:streamGenerateContent?alt=sse` with optional `x-goog-api-key`. Discovery and inference share the configured proxy path and protocol-specific headers. One connection per inference step, no redirects or automatic retries. Responses and Chat use optional Bearer authorization; Messages uses an optional `x-api-key` and an API version. Existing Chat fingerprints are unchanged. Other protocols bind the protocol as well as the endpoint, preventing cross-protocol history replay. Error messages do not echo response bodies or credentials.
+Each worker snapshots the protocol and model. Chat Completions uses `messages`; Responses uses `input` with `store: false`; Anthropic Messages uses `messages` and a 4096-token output limit. Gemini discovers models at `/v1beta/models` and sends `contents` to `:streamGenerateContent?alt=sse` with optional `x-goog-api-key`. Discovery and inference share the configured proxy path and protocol-specific headers. The desktop retries a refused connection, unreachable network or failed proxy connection once after 500 ms before sending the POST. It keeps the same route and never replays a sent request. A 180-second wait without model events pauses desktop inference. Tool execution and approval waits are excluded. Responses and Chat use optional Bearer authorization; Messages uses an optional `x-api-key` and an API version. Existing Chat fingerprints are unchanged. Switching adapters on the same service preserves the canonical history. Error messages do not echo response bodies or credentials.
 
 SSE data lines are assembled before decoding JSON, including when a UTF-8 character spans HTTP chunks. The parser accepts LF and CRLF, skips comments, and limits each line and event to 1 MiB. For Chat, only the first choice is displayed; `finish_reason: stop` or `[DONE]` ends a nonempty reply. Responses uses `response.completed`; Messages requires a supported stop reason followed by `message_stop`. Gemini requires a STOP finish, preserves thought signatures and regroups parallel calls and responses for replay. A length limit, unsupported finish reason, provider error, invalid event or premature EOF is not a normal completion.
 
@@ -171,15 +171,17 @@ Desktop approval mode belongs to the current chat and project. Ask each time is 
 
 The desktop uses the same tool catalog for project and ordinary chats. An ordinary chat stores a random directory ID in the session. The host resolves it under the local Tanit data directory. Workers create that directory for approved filesystem and command operations or a local MCP connection. The local clock tool needs no directory. Binding a project changes the tool root and resets grants.
 
-Chat Completions, Responses, Messages and Gemini share a tool call builder. Protocol adapters map their stream indices to slots and verify protocol-specific completion events. The builder orders the calls by index and validates arguments and unique call IDs before returning the batch. The worker checks IDs and the full operation cost of the batch, including each read path, then processes each call in order with its own approval and result. New adapters should return the same batch and keep execution and approvals in the worker. Each send snapshots its operation budget (desktop twelve, CLI zero to
-sixteen). Zero disables declaration and execution. Repeating an operation within a streak of failures stops before
-another approval; success resets the guard. CLI `read_files` uses one correlated call with two to four individually
+Chat Completions, Responses, Messages and Gemini share a tool call builder. Protocol adapters map their stream indices to slots and verify protocol-specific completion events. The builder orders the calls by index and validates arguments and unique call IDs before returning the batch. The worker checks IDs and the full operation cost of the batch, including each read path, then processes each call in order with its own approval and result. New adapters should return the same batch and keep execution and approvals in the worker. A single response may contain up to 16 calls. The CLI independently limits operations per turn to 0–16 (default 4). Zero disables tools.
+
+The desktop compares the last 15 normalized requests and their results for cycles of one to three calls. Three identical cycles prompt the model to change approach. Five pause the turn after publishing the last result. Successful file writes and polling a running job reset detection. A repeated failed command or write stops before another approval. An unconfirmed outcome pauses immediately. Denial and cancellation stop the remaining batch. Text that starts with the DSML call marker is never executed.
+
+CLI `read_files` uses one correlated call with two to four individually
 approved and charged paths. Explicit attachments use the same concurrent reader without granting edit authority.
 Other tools stay serial. Incomplete calls and duplicate IDs within a turn never execute. With `--require-repro`,
 only the approved check is eligible until it exits 1. A later successful check is still mandatory.
 
-With result compaction enabled, new turns can excerpt successful historical tool results if doing so
-retains more whole turns. Continuations preserve their required history. With CLI `--compact-results`, when older turns cannot free enough space, rebuild the outbound current turn from its original tool pairs. Reserve the user message, assistant calls and small results before sharing space among larger results. Mark omitted UTF-8 bytes and retain the full local transcript. `compacted_results` counts affected results per JSONL request. The budget applies to canonical encoded messages, not the protocol-specific HTTP body.
+On desktop and with CLI `--compact-results`, new turns can excerpt successful historical tool results if doing so
+retains more whole turns. Continuations preserve their required history. When older turns cannot free enough space, rebuild the outbound current turn from its original tool pairs. Reserve the user message, assistant calls and small results before sharing space among larger results. Mark omitted UTF-8 bytes and retain the full local transcript. `compacted_results` counts affected results per JSONL request. The budget applies to canonical encoded messages, not the protocol-specific HTTP body.
 
 For tracked desktop turns, baseline capture starts after dispatch and gates approval while streaming
 and cancellation remain active. Background reviews own a snapshot of the latest task evidence.
@@ -198,7 +200,7 @@ The editor borrows the loaded baseline, owns its text buffer and passes an immut
 
 `src/core/command.zig` starts each approved shell in the project directory with a small environment allowlist, not a copy of the application environment. A separate task drains both pipes and waits for exit; the supervisor covers both phases with one deadline. Cancellation terminates the process group on macOS or a Job Object on Windows. The Windows shell starts suspended until attached to the job. Shell commands run with the user's rights and are not restricted by file-tool path checks. Do not approve untrusted scripts. Output becomes part of the conversation, including on later requests.
 
-The job arena owns the transcript and approval paths. The UI drains complete assistant/tool pairs under the same mutex as streamed text. Chat reserves space for the maximum number of pairs before lending its initial history to the worker. Restoring a session checks call/result correlation and does not replay operations. A project path is not a blanket grant. Only use trusted project directories: component checks and no-follow opens are not an OS sandbox.
+The job arena owns the transcript and approval paths. The UI drains complete assistant/tool pairs under the same mutex as streamed text. The worker copies message descriptors while borrowing immutable payloads. It grows request and pair storage under lock before sending or approving a batch. Restoring a session checks call/result correlation and does not replay operations. A project path is not a blanket grant. Only use trusted project directories: component checks and no-follow opens are not an OS sandbox.
 
 Settings edit a separate draft. Provider tests use an isolated chat; route tests use an anonymous discovery request with a draft route. Workers snapshot network strings and wipe password copies before release. Direct is the default. Static system proxy selection uses CFNetwork on macOS and WinHTTP configuration on Windows. An HTTP proxy receives absolute-form HTTP requests or a CONNECT handshake before origin TLS. Proxy credentials never enter the tunneled request. No automatic direct fallback. A proxy connection/tunnel timeout is not a model-generation deadline.
 

@@ -22,7 +22,7 @@ const Thread = struct {
     changes: ?changes.Baseline = null,
     messages: []const Message,
     compact_history: bool = false,
-    compact_results: bool = true,
+    compact_results: ?bool = null, // Legacy desktop preference, ignored on restore.
     track_changes: bool = false,
     fast: bool = false,
     reasoning: ?@import("../config.zig").Reasoning = null,
@@ -190,7 +190,6 @@ pub fn restore(s: *Store, app: anytype) !void {
         current.draft.set(t.draft);
         if (current.draft.text().len != t.draft.len) return error.OutOfMemory;
         current.chat.compact_history = t.compact_history;
-        current.runtime.compact_results = t.compact_results;
         current.runtime.track_changes = !detached and t.project.len != 0 and t.track_changes;
         try current.chat.history.ensureTotalCapacity(s.a, t.messages.len);
         for (t.messages) |m| current.chat.history.appendAssumeCapacity(try m.clone(s.a));
@@ -243,7 +242,6 @@ fn revision(app: anytype) u64 {
         std.hash.autoHash(&hash, t.runtime.brief.entries.items.len);
         std.hash.autoHash(&hash, t.runtime.tracking.base != null);
         std.hash.autoHash(&hash, t.chat.compact_history);
-        std.hash.autoHash(&hash, t.runtime.compact_results);
         std.hash.autoHash(&hash, t.runtime.track_changes);
         std.hash.autoHash(&hash, t.chat.config.reasoning);
         if (@hasField(@TypeOf(t.*), "fast")) std.hash.autoHash(&hash, t.fast);
@@ -347,7 +345,6 @@ fn capture(a: std.mem.Allocator, app: anytype) !Snapshot {
                 null,
             .messages = messages,
             .compact_history = chat.compact_history,
-            .compact_results = t.runtime.compact_results,
             .track_changes = t.runtime.track_changes,
             .reasoning = chat.config.reasoning,
             .fast = if (@hasField(@TypeOf(t.*), "fast")) t.fast else false,
@@ -478,7 +475,7 @@ test "store restores legacy snapshots and persists role, brief and baseline with
     t.runtime.syncProject(&t.chat);
     try t.runtime.setRole(&t.chat, "review");
     t.runtime.track_changes = true;
-    t.runtime.compact_results = false;
+    t.chat.compact_history = true;
     t.fast = true;
     t.chat.config.reasoning = .high;
     try t.runtime.brief.add(a, .{ .kind = .fact, .text = "关键事实" }, false);
@@ -495,7 +492,7 @@ test "store restores legacy snapshots and persists role, brief and baseline with
     const r = app2.threads.items[0];
     try std.testing.expect(app2.language == .en);
     try std.testing.expect(r.fast and r.chat.config.reasoning == .high);
-    try std.testing.expect(r.runtime.track_changes and !r.runtime.compact_results);
+    try std.testing.expect(r.runtime.track_changes and r.chat.compact_history);
     try std.testing.expectEqualStrings("Work", app2.projects.find(root).?.name);
     try std.testing.expectEqualStrings("review", r.runtime.role.?);
     try std.testing.expectEqual(@as(usize, 1), r.runtime.brief.entries.items.len);

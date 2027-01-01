@@ -90,6 +90,11 @@ fn lookup(m: *Manager, task: ?usize, id: usize) !*Job {
     return job;
 }
 
+pub fn isRunning(m: *Manager, task: usize, id: usize) !bool {
+    const job = try m.lookup(task, id);
+    return !job.done.isSet();
+}
+
 pub fn access(m: *Manager, task: ?usize, id: usize, action: Action, a: Allocator) ![]const u8 {
     const job = try m.lookup(task, id);
     switch (action) {

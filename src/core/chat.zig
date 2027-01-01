@@ -19,7 +19,7 @@ chat_dir: []const u8 = "",
 command_env: @import("command.zig").Environment = .{},
 read_once: ?[]const u8 = null,
 enabled: @import("tools.zig").Enabled = .full,
-max_tool_calls: usize = agent.max_calls,
+max_tool_calls: ?usize = agent.max_calls,
 max_requests: ?usize = null,
 task: ?Task = null,
 task_request_start: usize = 0,
@@ -121,7 +121,7 @@ pub fn send(self: *Chat, model: []const u8, text: []const u8) !void {
 
 pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []const u8) !void {
     if (self.job != null) return error.Busy;
-    if (self.max_tool_calls > agent.hard_max_calls) return error.InvalidMaxToolCalls;
+    if (self.max_tool_calls) |limit| if (limit > agent.hard_max_calls) return error.InvalidMaxToolCalls;
     if (self.changedEndpoint()) return error.EndpointChanged;
     const uri = try self.config.validate();
     const name = std.mem.trim(u8, model, " \t\r\n");
@@ -132,11 +132,10 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     const web = self.config.web_search and self.enabled.contains(.web) and std.mem.eql(u8, name, self.config.web_model);
     const general = (self.toolRoot().len != 0 or self.enabled.contains(.clock)) and std.mem.eql(u8, name, self.config.tool_model);
     const tools = self.max_tool_calls != 0 and (web or general);
-    const calls = if (tools) self.max_tool_calls else 0;
-    try self.history.ensureUnusedCapacity(a, 2 + calls * 2);
+    try self.history.ensureUnusedCapacity(a, 2);
     try self.outcomes.ensureUnusedCapacity(a, 1);
     if (!@import("context.zig").fitsUser(text, self.config.budget())) return error.ContextTooLarge;
-    try self.sent_requests.ensureUnusedCapacity(a, calls + 1);
+    try self.sent_requests.ensureUnusedCapacity(a, 1);
     const content = try a.dupe(u8, text);
     errdefer a.free(content);
     const image = if (self.pending_image) |img| try a.dupe(u8, img) else null;
@@ -200,18 +199,20 @@ pub fn poll(self: *Chat) !void {
     {
         defer j.mutex.unlock(self.io);
         self.approval = if (done or j.stop.isSet()) null else j.prompt;
-        if (done or j.consumed < j.published) {
+        if (done or j.consumed < j.pairs.items.len) {
             self.running_command = false;
             self.running_web = null;
         }
-        while (j.consumed < j.published) : (j.consumed += 2) {
+        try self.history.ensureUnusedCapacity(self.allocator, j.pairs.items.len - j.consumed + 1);
+        try self.sent_requests.ensureUnusedCapacity(self.allocator, j.requests.items.len - j.recorded);
+        while (j.consumed < j.pairs.items.len) : (j.consumed += 2) {
             if (j.checkpoint_pairs) {
                 self.verification = j.verification;
                 self.tool_failures = j.tool_failures;
             }
-            const assistant = try j.pairs[j.consumed].clone(self.allocator);
+            const assistant = try j.pairs.items[j.consumed].clone(self.allocator);
             errdefer assistant.deinit(self.allocator);
-            const result = try j.pairs[j.consumed + 1].clone(self.allocator);
+            const result = try j.pairs.items[j.consumed + 1].clone(self.allocator);
             self.history.appendAssumeCapacity(assistant);
             self.history.appendAssumeCapacity(result);
             self.reply.clearRetainingCapacity();
@@ -219,11 +220,11 @@ pub fn poll(self: *Chat) !void {
         // Only the last published request could have received usage since the previous poll.
         if (j.recorded > 0) {
             const record = self.sent_requests.lastPtr().?;
-            record.usage = j.requests[j.recorded - 1].usage;
-            record.native_search = j.requests[j.recorded - 1].native_search;
+            record.usage = j.requests.items[j.recorded - 1].usage;
+            record.native_search = j.requests.items[j.recorded - 1].native_search;
         }
-        while (j.recorded < j.sent_count) : (j.recorded += 1) {
-            const r = j.requests[j.recorded];
+        while (j.recorded < j.requests.items.len) : (j.recorded += 1) {
+            const r = j.requests.items[j.recorded];
             std.debug.assert(r.end <= self.history.items.len);
             self.sent_requests.appendAssumeCapacity(try r.clone(self.allocator));
         }
