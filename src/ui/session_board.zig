@@ -18,6 +18,7 @@ pub const Action = union(enum) { back, files, review, path: []const u8, output: 
 
 pub fn toolStatus(result: ?@import("../core/tools.zig").Result) i18n.Key {
     const value = result orelse return .invalid_record;
+    if (value.invalidArguments()) return .tool_not_run;
     if (value.uncertain == true) return .result_unknown;
     return switch (value.status) {
         .success => .success,
@@ -55,7 +56,12 @@ pub fn turnReason(c: *ui.Context, outcome: Chat.Outcome) ?[]const u8 {
         .tool_limit => i18n.tr(.turn_limit),
         .context_limit => i18n.tr(.context_limit),
         .failed => switch (outcome.http_status) {
-            0 => i18n.tr(.turn_failed),
+            0 => if (outcome.failure_kind) |failure| i18n.tr(switch (failure) {
+                .empty => .empty_reply,
+                .stream => .invalid_stream,
+                .provider => .incomplete_response,
+                .tool => .bad_tool,
+            }) else i18n.tr(.turn_failed),
             401, 403 => i18n.tr(.auth_failed),
             else => i18n.fmt(c, .turn_http, .{outcome.http_status}),
         },

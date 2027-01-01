@@ -422,7 +422,6 @@ fn rolesTab(s: *Panel, c: *ui.Context, p: Palette, chat: *Chat, controller: *Con
         if (!can_bind_role and chat.history.items.len > 0) {
             ui.text(c, i18n.tr(.role_locked), .{ .size = 11.5, .color = p.hint, .wrap = true });
         }
-        _ = controls.toggleRow(c, p, i18n.tr(.compact_results), i18n.tr(.compact_info), &controller.compact_results, !idle);
     }
     {
         const sec = ui.div(c).column().wFull().gap(6);

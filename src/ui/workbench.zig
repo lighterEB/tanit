@@ -8,7 +8,7 @@ const controls = @import("controls.zig");
 const Workbench = @This();
 const Notifications = @import("notifications.zig");
 const message_actions = @import("message_actions.zig");
-const Fork = struct { id: usize, end: ?usize = null, action: message_actions.Action = .branch };
+const Fork = struct { id: usize, handoff: bool = false, end: ?usize = null, action: message_actions.Action = .branch };
 const Workspace = @import("workspace_panel.zig");
 const Board = @import("session_board.zig");
 
@@ -126,7 +126,7 @@ pub fn start(s: *Workbench, chat: Chat) !void {
         t.provider_protocol = chat.config.protocol;
     }
     t.chat.command_env = s.command_env;
-    t.chat.max_tool_calls = 12;
+    t.chat.max_tool_calls = null;
     t.chat.search_endpoint = if (s.environ) |env| env.get("TANIT_SEARCH_URL") else null;
     s.next_id += 1;
     s.thread_menu_id = null;
@@ -229,7 +229,6 @@ fn forkThreadById(s: *Workbench, fork: Fork) !void {
     dst.provider_protocol = src.provider_protocol;
     dst.fast = src.fast;
     dst.chat.compact_history = src.chat.compact_history;
-    dst.runtime.compact_results = src.runtime.compact_results;
     dst.pending_provider = src.pending_provider;
     if (src.runtime.role) |role| dst.runtime.role = try a.dupe(u8, role);
     for (src.runtime.brief.entries.items) |entry| try dst.runtime.brief.add(a, entry, false);
@@ -245,7 +244,13 @@ fn forkThreadById(s: *Workbench, fork: Fork) !void {
         if (outcome.end > end) break;
         try dst.chat.outcomes.append(a, outcome);
     }
-    if (replay) {
+    if (fork.handoff) {
+        var scratch = std.heap.ArenaAllocator.init(a);
+        defer scratch.deinit();
+        const draft = try runtime.Handoff.draft(scratch.allocator(), &src.chat);
+        dst.draft.set(draft);
+        if (dst.draft.text().len != draft.len) return error.OutOfMemory;
+    } else if (replay) {
         const original = src.chat.history.items[end];
         dst.draft.set(original.content);
         if (original.image) |url| try dst.extras.restoreImage(a, url);
@@ -954,6 +959,13 @@ fn toolActivity(c: *ui.Context, p: Palette, records: []const Message, index: usi
     if (m.tool_calls) |calls| {
         if (index + 1 < records.len and records[index + 1].role == .tool) {
             const result = records[index + 1];
+        // Older sessions could record a text-only tool attempt as a completed reply.
+        if (index > 0 and t.chat.history.items[index - 1].role == .tool and
+            std.mem.startsWith(u8, std.mem.trimStart(u8, m.content, " \t\r\n"), @import("../core/provider.zig").dsml_calls))
+        {
+            ui.text(c, i18n.tr(.unexecuted_call), .{ .size = 13, .color = c.theme.muted, .wrap = true });
+            return;
+        }
             if (calls.len == 1 and std.mem.eql(u8, calls[0].id, result.tool_call_id orelse "")) {
                 ui.key(c, c.print("step-{d}", .{index}));
                 step(c, p, m, result);
@@ -1026,11 +1038,11 @@ fn activityRow(c: *ui.Context, p: Palette, icon: []const u8, title: []const u8, 
     if (hit.focus_visible) _ = row.border(p.ring);
     if (!busy) ui.icon(c, icon, .{ .size = 13, .color = c.theme.muted });
     if (busy) shimmer(c, title) else ui.text(c, title, .{ .size = 13, .color = if (hit.hovered or state.open) c.theme.text else c.theme.muted, .truncate = .middle });
-    const subject = ui.div(c).row().grow().clip();
+    const subject = ui.div(c).row().w(0).grow().clip();
     if (detail.len != 0) ui.text(c, Thread.preview(c, std.mem.sliceTo(detail, '\n')), .{ .size = 12.5, .color = p.hint, .truncate = .middle });
     subject.end();
     if (outcome) |key| {
-        if (key != .success) ui.text(c, i18n.tr(key), .{ .size = 12, .color = if (key == .denied or key == .interrupted) p.warning else c.theme.danger });
+        if (key != .success) ui.text(c, i18n.tr(key), .{ .size = 12, .color = if (key == .denied or key == .interrupted or key == .tool_not_run) p.warning else c.theme.danger });
     }
     ui.icon(c, if (state.open) "chevron.down" else "chevron.right", .{ .size = 10, .color = p.hint });
     return state.open;
@@ -1119,7 +1131,7 @@ fn status(chat: *Chat, controller: *runtime.Controller, c: *ui.Context) []const 
         error.EndpointChanged => i18n.tr(.endpoint_changed),
         error.ProjectSelection => i18n.tr(.picker_failed),
         error.Canceled => i18n.tr(.stopped),
-        error.HttpStatus => i18n.fmt(c, .http_error, .{chat.http_status}),
+        error.HttpStatus => if (@import("../core/provider.zig").httpFailure(chat.http_status) == .auth) i18n.tr(.auth_failed) else i18n.fmt(c, .http_error, .{chat.http_status}),
         error.InvalidStream => i18n.tr(.invalid_stream),
         error.CertificateBundleLoadFailure => i18n.tr(.secure_connection),
         error.ProviderError, error.UnsupportedFinish => i18n.tr(.incomplete_response),
@@ -1501,7 +1513,7 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) void {
         }
         return;
     }
-    if (web_call) {
+    if (web_call and outcome.status != .tool_not_run) {
         webDetails(c, p, result);
         return;
     }
@@ -1512,7 +1524,7 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) void {
         ui.text(c, i18n.tr(.invalid_record), .{ .color = c.theme.danger });
         return;
     };
-    ui.text(c, if (data.text.len > 0) data.text else i18n.tr(outcome.status.?), .{ .size = 12.5, .mono = true, .wrap = true, .leading = 1.45 });
+    ui.text(c, if (data.invalidArguments()) i18n.tr(.tool_invalid_input) else if (data.text.len > 0) data.text else i18n.tr(outcome.status.?), .{ .size = 12.5, .mono = true, .wrap = true, .leading = 1.45 });
     if (activityRow(c, p, "slider.horizontal.3", i18n.tr(.tool_arguments), call.function.name, null, false)) {
         ui.text(c, call.function.arguments, .{ .size = 12, .mono = true, .color = c.theme.muted, .wrap = true });
     }
@@ -1863,7 +1875,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         if (notice.len != 0) {
             const kind: @import("nanoui").kit.Status = if (t.chat.failure) |err| switch (err) {
                 error.Canceled => .info,
-                error.ToolDenied, error.ToolLimit => .warning,
+                error.ToolDenied, error.ToolLimit, error.NoProgress, error.UnconfirmedOperation, error.TextToolCall, error.ModelIdleTimeout => .warning,
                 else => .danger,
             } else .info;
             controls.report(notice, .{ .kind = kind });
@@ -2132,14 +2144,15 @@ fn recoveryBar(s: *Workbench, c: *ui.Context, p: Palette, t: *Thread) void {
         s.workspace.activate(t.id, .review);
         s.runtime_panel.requestRecoveryCheck(c, t.id, &t.chat, &t.runtime);
     }
-    if (ui.button(c, i18n.tr(.compact_resume), .{ .variant = .secondary, .size = 12 }).clicked) {
-        t.runtime.startTurn(&t.chat, s.composer.model.text(), runtime.Handoff.prompt, .handoff) catch |err| {
-            t.chat.failure = err;
-        };
-        c.frameIn(0.033);
+    if (t.chat.outcomes.last().?.kind == .context_limit or (t.chat.failure != null and (t.chat.failure.? == error.ResumeContextMissing or t.chat.failure.? == error.ContextTooLarge))) {
+        if (ui.button(c, i18n.tr(.resume_new), .{ .variant = .primary, .size = 12 }).clicked) {
+            s.pending_thread_op = .{ .fork = .{ .id = t.id, .end = 0, .handoff = true } };
+            c.changed = true;
+        }
+        return;
     }
     if (ui.button(c, i18n.tr(.resume_task), .{ .variant = .primary, .size = 12 }).clicked) {
-        t.runtime.startTurn(&t.chat, s.composer.model.text(), runtime.Handoff.prompt, .continuation) catch |err| {
+        t.runtime.startTurn(&t.chat, s.composer.model.text(), i18n.tr(.handoff_continue), .continuation) catch |err| {
             t.chat.failure = err;
         };
         c.frameIn(0.033);

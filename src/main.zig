@@ -465,10 +465,14 @@ test "recovery bar appears only for resumable outcomes on the matching endpoint"
     defer window.deinit();
     window.settle(0.1);
     try std.testing.expect(window.hasText(i18n.text(.zh_cn, .resume_task)));
-    try std.testing.expect(window.hasText(i18n.text(.zh_cn, .compact_resume)));
+    try std.testing.expect(!window.hasText(i18n.text(.zh_cn, .resume_new)));
     state.language = .en;
     window.settle(0.2);
-    try std.testing.expect(window.hasText(i18n.text(.en, .resume_task)) and window.hasText(i18n.text(.en, .compact_resume)));
+    try std.testing.expect(window.hasText(i18n.text(.en, .resume_task)));
+    t.chat.outcomes.items[0].kind = .context_limit;
+    window.settle(0.1);
+    try std.testing.expect(window.hasText(i18n.text(.en, .resume_new)) and !window.hasText(i18n.text(.en, .resume_task)));
+    t.chat.outcomes.items[0].kind = .stopped;
     try std.testing.expect(window.hasText("半截回复") and !window.hasText(i18n.text(.zh_cn, .resume_task)));
     state.language = .zh_cn;
     // Editing the only saved connection from Chat to Responses must keep the thread usable.
@@ -497,6 +501,17 @@ test "approval card renders scoped read, MCP and background process actions" {
     const tools = @import("core/tools.zig");
     const profile = try @import("config.zig").Profile.init(a, "http://127.0.0.1:1/v1/chat/completions", "m", "");
     var chat: runtime.Chat = .{
+    t.chat.origin = t.chat.destination();
+    t.chat.outcomes.items[0].kind = .context_limit;
+    window.settle(0.2);
+    try window.clickText(i18n.tr(.resume_new));
+    window.settle(0.2);
+    try std.testing.expectEqual(2, state.threads.items.len);
+    const next = state.threads.items[state.active];
+    try std.testing.expect(next.chat.history.items.len == 0 and next.chat.job == null);
+    try std.testing.expect(std.mem.find(u8, next.draft.text(), "任务") != null);
+    try std.testing.expect(std.mem.find(u8, next.draft.text(), "半截回复") == null);
+    try std.testing.expectEqualStrings("半截回复", t.chat.history.items[1].content);
         .allocator = a,
         .io = io,
         .config = profile.provider(),

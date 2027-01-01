@@ -336,10 +336,7 @@ test "workflow panel switches runtime tabs without losing the draft and yields t
     try window.clickText(i18n.tr(.workflow));
     window.settle(0.2);
     try std.testing.expect(state.runtime_panel.owner == state.threads.items[0].id);
-    const before_toggle = state.threads.items[0].runtime.compact_results;
-    try window.clickText(i18n.tr(.compact_results));
-    window.settle(0.1);
-    try std.testing.expect(state.threads.items[0].runtime.compact_results != before_toggle);
+    try std.testing.expect(window.hasText(i18n.tr(.current_chat)));
     for ([_][]const u8{ i18n.tr(.skills), "MCP" }) |tab| {
         try window.clickText(tab);
         window.settle(0.2);
