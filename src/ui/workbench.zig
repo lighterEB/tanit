@@ -30,6 +30,9 @@ search: ui.TextBuffer = .{},
 search_visible: bool = false,
 collapsed: bool = false,
 compact_menu: bool = false,
+left_slide: Slide = .{},
+right_slide: Slide = .{},
+last_wide: ?bool = null,
 appearance: ?bool = null,
 language: i18n.Language = .auto,
 system_locale: i18n.Locale = if (@import("builtin").is_test) .zh_cn else .en,
@@ -85,10 +88,17 @@ const Thread = struct {
     jump_to_latest: bool = false,
     descent: ?struct { id: u64, offset: f32, speed: f32, last_time: f64 } = null,
     show_requests: bool = false,
-    launch_motion: ?struct { start: f64, y: f32 } = null,
+    launch_motion: ?struct { elapsed: f32 = 0, origin: ui.Rect, height: f32 = 111 } = null,
+
+    fn hasDraft(t: *Thread) bool {
+        return t.draft.text().len != 0 or t.extras.image_url != null or t.extras.attachments.items.len != 0 or t.runtime.skills.queue.items.len != 0;
+    }
 
     pub fn title(t: *Thread) []const u8 {
-        if (t.chat.history.items.len == 0) return i18n.tr(.untitled);
+        if (t.chat.history.items.len == 0) {
+            var lines = std.mem.tokenizeAny(u8, t.draft.text(), "\r\n");
+            return lines.next() orelse i18n.tr(.untitled);
+        }
         var lines = std.mem.tokenizeAny(u8, t.chat.history.items[0].content, "\r\n");
         return std.mem.trim(u8, lines.next() orelse i18n.tr(.untitled), " \t");
     }
@@ -379,10 +389,11 @@ fn newInProject(s: *Workbench, project: []const u8) void {
     s.thread_menu_id = null;
     s.search.clear();
     for (s.threads.items, 0..) |t, index| {
-        if (t.chat.history.items.len == 0 and std.mem.eql(u8, project, t.chat.project)) {
-            s.active = index;
-            break;
-        }
+        if (t.archived or t.chat.history.items.len != 0 or !std.mem.eql(u8, project, t.chat.project)) continue;
+        if (project.len == 0 and t.hasDraft()) continue;
+        if (index == s.active and project.len == 0) s.notify(i18n.tr(.chat_ready), .{ .duration = 1.4 });
+        s.active = index;
+        break;
     } else {
         const owned = s.allocator.dupe(u8, project) catch |err| {
             current.chat.failure = err;
@@ -405,15 +416,11 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
     const rail = ui.div(c).column().w(width).hFull().pt(6).pb(9).px(9).gap(5);
     defer rail.end();
     {
-        const top = ui.div(c).row().wFull().h(32).pl(if (mac) 72 else 2).gap(2).itemsCenter().windowDrag();
-        defer top.end();
-        if (controls.iconButton(c, p, "sidebar.left", i18n.tr(.collapse_sidebar), false)) {
-            if (c.size.w >= 820) s.collapsed = true;
-            s.compact_menu = false;
-        }
-        ui.div(c).grow().end();
+        const top = ui.div(c).row().wFull().h(32).itemsCenter().windowDrag();
+        top.end();
     }
     {
+        ui.key(c, "new-chat-button");
         const btn = ui.div(c).row().control().wFull().h(32).px(9).gap(9).itemsCenter().rounded(8);
         defer btn.end();
         c.addA11y(btn.index, .button, i18n.tr(.new_chat), "", false, true);
@@ -452,7 +459,6 @@ fn sidebar(s: *Workbench, c: *ui.Context, width: f32) void {
     controls.logo(c, 20);
     ui.text(c, "Tanit", .{ .size = 12.5, .weight = .semibold });
     ui.div(c).grow().end();
-    if (controls.iconButton(c, p, if (c.theme.dark) "sun.max" else "moon", if (c.theme.dark) i18n.tr(.switch_light) else i18n.tr(.switch_dark), false)) s.appearance = !c.theme.dark;
     if (controls.iconButton(c, p, "gearshape", i18n.tr(.settings), false)) {
         s.compact_menu = false;
         s.settings.show(.appearance);
@@ -479,7 +485,7 @@ fn groups(s: *Workbench, c: *ui.Context) !void {
             continue;
         }
         if (path.len == 0) {
-            if (sent) try chats.append(arena, i);
+            if (sent or (i != s.active and t.hasDraft())) try chats.append(arena, i);
         } else {
             const primary = if (s.projects.findLocal(path)) |project| project.roots[0] else path;
             const entry = try projects.getOrPut(arena, primary);
@@ -688,6 +694,8 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
     if (selected) _ = wrap.bg(s.palette.selection) else if (show_more) _ = wrap.bg(s.palette.hover);
     if (it.focus_visible) _ = wrap.border(s.palette.ring);
     if (it.clicked) s.selectThread(c, index, null);
+    const draft = t.chat.history.items.len == 0;
+    if (draft) controls.badge(c, i18n.tr(.draft_label), s.palette.inset, c.theme.muted, null);
     const name = ui.div(c).row().grow().clip();
     ui.text(c, title, .{ .size = 13, .weight = if (selected or t.unread) .medium else .regular, .color = if (selected or t.unread or show_more) c.theme.text else c.theme.muted, .truncate = .middle });
     name.end();
@@ -705,6 +713,10 @@ fn threadButton(s: *Workbench, c: *ui.Context, index: usize) void {
         }
     }
     row.end();
+    if (draft) {
+        if (it.clicked) t.draft.focus();
+        return;
+    }
     const more = ui.div(c).size(22, 22).center().control().rounded(5).opacity(if (show_more) 1 else 0).tooltip(i18n.tr(.thread_actions), .{});
     const mit = c.interact(more.index, .{ .focusable = true });
     c.addA11y(more.index, .button, i18n.tr(.thread_actions), title, menu_open, true);
@@ -1196,13 +1208,16 @@ fn launch(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, inert: bool) vo
         ui.div(c).h(if (c.size.h < 560) 27 else 31).end();
     }
     const shell_width = @min(width - @as(f32, if (c.size.h < 560) 24 else 0), 688);
-    if (inert) return s.composer.underlay(c, s.palette, &t.chat, shell_width);
+    if (inert) return s.composer.underlay(c, s.palette, shell_width);
     ui.key(c, c.print("composer-{d}", .{t.id}));
     const origin = ui.div(c).column().w(shell_width);
     defer origin.end();
     s.composer.draw(c, s.palette, &t.chat, &t.runtime, &t.draft, shell_width);
     if (t.chat.history.items.len != 0 and !c.reduce_motion and !c.reduced_motion) {
-        if (c.rects.get(origin.id())) |rect| t.launch_motion = .{ .start = c.time, .y = rect.y };
+        if (c.rects.get(origin.id())) |rect| {
+            t.launch_motion = .{ .origin = rect };
+            c.animating = true;
+        }
     }
 }
 
@@ -1354,7 +1369,65 @@ fn switchWorkspace(s: *Workbench, t: *Thread) void {
     }
     s.swapWorkspace(t);
     s.workspace_thread = t.id;
+    s.right_slide.initialized = false;
 }
+
+const Slide = struct {
+    initialized: bool = false,
+    target: f32 = 0,
+    value: f32 = 0,
+    velocity: f32 = 0,
+    last_time: f64 = 0,
+
+    fn jump(s: *Slide, open: bool, now: f64) void {
+        const dst: f32 = if (open) 1 else 0;
+        s.* = .{
+            .initialized = true,
+            .target = dst,
+            .value = dst,
+            .velocity = 0,
+            .last_time = now,
+        };
+    }
+
+    fn step(s: *Slide, c: *ui.Context, open: bool) f32 {
+        const dst: f32 = if (open) 1 else 0;
+        if (!s.initialized or c.reduce_motion or c.reduced_motion) {
+            s.jump(open, c.time);
+            return dst;
+        }
+        if (s.target != dst) {
+            s.target = dst;
+            // Anchor on the transition frame so an idle c.dt spike never
+            // skips the opening frames or snaps straight to the end.
+            s.last_time = c.time;
+            c.animating = true;
+            return s.value;
+        }
+        const dt: f32 = @floatCast(std.math.clamp(c.time - s.last_time, 0, 1.0 / 30.0));
+        s.last_time = c.time;
+        if (dt > 0 and (s.value != dst or s.velocity != 0)) {
+            // Exact critically damped spring (zeta = 1, omega = 34 rad/s):
+            // ~0.25s settle, zero overshoot, velocity-continuous reversal.
+            const omega: f32 = 34.0;
+            const x0 = s.value - dst;
+            const v0 = s.velocity;
+            const decay = @exp(-omega * dt);
+            const c2 = v0 + omega * x0;
+            const x = (x0 + c2 * dt) * decay;
+            const v = (v0 - c2 * omega * dt) * decay;
+            s.value = std.math.clamp(dst + x, 0, 1);
+            s.velocity = v;
+        }
+        if (@abs(s.value - dst) < 0.002 and @abs(s.velocity) < 0.03) {
+            s.value = dst;
+            s.velocity = 0;
+            return dst;
+        }
+        c.animating = true;
+        return s.value;
+    }
+};
 
 fn toggleWorkspace(s: *Workbench, t: *Thread) void {
     s.workspace.menu = false;
@@ -1416,9 +1489,6 @@ fn workspaceView(s: *Workbench, c: *ui.Context, t: *Thread, width: f32, full: bo
             .empty => {
                 s.closeWorkspace();
                 s.workspace.owner = t.id;
-            },
-            .close => {
-                s.toggleWorkspace(t);
             },
         }
         return;
@@ -1542,8 +1612,9 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) void {
     const req = tools.Request.parse(c.alloc(), call) catch null;
     const action = if (req) |item| i18n.tr(switch (item.kind) {
         .web => if (item.web.?.search) .feed_web_search else .feed_web_fetch,
+        .js => .feed_js,
         .clock => .feed_clock,
-        .read => .feed_read,
+        .read => if (item.directory) .feed_list else .feed_read,
         .search => .feed_search,
         .edit => .feed_edit,
         .create => .feed_create,
@@ -1563,7 +1634,7 @@ fn step(c: *ui.Context, p: Palette, request: Message, result: Message) void {
         .web => "globe",
         .search => "magnifyingglass",
         .read, .edit, .create => "doc.text",
-        .command, .clock => "wrench.and.screwdriver",
+        .command, .clock, .js => "wrench.and.screwdriver",
     } else "wrench.and.screwdriver";
     if (!activityRow(c, p, icon, action, detail, outcome.status, false)) {
         if (outcome.reason) |reason| {
@@ -1691,7 +1762,7 @@ fn settingsUnderlay(s: *Workbench, c: *ui.Context) void {
             ui.text(c, msg.content, .{ .size = p.reading_size, .wrap = true, .line_height = p.reading_size * 1.54 });
         }
         timeline.end();
-        s.composer.underlay(c, p, &current.chat, width);
+        s.composer.underlay(c, p, width);
     }
 }
 
@@ -1744,6 +1815,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         }
         if (active) c.frameIn(0.033);
     }
+    c.theme_chosen = if (s.appearance) |dark| if (dark) .dark_theme else .light else null;
     s.palette = @import("theme.zig").apply(c, s.appearance orelse c.theme.dark);
     s.palette.reading_size = @floatFromInt(s.reading_size);
     const p = s.palette;
@@ -1826,22 +1898,50 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         c.changed = true;
     }
     const wide = c.size.w >= 820;
-    const rail: f32 = if (wide and !s.collapsed) 242 else 0;
+    const mac = @import("builtin").os.tag == .macos;
     const root = ui.div(c).row().sizeFull();
     defer root.end();
     defer if (s.thread_menu_id != null) s.threadMenu(c);
-    if (!wide and s.compact_menu) {
-        const shade = ui.div(c).fixed().sizeFull().layer(5).bg(ui.Color.black.alpha(if (c.theme.dark) 0.5 else 0.28)).occlude();
-        if (shade.clicked() or controls.escape(c)) s.compact_menu = false;
+    if (wide) s.compact_menu = false;
+    const right_full_cover = !wide and s.workspace.owner == s.threads.items[s.active].id and !s.workspace.hidden;
+    if (wide or !right_full_cover) {
+        const left_was_open = if (wide) !s.collapsed else s.compact_menu;
+        const left_layer: u8 = if (!wide and (s.compact_menu or s.left_slide.value > 0)) 7 else 4;
+        ui.key(c, "sidebar-toggle");
+        const left_toggle = ui.div(c).fixed().layer(left_layer).offset(if (mac) 76 else 12, (c.title_bar_height - 28) / 2).size(28, 28).center();
+        if (controls.iconButton(c, p, "sidebar.left", i18n.tr(if (left_was_open) .collapse_sidebar else .expand_sidebar), false)) {
+            if (wide) {
+                s.collapsed = !s.collapsed;
+            } else {
+                s.compact_menu = !s.compact_menu;
+            }
+            c.changed = true;
+        }
+        left_toggle.end();
+    }
+    const left_open = if (wide) !s.collapsed else s.compact_menu;
+    if (s.last_wide != null and s.last_wide.? != wide) s.left_slide.jump(left_open, c.time);
+    s.last_wide = wide;
+    const left_progress = s.left_slide.step(c, left_open);
+    const rail: f32 = if (wide) @round(242 * left_progress) else 0;
+    if (!wide and left_progress > 0) {
+        const shade = ui.div(c).fixed().sizeFull().layer(5).bg(ui.Color.black.alpha((if (c.theme.dark) @as(f32, 0.5) else 0.28) * left_progress)).occlude();
+        if (shade.clicked() or controls.escape(c)) {
+            s.compact_menu = false;
+            c.changed = true;
+        }
         shade.end();
-        const drawer = ui.div(c).fixed().w(256).hFull().layer(6).bg(c.theme.background.alpha(0.97)).occlude().shadowLg();
+        const drawer = ui.div(c).fixed().offset(@round(256 * (left_progress - 1)), 0).w(256).hFull().layer(6).bg(c.theme.background.alpha(0.97)).occlude().shadowLg();
         defer drawer.end();
         s.sidebar(c, 256);
     }
-    if (wide) s.compact_menu = false;
     if (rail > 0) {
-        s.sidebar(c, rail - 1);
+        const clip = ui.div(c).row().w(rail).hFull().clip();
+        const slide = ui.div(c).row().w(242).hFull().offset(rail - 242, 0);
+        s.sidebar(c, 241);
         ui.div(c).w(1).hFull().bg(c.theme.border).end();
+        slide.end();
+        clip.end();
     }
     const current = s.threads.items[s.active];
     defer s.applyModelChoice(c, current);
@@ -1888,31 +1988,53 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         c.changed = true;
     }
     const available = c.size.w - rail;
+    const inset: f32 = if (mac) 12 else 144;
+    const was_open = s.workspace.owner == current.id and !s.workspace.hidden;
+    ui.key(c, "workspace-toggle");
+    const toggle = ui.div(c).fixed().layer(4).offset(c.size.w - inset - 28, (c.title_bar_height - 28) / 2).size(28, 28).center();
+    if (controls.iconButton(c, p, if (was_open) "sidebar.right.open" else "sidebar.right", i18n.tr(if (was_open) .collapse_workspace else .open_workspace), false)) {
+        s.toggleWorkspace(current);
+        c.changed = true;
+    }
+    toggle.end();
     const panel_open = s.workspace.owner == current.id and !s.workspace.hidden;
-    const file_width: f32 = if (panel_open) s.workspace.width else 0;
-    if (panel_open and (!wide or available - file_width < 365)) return s.workspaceView(c, current, available, true);
-    defer if (panel_open and s.workspace.owner == current.id and !s.workspace.hidden) {
-        s.workspace.divider(c, p, available);
-        s.workspaceView(c, current, file_width, false);
+    const progress = s.right_slide.step(c, panel_open);
+    const target_rail: f32 = if (wide and !s.collapsed) 242 else 0;
+    const target_available = c.size.w - target_rail;
+    const full = !wide or target_available - s.workspace.width < 365;
+    const panel_target_width = @round(if (full) target_available else s.workspace.width);
+    const target_file_width: f32 = if (!panel_open or full) 0 else panel_target_width + 5;
+    const file_width: f32 = if (full) 0 else @round((panel_target_width + 5) * progress);
+    if (full and progress == 1) return s.workspaceView(c, current, panel_target_width, true);
+    defer if (progress > 0 and s.workspace.owner == current.id) {
+        // Slide the whole host so the tab strip and file editor keep their width.
+        const slide = if (full)
+            ui.div(c).fixed().layer(3).offset(@round(c.size.w - panel_target_width * progress), 0).w(panel_target_width).hFull().occlude()
+        else
+            ui.div(c).row().w(file_width).hFull().clip();
+        defer slide.end();
+        const inner = ui.div(c).row().w(if (full) panel_target_width else panel_target_width + 5).hFull();
+        defer inner.end();
+        if (!full) s.workspace.divider(c, p, available);
+        s.workspaceView(c, current, panel_target_width, full);
     };
     ui.key(c, "stage");
-    const panel = ui.div(c).column().sizeFull().grow().bg(c.theme.surface).clip().itemsCenter().pb(if (current.chat.history.items.len == 0) 0 else if (c.size.h < 560) 10 else 14);
+    const bottom: f32 = if (current.chat.history.items.len == 0) 0 else if (c.size.h < 560) 10 else 14;
+    const panel = ui.div(c).column().sizeFull().grow().bg(c.theme.surface).clip().itemsCenter().pb(bottom);
     defer panel.end();
     const pane_width = available - file_width;
-    const mac = @import("builtin").os.tag == .macos;
-    const left: f32 = if (mac and rail == 0) 76 else 12;
-    const right: f32 = if (mac or panel_open) 12 else 144;
-    const room = pane_width - left - right - @as(f32, if (rail == 0) 74 else 40);
+    const target_pane_width = @max(260, c.size.w - target_rail - target_file_width);
+    const left_toggle_clear: f32 = if (mac) 112 else 48;
+    const left: f32 = @max(12, left_toggle_clear - rail);
+    const right = @max(12, inset + 36 - file_width);
+    const target_left: f32 = @max(12, left_toggle_clear - target_rail);
+    const target_right: f32 = @max(12, inset + 36 - target_file_width);
+    const room = target_pane_width - target_left - target_right;
     const inline_status = current.page_end == null and current.chat.job != null and !current.chat.stopping() and current.runtime.pendingApproval() == null;
     const header_status = !inline_status and room >= 510 and current.runtime.isRunning(&current.chat) and current.chat.failure == null and !current.chat.changedEndpoint();
     {
         const header = ui.div(c).row().wFull().h(c.title_bar_height).pl(left).pr(right).itemsCenter().gap(8).windowDrag();
         defer header.end();
-        if (rail == 0) {
-            if (controls.iconButton(c, p, "sidebar.left", i18n.tr(.expand_sidebar), false)) {
-                if (wide) s.collapsed = false else s.compact_menu = true;
-            }
-        }
         const selected = current;
         const show_title = room >= 230 and selected.chat.history.items.len != 0;
         const title_max: f32 = if (show_title) @min(300, room * 0.32) else 0;
@@ -1935,14 +2057,10 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
             const pending = current.runtime.pendingApproval() != null;
             controls.badge(c, status(&current.chat, &current.runtime, c), if (pending) p.warning_bg else p.inset, c.theme.text, null);
         }
-        if (controls.iconButton(c, p, "sidebar.right", i18n.tr(if (panel_open) .close else .open_workspace), panel_open)) {
-            s.toggleWorkspace(selected);
-            c.changed = true;
-        }
     }
     const t = current;
-    const timeline_width = pane_width - @as(f32, if (panel_open) 5 else 0);
-    const width = @max(260, @min(740, timeline_width - 44));
+    const timeline_width = pane_width;
+    const width = @round(@max(260, @min(740, target_pane_width - 44)));
     if (t.pending_provider != null or t.chat.changedEndpoint()) {
         if (t.transfer_target == null) controls.report(i18n.tr(if (t.pending_provider != null) .choose_again else .endpoint_changed), .{ .kind = .warning });
     } else if (!t.runtime.isRunning(&t.chat)) {
@@ -1962,19 +2080,6 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         ui.text(c, status(&t.chat, &t.runtime, c), .{ .size = 12, .color = c.theme.muted, .wrap = true });
     }
     if (t.chat.history.items.len == 0) return s.launch(c, t, width, false);
-    if (t.launch_motion) |motion| {
-        const progress: f32 = @floatCast(std.math.clamp((c.time - motion.start) / 0.28, 0, 1));
-        if (progress >= 1 or c.reduce_motion or c.reduced_motion or t.runtime.pendingApproval() != null) {
-            t.launch_motion = null;
-        } else {
-            const bottom: f32 = if (c.size.h < 560) 10 else 14;
-            const dock_height: f32 = 82 + 8 + 21;
-            const distance = @max(0, c.size.h - bottom - dock_height - motion.y);
-            const remaining = 1 - progress;
-            _ = panel.pb(bottom + distance * remaining * remaining * remaining);
-            c.frameIn(1.0 / 120.0);
-        }
-    }
     if (!s.compact_menu and !s.composer.open and (c.shortcut(.{ .key = 'j', .cmd = true, .shift = true }) or c.shortcut(.{ .key = 'j', .ctrl = true, .shift = true }))) {
         t.page_end = null;
         t.jump_to_latest = true;
@@ -2012,7 +2117,9 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         if (width > 460) ui.text(c, i18n.fmt(c, .page_range, .{ first_visible + 1, end, history.len }), .{ .size = 11.5, .color = p.hint });
     }
     const follow = s.settings.follow and end == history.len and t.locate == null;
-    const gutter = @max(0, (timeline_width - width) / 2);
+    const gutter = @round(@max(0, (timeline_width - width) / 2));
+    const pad_left: f32 = if (timeline_width >= width + 44) gutter else 22;
+    const pad_right: f32 = if (timeline_width >= width + 44) gutter else 0;
     const fade_height: f32 = if (c.size.h < 560) 48 else 64;
     const overlap = 12;
     const conversation = ui.div(c).column().wFull().grow().itemsCenter().gap(-overlap);
@@ -2021,10 +2128,11 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         .width = .fill,
         .height = .fill,
         .grow = 1,
-        .gap = if (c.size.h < 560) 9 else 14,
+        .gap = 0,
         .follow_end = follow,
-        .padding = .{ .left = gutter, .right = gutter, .top = 18, .bottom = fade_height + overlap },
+        .padding = .{ .left = pad_left, .right = pad_right, .top = 18, .bottom = fade_height + overlap },
     }, c.print("timeline-{d}-{d}", .{ t.id, if (end == history.len) 0 else end }));
+    const content_col = ui.div(c).column().w(width).gap(if (c.size.h < 560) 9 else 14);
     if (c.input.scroll.y != 0 or c.scrollbar_drag != null or t.jump_to_latest or t.descent != null) t.picked_turn = null;
     const following = follow and (c.scroll_follow.get(scroll) orelse false);
     // Navigation changes the scroll box ID. Target the new page, not the one being left.
@@ -2135,6 +2243,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     if (end != history.len or !t.runtime.isRunning(&t.chat)) {
         s.writtenFiles(c, t, turn_start, history[turn_start..end]);
     }
+    content_col.end();
     ui.end(c);
     if (ui.scrollAtEnd(c, scroll) and ordinal > 0) reading = ordinal - 1;
     if (t.picked_turn) |picked| {
@@ -2142,7 +2251,26 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
     }
     timelineCursor(c, t, scroll, gutter, overlap, reading);
     ui.key(c, c.print("composer-{d}", .{t.id}));
-    const dock = ui.div(c).column().w(width).gap(8);
+    var dock_width = width;
+    var lift: f32 = 0;
+    if (t.launch_motion) |*motion| {
+        if (motion.elapsed >= 0.32 or c.reduce_motion or c.reduced_motion or t.runtime.pendingApproval() != null) {
+            t.launch_motion = null;
+        } else {
+            // Start at the last painted position, even after a slow send frame.
+            const x = motion.elapsed / 0.32;
+            const remaining = 1 - x * x * (3 - 2 * x);
+            dock_width += (motion.origin.w - width) * remaining;
+            lift = @max(0, c.size.h - bottom - motion.height - motion.origin.y) * remaining;
+            motion.elapsed += @min(c.dt, 1.0 / 30.0);
+            c.animating = true;
+        }
+    }
+    const dock_x: f32 = if (timeline_width < dock_width + 44) @round(22 - (timeline_width - dock_width) / 2) else 0;
+    const dock = ui.div(c).column().w(dock_width).gap(8).offset(dock_x, -lift);
+    if (t.launch_motion) |*motion| {
+        if (c.rects.get(dock.id())) |rect| motion.height = rect.h;
+    }
     defer dock.end();
     const above_end = !ui.scrollAtEnd(c, scroll);
     if (above_end) timelineFade(c, width, fade_height, overlap);
@@ -2193,7 +2321,7 @@ pub fn view(s: *Workbench, c: *ui.Context) void {
         recoveryBar(s, c, p, t);
     }
     ui.key(c, "input");
-    s.composer.draw(c, p, &t.chat, &t.runtime, &t.draft, width);
+    s.composer.draw(c, p, &t.chat, &t.runtime, &t.draft, dock_width);
     if (t.chat.history.items.len != history.len) {
         t.page_end = null;
         t.jump_to_latest = true;
@@ -2308,4 +2436,62 @@ fn nextPage(history: []const Message, end: usize) ?usize {
         count += 1;
     }
     return null;
+}
+
+test "sidebar slide spring avoids idle-dt jump, settles without overshoot and reverses smoothly" {
+    var c: ui.Context = undefined;
+    c.time = 10.0;
+    c.dt = 0.5;
+    c.reduce_motion = false;
+    c.reduced_motion = false;
+    c.animating = false;
+
+    var slide: Slide = .{};
+    try std.testing.expectEqual(@as(f32, 0), slide.step(&c, false));
+    try std.testing.expect(!c.animating);
+
+    // Idle frame with huge dt must not jump on the opening frame.
+    c.time += 0.5;
+    c.dt = 0.5;
+    const open_start = slide.step(&c, true);
+    try std.testing.expectEqual(@as(f32, 0), open_start);
+    try std.testing.expect(c.animating);
+
+    var prev = open_start;
+    var mid: f32 = 0;
+    for (0..6) |i| {
+        c.time += 1.0 / 60.0;
+        c.dt = 1.0 / 60.0;
+        c.animating = false;
+        const v = slide.step(&c, true);
+        try std.testing.expect(v > prev and v <= 1.0);
+        prev = v;
+        if (i == 5) mid = v;
+    }
+    try std.testing.expect(mid > 0.2 and mid < 0.99);
+
+    // Reverse mid-flight without snapping back to 0 or 1.
+    c.time += 1.0 / 60.0;
+    c.animating = false;
+    const rev_start = slide.step(&c, false);
+    try std.testing.expectEqual(mid, rev_start);
+    try std.testing.expect(c.animating);
+
+    var frames: usize = 0;
+    var cur = rev_start;
+    while (c.animating and frames < 24) : (frames += 1) {
+        c.time += 1.0 / 60.0;
+        c.dt = 1.0 / 60.0;
+        c.animating = false;
+        cur = slide.step(&c, false);
+        try std.testing.expect(cur >= 0 and cur <= 1.0);
+    }
+    try std.testing.expectEqual(@as(f32, 0), cur);
+    try std.testing.expect(!c.animating);
+    try std.testing.expect(frames <= 20);
+
+    // Reduced motion jumps straight to target.
+    c.reduced_motion = true;
+    try std.testing.expectEqual(@as(f32, 1), slide.step(&c, true));
+    try std.testing.expect(!c.animating);
 }

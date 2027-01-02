@@ -76,11 +76,11 @@ pub fn divider(s: *Panel, c: *ui.Context, p: Palette, available: f32) void {
     ui.div(c).w(1).hFull().bg(if (it.hovered or it.pressed) p.ring else c.theme.border).end();
 }
 
-pub const Action = union(enum) { select: Tab, empty, close };
+pub const Action = union(enum) { select: Tab, empty };
 
 pub fn bar(s: *Panel, c: *ui.Context, p: Palette, width: f32, full: bool, bound: bool) ?Action {
     const mac = @import("builtin").os.tag == .macos;
-    const row = ui.div(c).row().wFull().h(44).pl(if (full and mac and c.size.w < 820) 76 else 8).pr(if (!mac) 144 else 8).gap(2).itemsCenter().windowDrag();
+    const row = ui.div(c).row().wFull().h(44).pl(if (full and mac and c.size.w < 820) 76 else 8).pr(if (!mac) 180 else 48).gap(2).itemsCenter().windowDrag();
     defer row.end();
     // If the host couldn't switch (e.g. pending I/O), keep the current tab.
     s.closing = null;
@@ -108,7 +108,7 @@ pub fn bar(s: *Panel, c: *ui.Context, p: Palette, width: f32, full: bool, bound:
             };
         }
         defer tab.end();
-        if (active) _ = tab.bg(c.theme.surface).border(c.theme.border).shadowSm();
+        if (active) _ = tab.bg(c.theme.surface).border(c.theme.border);
         const title = i18n.tr(entry.label);
         const pick = ui.div(c).row().control().itemsCenter().h(26).gap(5);
         const it = c.interact(pick.index, .{ .focusable = true });
@@ -162,7 +162,6 @@ pub fn bar(s: *Panel, c: *ui.Context, p: Palette, width: f32, full: bool, bound:
             }
         }
     }
-    if (controls.iconButton(c, p, "xmark", i18n.tr(.close), false)) return .close;
     return null;
 }
 

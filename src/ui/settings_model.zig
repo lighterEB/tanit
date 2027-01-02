@@ -155,7 +155,7 @@ fn limitGroup(e: *Editor, c: *ui.Context, p: Palette, output: bool) void {
             1000, 2000, 4000 => c.print("{d}M", .{k / 1000}),
             else => c.print("{d}K", .{k}),
         };
-        if (ui.button(c, name, .{ .size = 11.5, .variant = if (value == k) .primary else .secondary }).clicked) {
+        if (optionChip(c, p, null, name, value == k, if (output) c.theme.success else p.ring)) {
             if (k == 0) field.clear() else field.set(c.print("{d}", .{k}));
             if (output) e.decimal_output = true;
             e.problem = null;
@@ -166,14 +166,17 @@ fn limitGroup(e: *Editor, c: *ui.Context, p: Palette, output: bool) void {
     if (value == null) ui.text(c, i18n.tr(if (output) .v6_invalid_out else .v6_invalid_ctx), .{ .size = 11, .wrap = true, .color = c.theme.danger });
 }
 
-fn capChip(c: *ui.Context, p: Palette, icon_name: []const u8, label: []const u8, active: bool) bool {
-    const chip = ui.div(c).row().control().itemsCenter().gap(5).h(28).px(10).rounded(7).bg(if (active) c.theme.accent else c.theme.surface).border(if (active) c.theme.accent else c.theme.border);
+fn optionChip(c: *ui.Context, p: Palette, icon_name: ?[]const u8, label: []const u8, active: bool, tone: ui.Color) bool {
+    const chip = ui.div(c).row().control().itemsCenter().gap(5).h(28).px(10).rounded(7)
+        .bg(if (active) tone.alpha(0.09) else c.theme.surface)
+        .border(if (active) tone.alpha(0.45) else c.theme.border);
     defer chip.end();
     c.addA11y(chip.index, .button, label, "", active, true);
     const it = c.interact(chip.index, .{ .focusable = true });
-    if (!active and (it.hovered or it.focus_visible)) _ = chip.bg(p.hover).border(if (it.focus_visible) p.ring else p.outline);
-    const fg = if (active) c.theme.accent_text else c.theme.text;
-    ui.icon(c, icon_name, .{ .size = 12, .color = fg });
+    if (!active and it.hovered) _ = chip.bg(p.hover).border(p.outline);
+    if (it.focus_visible) _ = chip.border(p.ring);
+    const fg = if (active) tone else c.theme.text;
+    if (icon_name) |icon| ui.icon(c, icon, .{ .size = 12, .color = fg });
     ui.text(c, label, .{ .size = 11.5, .weight = if (active) .semibold else .medium, .color = fg });
     return it.clicked;
 }
@@ -207,23 +210,23 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
         const caps = ui.div(c).column().wFull().gap(6);
         ui.text(c, i18n.tr(.v6_model_caps_lbl), .{ .size = 12, .weight = .semibold });
         const chips = ui.div(c).row().wFull().wrapRows(6).gap(6);
-        if (capChip(c, p, "wrench.and.screwdriver", i18n.tr(.v6_cap_tools), e.tools)) {
+        if (optionChip(c, p, "wrench.and.screwdriver", i18n.tr(.v6_cap_tools), e.tools, p.ring)) {
             e.tools = !e.tools;
             c.changed = true;
         }
-        if (capChip(c, p, "globe", i18n.tr(.v6_cap_web), e.web_search)) {
+        if (optionChip(c, p, "globe", i18n.tr(.v6_cap_web), e.web_search, c.theme.success)) {
             e.web_search = !e.web_search;
             c.changed = true;
         }
-        if (capChip(c, p, "photo", i18n.tr(.image_input), e.vision)) {
+        if (optionChip(c, p, "photo", i18n.tr(.image_input), e.vision, p.vision)) {
             e.vision = !e.vision;
             c.changed = true;
         }
-        if (s.protocol.metadata().priority and capChip(c, p, "bolt", i18n.tr(.v6_cap_fast), e.fast)) {
+        if (s.protocol.metadata().priority and optionChip(c, p, "bolt", i18n.tr(.v6_cap_fast), e.fast, p.fast)) {
             e.fast = !e.fast;
             c.changed = true;
         }
-        if (capChip(c, p, "sparkles", i18n.tr(.v6_cap_think), e.thinking)) {
+        if (optionChip(c, p, "sparkles", i18n.tr(.v6_cap_think), e.thinking, p.thinking)) {
             e.thinking = !e.thinking;
             if (!e.thinking) e.mapping_open = false;
             c.changed = true;
@@ -253,7 +256,7 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
             const map = if (automatic) defaults else spec.think_map;
             inline for (levels, efforts, 0..) |key, name, i| {
                 const active = @field(map, name).len != 0;
-                if (ui.button(c, i18n.tr(key), .{ .size = 11.5, .variant = if (active) .primary else .secondary }).clicked) {
+                if (optionChip(c, p, null, i18n.tr(key), active, p.effort(@field(config.Reasoning, name)))) {
                     if (automatic) e.setMap(defaults);
                     if (active) {
                         e.think_vals[i].clear();
@@ -284,13 +287,13 @@ pub fn draw(e: *Editor, s: *Settings, c: *ui.Context, p: Palette) void {
             header.end();
             if (e.mapping_open) {
                 const presets = ui.div(c).row().gap(6).itemsCenter();
-                if (ui.button(c, i18n.tr(.v6_think_map_preset_effort), .{ .size = 11, .variant = if (e.think_mode == .effort) .primary else .secondary }).clicked) {
+                if (optionChip(c, p, null, i18n.tr(.v6_think_map_preset_effort), e.think_mode == .effort, p.ring)) {
                     e.think_mode = .effort;
                     for (&e.think_vals, efforts) |*buf, val| buf.set(val);
                     e.problem = null;
                     c.changed = true;
                 }
-                if (ui.button(c, i18n.tr(.v6_think_map_preset_budget), .{ .size = 11, .variant = if (e.think_mode == .budget) .primary else .secondary }).clicked) {
+                if (optionChip(c, p, null, i18n.tr(.v6_think_map_preset_budget), e.think_mode == .budget, p.thinking)) {
                     e.think_mode = .budget;
                     for (&e.think_vals, budgets) |*buf, val| buf.set(val);
                     e.problem = null;

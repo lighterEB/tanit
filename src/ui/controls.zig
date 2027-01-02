@@ -73,10 +73,13 @@ pub fn iconButton(c: *ui.Context, p: Palette, icon: []const u8, label: []const u
     c.addA11y(button.index, .button, label, "", active, true);
     const it = c.interact(button.index, .{ .focusable = true });
     if (active or it.hovered or it.focus_visible) _ = button.bg(p.hover);
-    if (it.clicked) c.changed = true;
+    if (it.clicked) {
+        if (!it.focus_visible and std.mem.startsWith(u8, icon, "sidebar.")) c.focus = 0;
+        c.changed = true;
+    }
     const Icon = @import("composer_icons.zig").Icon;
     const fg = if (active or it.hovered) c.theme.text else c.theme.muted;
-    const glyph: ?Icon = if (std.mem.eql(u8, icon, "sidebar.left")) .sidebar else if (std.mem.eql(u8, icon, "sidebar.right")) .panelRight else if (std.mem.eql(u8, icon, "xmark")) .x else if (std.mem.eql(u8, icon, "plus")) .plus else if (std.mem.eql(u8, icon, "gearshape")) .settings else null;
+    const glyph: ?Icon = if (std.mem.eql(u8, icon, "sidebar.left")) .sidebar else if (std.mem.eql(u8, icon, "sidebar.right")) .panelRight else if (std.mem.eql(u8, icon, "sidebar.right.open")) .panelRightOpen else if (std.mem.eql(u8, icon, "xmark")) .x else if (std.mem.eql(u8, icon, "plus")) .plus else if (std.mem.eql(u8, icon, "gearshape")) .settings else null;
     if (glyph) |g| g.draw(c, if (g == .x or g == .plus) 13 else 15, fg) else ui.icon(c, icon, .{ .size = 14, .color = fg });
     return it.clicked;
 }

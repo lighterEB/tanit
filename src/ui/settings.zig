@@ -8,6 +8,7 @@ const ModelSpec = config.ModelSpec;
 const Chat = @import("../core/chat.zig");
 const Palette = @import("theme.zig").Palette;
 const controls = @import("controls.zig");
+const app_icons = @import("composer_icons.zig");
 const Settings = @This();
 const Network = @import("../core/network.zig").Settings;
 const providers = @import("providers.zig");
@@ -16,7 +17,7 @@ const Navigation = union(enum) { exit, page: Page, profile: usize, preset: provi
 
 pub const Page = enum { appearance, shortcuts, network, endpoint, agents, skills, mcp, security, data, about };
 const labels = [_]i18n.Key{ .general, .v6_pg_shortcuts, .v6_pg_network, .v6_pg_providers, .v6_pg_agents, .skills, .v6_pg_mcp, .v6_pg_security, .v6_pg_data, .about };
-const icons = [_][]const u8{ "sun.max", "keyboard", "globe", "cpu", "person", "sparkles", "powerplug", "shield", "externaldrive", "info.circle" };
+const icons = [labels.len]app_icons.Icon{ .sun, .keyboard, .globe, .cpu, .bot, .spark, .plug, .shield, .archive, .info };
 const keywords = [_][]const u8{ "语言 简体中文 英语 English language locale system theme appearance reading size font light dark send follow 主题 外观 字号 阅读 发送方式 跟随 浅色 深色", "shortcut Enter Cmd Ctrl Esc", "direct system port bypass proxy HTTP 直连 系统代理 端口 绕过", "protocol endpoint connection authentication key discovery tools API 协议 Chat Completions Responses Anthropic Messages OpenAI Gemini DeepSeek OpenRouter Ollama LM Studio Mistral Alibaba alias context fast 端点 连接 认证 密钥 发现 Token 工具调用", "agent role prompt 角色", "skill SKILL.md slash", "MCP server stdio http tool", "command file approval security grant 命令 文件 审批 授权", "session history storage path export clear 会话 历史 存储 路径 导出 清空", "version license 版本 许可 图标" };
 fn pageLabel(page: Page) []const u8 {
     return i18n.tr(labels[@backingInt(page)]);
@@ -542,7 +543,6 @@ fn endpoint(s: *Settings, c: *ui.Context, p: Palette, app: anytype) void {
         const sec = card(c);
         defer sec.end();
         const name_row = ui.div(c).row().itemsCenter().wFull().gap(12);
-        providers.icon(c, p, s.url.text());
         const name_info = ui.div(c).column().grow().gap(2);
         ui.text(c, i18n.tr(.v6_display_name), .{ .size = 13, .weight = .medium, .wrap = true });
         ui.text(c, i18n.tr(.v6_display_name_desc), .{ .size = 11.5, .color = c.theme.muted, .wrap = true });
@@ -874,7 +874,7 @@ fn navigation(s: *Settings, c: *ui.Context, p: Palette, thread: anytype) bool {
                 s.navigate(c, .{ .page = page });
                 c.changed = true;
             }
-            ui.icon(c, icons[idx], .{ .size = 14, .color = if (active or it.hovered) c.theme.text else c.theme.muted });
+            icons[idx].draw(c, 14, if (active or it.hovered) c.theme.text else c.theme.muted);
             ui.text(c, label, .{
                 .size = 12.5,
                 .weight = if (active) .semibold else .regular,
@@ -1258,10 +1258,10 @@ fn modelList(s: *Settings, c: *ui.Context, p: Palette, running: bool) void {
         else
             i18n.fmt(c, .v6_model_ctx_only, .{spec.context_k});
         ui.text(c, size_lbl, .{ .size = 10.5, .mono = true, .color = p.hint });
-        if (spec.tools) controls.badge(c, i18n.tr(.v6_cap_tools_short), p.inset, c.theme.muted, c.theme.border);
-        if (spec.web_search) controls.badge(c, i18n.tr(.v6_cap_web_short), p.ring.alpha(0.1), p.ring, null);
-        if (s.protocol.metadata().priority and spec.fast) controls.badge(c, i18n.tr(.v6_fast_mode), p.warning_bg, p.warning, null);
-        if (spec.thinking) controls.badge(c, i18n.tr(.v6_cap_think_short), p.inset, c.theme.muted, c.theme.border);
+        if (spec.tools) controls.badge(c, i18n.tr(.v6_cap_tools_short), p.ring.alpha(0.10), p.ring, null);
+        if (spec.web_search) controls.badge(c, i18n.tr(.v6_cap_web_short), p.success_bg, c.theme.success, null);
+        if (s.protocol.metadata().priority and spec.fast) controls.badge(c, i18n.tr(.v6_fast_mode), p.warning_bg, p.fast, null);
+        if (spec.thinking) controls.badge(c, i18n.tr(.v6_cap_think_short), p.thinking.alpha(0.1), p.thinking, null);
         meta.end();
         id_box.end();
         if (ui.button(c, i18n.tr(.edit), .{ .variant = .secondary, .size = 12, .disabled = running }).clicked) {

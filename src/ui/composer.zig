@@ -101,7 +101,7 @@ fn shellShadows(comptime dark: bool, focused: bool) []const ui.Shadow {
 }
 
 // Only the outer edges of an empty launcher are exposed beside the project dialog.
-pub fn underlay(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, width: f32) void {
+pub fn underlay(s: *Composer, c: *ui.Context, p: Palette, width: f32) void {
     const Icon = @import("composer_icons.zig").Icon;
     const shell = ui.div(c).column().w(width).h(82).px(11).pb(7).rounded(20).bg(p.elevated).border(p.outline.mix(p.divider, 0.75)).shadows(if (c.theme.dark) shellShadows(true, false) else shellShadows(false, false));
     defer shell.end();
@@ -110,7 +110,6 @@ pub fn underlay(s: *Composer, c: *ui.Context, p: Palette, chat: *Chat, width: f3
     defer bar.end();
     Icon.plus.draw(c, 15, c.theme.muted);
     ui.div(c).grow().end();
-    if (!@import("providers.zig").brand(c, chat.config.endpoint)) Icon.cpu.draw(c, 13, c.theme.muted);
     ui.text(c, if (s.model.text().len != 0) s.model.text() else i18n.tr(.choose_model), .{ .mono = true, .size = 12, .color = c.theme.muted, .truncate = .middle });
     Icon.chevDown.draw(c, 11, p.hint);
     const send = ui.div(c).size(29, 29).roundedFull().center().bg(c.theme.text.alpha(0.28));

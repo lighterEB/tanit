@@ -19,6 +19,19 @@ pub const Palette = struct {
     warning_bg: Color,
     success_bg: Color,
     danger_bg: Color,
+    thinking: Color,
+    vision: Color,
+    fast: Color,
+
+    pub fn effort(p: Palette, level: @import("../config.zig").Reasoning) Color {
+        return switch (level) {
+            .low => p.hint,
+            .medium => p.ring,
+            .high => p.thinking,
+            .xhigh => p.vision,
+            .max => p.fast,
+        };
+    }
 };
 
 pub fn apply(c: *ui.Context, dark: bool) Palette {
@@ -45,6 +58,9 @@ pub fn apply(c: *ui.Context, dark: bool) Palette {
     t.shadow = if (dark) .{ .a = 0.36 } else .{ .r = 15.0 / 255.0, .g = 18.0 / 255.0, .b = 26.0 / 255.0, .a = 0.08 };
     c.focus_ring = .{ .color = ring };
     return .{
+        .thinking = if (dark) .hex(0xc3a5ff) else .hex(0x6941a5),
+        .vision = if (dark) .hex(0xffa2cb) else .hex(0x993460),
+        .fast = if (dark) .hex(0xf2ba68) else .hex(0x894809),
         .elevated = if (dark) .hex(0x1b1f27) else .white,
         .outline = if (dark) .hex(0x2d323e) else .hex(0xd8dce3),
         .focused = if (dark) .hex(0x454d60) else .hex(0xb6bcc8),

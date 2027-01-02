@@ -5,6 +5,7 @@ const prefix = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" 
 pub const Icon = enum {
     sidebar,
     panelRight,
+    panelRightOpen,
     globe,
     chevRight,
     file,
@@ -31,11 +32,16 @@ pub const Icon = enum {
     brain,
     ellipsis,
     archive,
+    sun,
+    keyboard,
+    info,
+    shield,
     fork,
     pub fn draw(icon: Icon, c: *ui.Context, size: f32, color: ui.Color) void {
         const bytes: []const u8 = switch (icon) {
             .sidebar => prefix ++ "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><line x1=\"9\" y1=\"4\" x2=\"9\" y2=\"20\"/></svg>",
-            .panelRight => prefix ++ "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><line x1=\"15\" y1=\"4\" x2=\"15\" y2=\"20\"/></svg>",
+            .panelRight => prefix ++ "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><line x1=\"15\" y1=\"4\" x2=\"15\" y2=\"20\"/><path d=\"M10.5 9l-3 3 3 3\"/></svg>",
+            .panelRightOpen => prefix ++ "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><line x1=\"15\" y1=\"4\" x2=\"15\" y2=\"20\"/><path d=\"M7.5 9l3 3-3 3\"/></svg>",
             .globe => prefix ++ "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18\"/></svg>",
             .chevRight => prefix ++ "<polyline points=\"9 18 15 12 9 6\"/></svg>",
             .file => prefix ++ "<path d=\"M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z\"/><path d=\"M14 2v6h6\"/></svg>",
@@ -62,6 +68,10 @@ pub const Icon = enum {
             .brain => prefix ++ "<path d=\"M9.5 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 1 5.2A3 3 0 0 0 12 19V6.5A2.5 2.5 0 0 0 9.5 4Z\"/><path d=\"M14.5 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-1 5.2A3 3 0 0 1 12 19\"/></svg>",
             .ellipsis => prefix ++ "<circle cx=\"5\" cy=\"12\" r=\"1.3\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"12\" cy=\"12\" r=\"1.3\" fill=\"currentColor\" stroke=\"none\"/><circle cx=\"19\" cy=\"12\" r=\"1.3\" fill=\"currentColor\" stroke=\"none\"/></svg>",
             .archive => prefix ++ "<rect x=\"3\" y=\"4\" width=\"18\" height=\"5\" rx=\"1\"/><path d=\"M5 9v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9\"/><line x1=\"10\" y1=\"13\" x2=\"14\" y2=\"13\"/></svg>",
+            .sun => prefix ++ "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M5 19l1.4-1.4M17.6 6.4 19 5\"/></svg>",
+            .keyboard => prefix ++ "<rect x=\"2\" y=\"5\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M6 9h.5M10 9h.5M14 9h.5M18 9h.5M6 12h.5M10 12h.5M14 12h.5M18 12h.5M8 15h8\"/></svg>",
+            .info => prefix ++ "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 11v6M12 7h.01\"/></svg>",
+            .shield => prefix ++ "<path d=\"M12 3 20 6v5c0 5-3.3 8.5-8 10-4.7-1.5-8-5-8-10V6Z\"/><path d=\"m8 12 2.5 2.5L16 9\"/></svg>",
             .fork => prefix ++ "<circle cx=\"12\" cy=\"18\" r=\"2.5\"/><circle cx=\"6\" cy=\"6\" r=\"2.5\"/><circle cx=\"18\" cy=\"6\" r=\"2.5\"/><path d=\"M18 8.5v1.5a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8.5\"/><line x1=\"12\" y1=\"12\" x2=\"12\" y2=\"15.5\"/></svg>",
         };
         _ = ui.svg(c, .{ .key = @tagName(icon), .bytes = bytes, .size = size, .color = color });

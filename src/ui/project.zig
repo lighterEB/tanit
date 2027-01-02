@@ -155,6 +155,7 @@ pub fn approval(
         const left = ui.div(c).row().grow().itemsCenter().gap(7);
         const icon_name: []const u8 = if (is_mcp) "puzzlepiece.extension" else switch (op.kind) {
             .web => "globe",
+            .js => "terminal",
             .clock => "clock",
             .read => "doc.text",
             .edit => "pencil",
@@ -175,8 +176,9 @@ pub fn approval(
             }
         else switch (op.kind) {
             .web => i18n.tr(if (op.web.?.native) .native_approval else if (op.web.?.fallback) .fallback_approval else if (op.web.?.search) .approve_web_search else .approve_web_fetch),
+            .js => i18n.tr(.approve_js),
             .clock => i18n.tr(.approve_clock),
-            .read => if (op.batch != null)
+            .read => if (op.directory) i18n.tr(.approve_list) else if (op.batch != null)
                 i18n.tr(.approve_batch)
             else if (op.range != null)
                 i18n.tr(.approve_range)
@@ -185,7 +187,7 @@ pub fn approval(
             .edit => if (op.edits != null) i18n.tr(.approve_many) else i18n.tr(.approve_edit),
             .create => i18n.tr(.approve_create),
             .search => if (op.lookup.?.mode == .filename) i18n.tr(.approve_names) else i18n.tr(.approve_search),
-            .command => if (@import("builtin").target.os.tag == .windows) i18n.tr(.approve_cmd) else i18n.tr(.approve_shell),
+            .command => if (op.program != null) i18n.tr(.approve_program) else if (@import("builtin").target.os.tag == .windows) i18n.tr(.approve_cmd) else i18n.tr(.approve_shell),
         };
         ui.text(c, title, .{ .weight = .semibold, .size = 12.5, .wrap = true });
         left.end();
@@ -206,6 +208,10 @@ pub fn approval(
         c.node(details.index).style.selectable = true;
         if (op.web) |action| {
             ui.text(c, if (action.native) i18n.fmt(c, .native_details, .{ action.text, action.destination }) else i18n.fmt(c, .web_details, .{ action.text, action.destination, chat.config.endpoint }), .{ .size = 12.5, .wrap = true, .color = c.theme.muted });
+        } else if (op.js) |script| {
+            ui.text(c, i18n.fmt(c, .js_details, .{chat.config.endpoint}), .{ .size = 12, .wrap = true, .color = c.theme.muted });
+            for (script.read_files) |path| ui.text(c, path, .{ .mono = true, .wrap = true, .size = 12 });
+            ui.text(c, script.code, .{ .mono = true, .size = 12, .wrap = true });
         } else if (op.kind == .clock) {
             ui.text(c, i18n.fmt(c, .clock_details, .{chat.config.endpoint}), .{ .size = 12.5, .wrap = true, .color = c.theme.muted });
         } else if (op.external) |ext| {
@@ -266,7 +272,7 @@ pub fn approval(
     else if (is_process)
         i18n.tr(.confirm_job)
     else switch (op.kind) {
-        .web, .clock, .read => i18n.tr(.allow_once),
+        .web, .clock, .read, .js => i18n.tr(.allow_once),
         .edit => i18n.tr(.confirm_edit),
         .create => i18n.tr(.confirm_create),
         .search => i18n.tr(.confirm_search),

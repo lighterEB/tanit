@@ -10,7 +10,6 @@ pub const Preset = struct {
     name: []const u8 = "",
     url: []const u8 = "",
     protocol: Protocol = .chat,
-    svg: ?[]const u8 = null,
     bearer: bool = false,
     localized: ?i18n.Key = null,
 
@@ -20,15 +19,15 @@ pub const Preset = struct {
 };
 
 const presets = [_]Preset{
-    .{ .name = "OpenAI", .url = "https://api.openai.com/v1", .svg = @embedFile("brands/openai.svg"), .bearer = true },
-    .{ .name = "Anthropic", .url = "https://api.anthropic.com/v1", .protocol = .anthropic, .svg = @embedFile("brands/anthropic.svg"), .bearer = true },
-    .{ .name = "Google Gemini", .url = "https://generativelanguage.googleapis.com/v1beta/models", .protocol = .gemini, .svg = @embedFile("brands/googlegemini.svg"), .bearer = true },
-    .{ .name = "DeepSeek", .url = "https://api.deepseek.com/v1", .svg = @embedFile("brands/deepseek.svg"), .bearer = true },
-    .{ .name = "OpenRouter", .url = "https://openrouter.ai/api/v1", .svg = @embedFile("brands/openrouter.svg"), .bearer = true },
-    .{ .name = "Ollama", .url = "http://127.0.0.1:11434/v1", .svg = @embedFile("brands/ollama.svg") },
-    .{ .name = "LM Studio", .url = "http://127.0.0.1:1234/v1", .svg = @embedFile("brands/lmstudio.svg") },
-    .{ .name = "Mistral AI", .url = "https://api.mistral.ai/v1", .svg = @embedFile("brands/mistralai.svg"), .bearer = true },
-    .{ .name = "Alibaba Cloud", .localized = .v6_alibaba, .url = "https://dashscope.aliyuncs.com/compatible-mode/v1", .svg = @embedFile("brands/alibabacloud.svg"), .bearer = true },
+    .{ .name = "OpenAI", .url = "https://api.openai.com/v1", .bearer = true },
+    .{ .name = "Anthropic", .url = "https://api.anthropic.com/v1", .protocol = .anthropic, .bearer = true },
+    .{ .name = "Google Gemini", .url = "https://generativelanguage.googleapis.com/v1beta/models", .protocol = .gemini, .bearer = true },
+    .{ .name = "DeepSeek", .url = "https://api.deepseek.com/v1", .bearer = true },
+    .{ .name = "OpenRouter", .url = "https://openrouter.ai/api/v1", .bearer = true },
+    .{ .name = "Ollama", .url = "http://127.0.0.1:11434/v1" },
+    .{ .name = "LM Studio", .url = "http://127.0.0.1:1234/v1" },
+    .{ .name = "Mistral AI", .url = "https://api.mistral.ai/v1", .bearer = true },
+    .{ .name = "Alibaba Cloud", .localized = .v6_alibaba, .url = "https://dashscope.aliyuncs.com/compatible-mode/v1", .bearer = true },
     .{ .localized = .custom },
 };
 
@@ -41,13 +40,6 @@ fn matchingPreset(endpoint: []const u8) ?Preset {
         return preset;
     }
     return null;
-}
-
-pub fn brand(c: *ui.Context, endpoint: []const u8) bool {
-    const preset = matchingPreset(endpoint) orelse return false;
-    const bytes = preset.svg orelse return false;
-    _ = ui.svg(c, .{ .key = preset.name, .bytes = bytes, .size = 14 });
-    return true;
 }
 
 pub fn displayName(c: *ui.Context, profile: @import("../config.zig").Profile, index: usize) []const u8 {
@@ -70,12 +62,6 @@ pub fn label(protocol: Protocol) []const u8 {
 
 pub fn count(s: *const Settings) usize {
     return s.catalog.others.items.len + @as(usize, @intFromBool(s.catalog.active.endpoint.len != 0));
-}
-
-pub fn icon(c: *ui.Context, p: Palette, url: []const u8) void {
-    const box = ui.div(c).size(30, 30).center().rounded(8).bg(p.inset).border(c.theme.border);
-    defer box.end();
-    if (!brand(c, url)) ui.icon(c, "cpu", .{ .size = 16, .color = c.theme.muted });
 }
 
 pub fn view(c: *ui.Context, s: *Settings, p: Palette) void {
@@ -110,13 +96,12 @@ pub fn view(c: *ui.Context, s: *Settings, p: Palette) void {
         const name = displayName(c, prof, i);
         const full = c.print("{s} · {s}", .{ name, prof.endpoint });
         ui.keyInt(c, i);
-        const row = ui.div(c).row().wFull().itemsCenter().control().px(14).py(11).gap(14).tooltip(full, .{});
+        const row = ui.div(c).row().wFull().itemsCenter().control().px(14).py(11).gap(12).tooltip(full, .{});
         defer row.end();
         c.addA11y(row.index, .button, full, "", i == 0, true);
         const it = c.interact(row.index, .{ .focusable = true });
         if (it.hovered or it.focus_visible) _ = row.bg(p.hover);
         if (it.clicked) s.navigate(c, .{ .profile = i });
-        icon(c, p, prof.endpoint);
         const info = ui.div(c).column().grow().gap(2).clip();
         const head = ui.div(c).row().wFull().itemsCenter().gap(6);
         const title = ui.div(c).row().grow().clip();
@@ -163,7 +148,6 @@ fn templates(c: *ui.Context, s: *Settings, p: Palette, anchor: ?ui.Rect) void {
             c.addA11y(btn.index, .button, name, "", false, true);
             const it = c.interact(btn.index, .{ .focusable = true });
             if (it.hovered or it.focus_visible) _ = btn.bg(p.hover).border(p.outline);
-            if (!brand(c, preset.url)) ui.icon(c, "plus", .{ .size = 14, .color = c.theme.muted });
             ui.text(c, name, .{ .size = 12, .weight = .medium });
             if (it.clicked) s.navigate(c, .{ .preset = preset });
         }

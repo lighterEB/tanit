@@ -231,11 +231,10 @@ fn plusItems(s: *Composer, c: *ui.Context, chat: *runtime.Chat, ctrl: *runtime.C
     return list.items;
 }
 
-fn groupLabel(c: *ui.Context, p: Palette, label: Text, endpoint: ?Text) void {
+fn groupLabel(c: *ui.Context, p: Palette, label: Text, size: f32) void {
     const row = ui.div(c).row().itemsCenter().wFull().h(21).px(8).pt(3).gap(5);
     defer row.end();
-    if (endpoint) |url| if (!providers.brand(c, url)) Icon.cpu.draw(c, 12, p.hint);
-    ui.text(c, label, .{ .size = 10.5, .weight = .semibold, .color = p.hint, .truncate = .middle });
+    ui.text(c, label, .{ .size = size, .weight = .semibold, .color = p.hint, .truncate = .middle });
 }
 
 pub fn actions(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, chat: *runtime.Chat, ctrl: *runtime.Controller) void {
@@ -264,7 +263,7 @@ pub fn actions(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, 
     var y: f32 = 0;
     for (items, 0..) |item, i| {
         if (last != item.group) {
-            groupLabel(c, p, tr(item.group), null);
+            groupLabel(c, p, tr(item.group), 10.5);
             last = item.group;
             y += 22;
         }
@@ -378,7 +377,7 @@ fn bottomControls(s: *Composer, c: *ui.Context, p: Palette, chat: *runtime.Chat,
     left_slot.end();
     const title = ui.div(c).row().grow().center();
     const title_text = if (show_think) tr(levelLabel(stops[current])) else tr(.v6_fast_mode);
-    const title_color = if (show_think and current > 0) p.ring else if (!show_think and chat.config.fast) p.warning else c.theme.muted;
+    const title_color = if (show_think and current > 0) p.effort(stops[current].?) else if (!show_think and chat.config.fast) p.fast else c.theme.muted;
     ui.text(c, title_text, .{ .size = 12.5, .weight = .semibold, .color = title_color });
     title.end();
     ui.div(c).w(30).end();
@@ -402,7 +401,7 @@ fn bottomControls(s: *Composer, c: *ui.Context, p: Palette, chat: *runtime.Chat,
         };
     }
     const pos = step * @as(f32, @floatFromInt(current));
-    if (current > 0) ui.div(c).absolute().size(26 + pos, 26).roundedFull().bg(p.ring).end();
+    if (current > 0) ui.div(c).absolute().size(26 + pos, 26).roundedFull().bg(title_color).end();
     for (0..stop_count) |i| {
         const x = step * @as(f32, @floatFromInt(i));
         ui.div(c).absolute().offset(x + 10.75, 10.75).size(4.5, 4.5).roundedFull().bg(if (i < current) ui.Color.white.alpha(0.62) else c.theme.text.alpha(0.24)).end();
@@ -418,9 +417,9 @@ fn bottomControls(s: *Composer, c: *ui.Context, p: Palette, chat: *runtime.Chat,
         defer tick.end();
         const ti = c.interact(tick.index, .{ .focusable = !disabled });
         c.addA11y(tick.index, .button, label, "", current == i, !disabled);
-        if (current == i) _ = tick.bg(p.ring.alpha(0.12)) else if (ti.hovered and !disabled) _ = tick.bg(p.hover);
+        if (current == i) _ = tick.bg(title_color.alpha(0.09)) else if (ti.hovered and !disabled) _ = tick.bg(p.hover);
         if (ti.focus_visible) _ = tick.border(p.ring);
-        ui.text(c, label, .{ .size = 10.5, .weight = if (i == current) .semibold else .regular, .color = if (ti.hovered or current == i) c.theme.text else p.hint });
+        ui.text(c, label, .{ .size = 10.5, .weight = if (i == current) .semibold else .regular, .color = if (current == i) title_color else if (ti.hovered) c.theme.text else p.hint });
         if (ti.clicked and !disabled) next = i;
     }
     ticks.end();
@@ -443,7 +442,6 @@ const Model = struct {
     name: Text,
     group: ?usize,
     provider: Text,
-    endpoint: Text,
     tools: bool,
     web_search: bool,
     fast: bool,
@@ -490,7 +488,6 @@ fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
                         .name = spec.id,
                         .group = i,
                         .provider = pname,
-                        .endpoint = prof.endpoint,
                         .tools = spec.tools,
                         .web_search = spec.web_search,
                         .fast = spec.fast and prof.protocol.metadata().priority,
@@ -503,7 +500,6 @@ fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
                     .name = prof.model,
                     .group = i,
                     .provider = pname,
-                    .endpoint = prof.endpoint,
                     .tools = prof.tools,
                     .web_search = false,
                     .fast = false,
@@ -514,12 +510,12 @@ fn models(s: *Composer, c: *ui.Context, chat: *runtime.Chat, q: Text) ![]Model {
     } else {
         for (s.models) |id| {
             if (!matches(id, q)) continue;
-            try list.append(a, .{ .name = id, .group = null, .provider = providers.label(chat.config.protocol), .endpoint = chat.config.endpoint, .tools = std.mem.eql(u8, id, chat.config.tool_model), .web_search = false, .fast = false, .context_k = chat.config.context_kib });
+            try list.append(a, .{ .name = id, .group = null, .provider = providers.label(chat.config.protocol), .tools = std.mem.eql(u8, id, chat.config.tool_model), .web_search = false, .fast = false, .context_k = chat.config.context_kib });
         }
     }
     if (!s.needs_choice and list.items.len == 0 and q.len > 0 and q.len <= 512 and std.mem.findAny(u8, q, "\r\n") == null) {
         const cur_idx = currentProviderIndex(s);
-        try list.append(a, .{ .name = q, .provider = tr(.custom_model), .group = cur_idx, .endpoint = chat.config.endpoint, .tools = false, .web_search = false, .fast = false, .context_k = chat.config.context_kib });
+        try list.append(a, .{ .name = q, .provider = tr(.custom_model), .group = cur_idx, .tools = false, .web_search = false, .fast = false, .context_k = chat.config.context_kib });
     }
     return list.items;
 }
@@ -558,26 +554,20 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
         }
     }
     const duplicate = ready_matches >= 2;
-    const fast_on = if (cur_spec) |sp| sp.fast and (if (s.fast) |fp| fp.* else chat.config.fast) else false;
     const trigger = ui.div(c).row().control().itemsCenter().gap(5).maxW(@min(296, @max(60, width))).px(7).h(27).rounded(7).clip().tooltip(label, .{});
     const it = c.interact(trigger.index, .{ .focusable = true });
     c.addA11y(trigger.index, .button, tr(.choose_model), c.print("{s} · {s}", .{ label, activeName(s, c, chat) }), active, true);
     if (active or it.hovered or it.focus_visible) _ = trigger.bg(p.hover);
     if (it.focus_visible) _ = trigger.border(p.ring);
     const fg = if (active or it.hovered) c.theme.text else c.theme.muted;
-    const icon_ep = if (s.catalog) |cat| (if (cur_idx) |idx| cat.get(idx).endpoint else chat.config.endpoint) else chat.config.endpoint;
-    if (width >= 105 and !providers.brand(c, icon_ep)) Icon.cpu.draw(c, 13, fg);
     ui.text(c, label, .{ .size = 12, .mono = true, .color = fg, .weight = .medium, .truncate = .middle });
     if (duplicate and width > 170) {
         const identity = ui.div(c).maxW(96);
         ui.text(c, c.print("· {s}", .{activeName(s, c, chat)}), .{ .size = 11, .color = p.hint, .truncate = .middle });
         identity.end();
     }
-    if (cur_spec) |sp| if (sp.fast) Icon.bolt.draw(c, 12, if (fast_on) p.warning else p.hint);
     if (chat.config.reasoning) |level| if (width > 130) {
-        const badge = ui.div(c).px(5).py(1).rounded(4).bg(p.ring.alpha(0.1));
-        ui.text(c, tr(levelLabel(level)), .{ .size = 10.5, .weight = .semibold, .color = p.ring });
-        badge.end();
+        ui.text(c, tr(levelLabel(level)), .{ .size = 12, .color = c.theme.muted });
     };
     Icon.chevDown.draw(c, 11, p.hint);
     trigger.end();
@@ -602,7 +592,7 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
         for (items) |item| {
             const enabled = !running;
             if (!has_last or last_group != item.group) {
-                groupLabel(c, p, item.provider, item.endpoint);
+                groupLabel(c, p, item.provider, 12.5);
                 last_group = item.group;
                 has_last = true;
                 y += 22;
@@ -614,28 +604,33 @@ pub fn picker(s: *Composer, c: *ui.Context, p: Palette, draft: *ui.TextBuffer, w
             y += 27;
             ui.key(c, c.print("{d}:{s}", .{ item.group orelse 9999, item.name }));
             const tip = c.print("{s} · {s}", .{ item.provider, item.name });
-            const row = ui.div(c).row().wFull().h(26).px(8).gap(4).itemsCenter().rounded(7).opacity(if (enabled) 1 else 0.5).tooltip(tip, .{});
+            const row = ui.div(c).row().wFull().h(26).px(8).gap(4).itemsCenter().rounded(7).opacity(if (enabled) 1 else 0.5);
             defer row.end();
             const choice = c.interact(row.index, .{});
             c.addA11y(row.index, .button, item.name, item.provider, selected, enabled);
             if (selected) _ = row.bg(p.active) else if (enabled and (choice.hovered or focus)) _ = row.bg(p.hover);
-            const text = ui.div(c).row().grow();
+            const text = ui.div(c).row().grow().h(26).itemsCenter().tooltip(tip, .{});
             ui.text(c, item.name, .{ .size = 12, .mono = true, .weight = .medium, .truncate = .middle });
             text.end();
             if (item.web_search) {
-                const cap = ui.div(c).size(16, 16).center().bg(p.ring.alpha(0.1)).rounded(4).tooltip(tr(.v6_cap_web), .{});
-                Icon.globe.draw(c, 10, p.ring);
+                const cap = ui.div(c).size(16, 16).center().bg(p.success_bg).rounded(4).tooltip(tr(.v6_cap_web), .{});
+                Icon.globe.draw(c, 10, c.theme.success);
                 cap.end();
             }
             if (item.fast) {
                 const cap = ui.div(c).size(16, 16).center().bg(p.warning_bg).rounded(4).tooltip(tr(.v6_cap_fast), .{});
-                Icon.bolt.draw(c, 10, p.warning);
+                Icon.bolt.draw(c, 10, p.fast);
                 cap.end();
             }
             if (item.tools) {
-                const cap = ui.div(c).size(16, 16).center().bg(p.inset).rounded(4).tooltip(tr(.tools_enabled), .{});
-                Icon.wrench.draw(c, 10, c.theme.muted);
+                const cap = ui.div(c).size(16, 16).center().bg(p.ring.alpha(0.1)).rounded(4).tooltip(tr(.v6_cap_tools), .{});
+                Icon.wrench.draw(c, 10, p.ring);
                 cap.end();
+            }
+            // NanoUI normally pins a tooltip at the first hover point.
+            if (choice.hovered) {
+                c.wants_moves = true;
+                if (c.tooltip.request) |*request| request.at = c.input.mouse;
             }
             ui.text(c, c.print("{d}K", .{item.context_k}), .{ .size = 10, .mono = true, .color = p.hint });
             if (selected) Icon.check.draw(c, 11, p.ring);
