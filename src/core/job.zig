@@ -162,7 +162,7 @@ pub fn start(chat: *const @import("chat.zig"), uri: std.Uri, name: []const u8, t
         .output_price = chat.config.output_price,
         .temperature = chat.config.temperature,
         .search_endpoint = chat.search_endpoint,
-        .enabled = if (!std.mem.eql(u8, name, chat.config.tool_model)) chat.enabled.intersectWith(.initOne(.web)) else if (chat.toolRoot().len == 0) chat.enabled.intersectWith(.initMany(&.{ .clock, .web })) else chat.enabled,
+        .enabled = if (!std.mem.eql(u8, name, chat.config.tool_model)) chat.enabled.intersectWith(.initOne(.web)) else if (chat.toolRoot().len == 0) chat.enabled.intersectWith(.initMany(&.{ .clock, .web, .js })) else chat.enabled,
         .budget = chat.config.budget(),
         .include_usage = chat.config.include_usage,
         .max_output_tokens = chat.config.max_output_tokens,

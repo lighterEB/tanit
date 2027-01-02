@@ -81,20 +81,21 @@ pub fn match(self: *const Permissions, root: []const u8, task: usize, req: @impo
         .automatic => if (action.public_lookup) .automatic else null,
         .full => .full,
     };
-    if (req.kind == .clock) return switch (self.mode) {
+    if (req.js) |script| if (script.read_files.len != 0 and root.len == 0) return null;
+    if (req.kind == .clock or req.kind == .js) return switch (self.mode) {
         .ask => null,
         .automatic => .automatic,
         .full => .full,
     };
     if (root.len == 0) return null;
     if (self.mode == .full) return .full;
-    if (req.batch != null or req.process != null or req.external != null) return null;
-    if (req.kind == .read) workspace.validate(req.path) catch return null;
+    if (req.batch != null or req.process != null or req.external != null or req.program != null) return null;
+    if (req.kind == .read and !req.directory) workspace.validate(req.path) catch return null;
     if (self.mode == .automatic and (req.kind == .read or req.kind == .search)) return .automatic;
     for (self.entries.items) |g| {
         if (g.scope == .task and g.task != task) continue;
         const allowed = switch (g.target) {
-            .file => req.kind == .read and std.mem.eql(u8, req.path, g.value),
+            .file => req.kind == .read and !req.directory and std.mem.eql(u8, req.path, g.value),
             .directory => req.kind == .read and std.mem.startsWith(u8, req.path, g.value),
             .check => req.kind == .command and check != null and std.mem.eql(u8, check.?, g.value) and
                 std.mem.eql(u8, req.script, g.value),

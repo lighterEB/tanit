@@ -222,7 +222,7 @@ fn validate(o: *const Options) !void {
     if (o.role != null and o.command != .chat) return error.InvalidArguments;
     if (o.command == .agents and o.project != null) return error.InvalidArguments;
     const uses_project = o.scope != null or o.service != null or o.instructions or o.design or o.track_changes or o.read != null or
-        o.ask != null or o.attachments.count > 0;
+        (o.ask != null and !o.ask.?.eql(.initOne(.js))) or o.attachments.count > 0;
     if (o.command != .chat) {
         if (o.jsonl or o.usage or o.budget != null or o.session != null or o.max_calls != null or
             o.max_requests != null or !std.meta.eql(o.task, @TypeOf(o.task){}) or

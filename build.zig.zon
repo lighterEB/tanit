@@ -8,6 +8,10 @@
             .url = "https://github.com/justrach/nanoui/archive/refs/tags/v0.16.3.tar.gz",
             .hash = "nanoui-0.16.3-we0KMawDjgBepC3zrMiqZshAuFnYDSYZhLXkQaiSG60I",
         },
+        .quickjs = .{
+            .url = "https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.19.0.tar.gz",
+            .hash = "N-V-__8AABQZSADDSuzJhFsMAviJVqSe7kvl1KVyxa5DtheA",
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "assets/icons", "assets/packaging", "LICENSE" },
 }

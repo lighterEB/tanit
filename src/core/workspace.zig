@@ -71,6 +71,20 @@ fn readLimited(io: std.Io, a: Allocator, root: []const u8, path: []const u8, lim
 }
 
 fn readAt(io: std.Io, a: Allocator, dir: Dir, leaf: []const u8, limit: usize) ![]const u8 {
+    const bytes = try readBytesAt(io, a, dir, leaf, limit);
+    errdefer a.free(bytes);
+    if (!std.unicode.utf8ValidateSlice(bytes) or std.mem.findScalar(u8, bytes, 0) != null) return error.BinaryFile;
+    return bytes;
+}
+
+pub fn snapshot(io: std.Io, a: Allocator, root: []const u8, path: []const u8, limit: usize) ![]const u8 {
+    try validate(path);
+    const dir = try open(io, root, parent(path), false);
+    defer dir.close(io);
+    return readBytesAt(io, a, dir, std.fs.path.basename(path), limit);
+}
+
+fn readBytesAt(io: std.Io, a: Allocator, dir: Dir, leaf: []const u8, limit: usize) ![]const u8 {
     if ((try dir.statFile(io, leaf, .{ .follow_symlinks = false })).kind != .file) return error.InvalidPath;
     const file = try dir.openFile(io, leaf, .{ .follow_symlinks = false, .allow_directory = false });
     defer file.close(io);
@@ -81,7 +95,7 @@ fn readAt(io: std.Io, a: Allocator, dir: Dir, leaf: []const u8, limit: usize) ![
     const bytes = try reader.interface.allocRemaining(a, .limited(limit + 1));
     errdefer a.free(bytes);
     if (bytes.len > limit) return error.FileTooBig;
-    if (!std.unicode.utf8ValidateSlice(bytes) or std.mem.findScalar(u8, bytes, 0) != null) return error.BinaryFile;
+
     return bytes;
 }
 

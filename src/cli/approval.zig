@@ -22,7 +22,8 @@ pub fn confirm(chat: *Chat, approval: Approval, deadline: Io.Timeout) !bool {
     const title: []const u8 = switch (req.kind) {
         .web => "访问公开网页并将结果发送给模型",
         .clock => "读取本机日期和时间",
-        .read => "读取文件",
+        .js => "运行离线 JavaScript",
+        .read => if (req.directory) "列出目录" else "读取文件",
         .search => "搜索项目",
         .edit => "替换文本",
         .create => "创建文件",

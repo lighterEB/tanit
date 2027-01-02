@@ -73,6 +73,9 @@ pub const Request = struct {
     process: ?enum { start, status, output, wait, stop } = null,
     process_id: ?usize = null,
     external: ?struct { name: []const u8, arguments: []const u8 } = null,
+    directory: bool = false,
+    js: ?@import("js_worker.zig").Script = null,
+    program: ?command.Program = null,
 
     pub fn updated(req: Request, a: Allocator, original: []const u8) ![]const u8 {
         if (req.kind != .edit) return error.InvalidToolCall;
@@ -164,6 +167,32 @@ pub const Request = struct {
                 };
                 return .{ .kind = kind, .script = args.command, .process = if (variant == .start_process) .start else null };
             },
+            .run_js => {
+                const script = try std.json.parseFromSliceLeaky(@import("js_worker.zig").Script, arena, arguments, options);
+                if (script.code.len > 65536 or script.read_files.len > @import("js_worker.zig").max_files or std.mem.trim(u8, script.code, " \t\r\n").len == 0 or std.mem.findScalar(u8, script.code, 0) != null) return error.InvalidToolCall;
+                for (script.read_files, 0..) |path, i| {
+                    try workspace.validate(path);
+                    for (script.read_files[0..i]) |prev| if (std.mem.eql(u8, path, prev)) return error.InvalidToolCall;
+                }
+                return .{ .kind = kind, .js = script };
+            },
+            .run_program => {
+                const Args = struct { program: []const u8, arguments: []const []const u8 = &.{} };
+                const args = try std.json.parseFromSliceLeaky(Args, arena, arguments, options);
+                if (args.program.len == 0 or args.program.len > 256 or args.arguments.len > 128) return error.InvalidToolCall;
+                if (arguments.len > 16384 or (@import("builtin").os.tag == .windows and
+                    (std.ascii.endsWithIgnoreCase(args.program, ".bat") or std.ascii.endsWithIgnoreCase(args.program, ".cmd")))) return error.InvalidToolCall;
+                for (0..args.arguments.len + 1) |i| {
+                    const value = if (i == 0) args.program else args.arguments[i - 1];
+                    if (value.len > 4096 or std.mem.findScalar(u8, value, 0) != null) return error.InvalidToolCall;
+                    var chars = (try std.unicode.Utf8View.init(value)).iterator();
+                    while (chars.nextCodepoint()) |ch| switch (ch) {
+                        0...31, 127...159, 0x061c, 0x200b...0x200f, 0x2028...0x202e, 0x2066...0x2069, 0xfeff => return error.InvalidToolCall,
+                        else => {},
+                    };
+                }
+                return .{ .kind = kind, .script = try std.json.Stringify.valueAlloc(arena, args, .{}), .program = .{ .name = args.program, .arguments = args.arguments } };
+            },
             .read_file => blk: {
                 const Read = struct { path: []const u8, start_line: LineNumber = .{}, end_line: LineNumber = .{} };
                 const args = try std.json.parseFromSliceLeaky(Read, arena, arguments, options);
@@ -175,6 +204,11 @@ pub const Request = struct {
                     .path = args.path,
                     .range = if (start == 0) null else .{ .start_line = start, .end_line = end },
                 };
+            },
+            .list_dir => blk: {
+                const args = try std.json.parseFromSliceLeaky(struct { path: []const u8 = "" }, arena, arguments, options);
+                if (args.path.len != 0 and !std.mem.eql(u8, args.path, ".")) try workspace.validate(args.path);
+                break :blk .{ .kind = kind, .path = if (args.path.len == 0) "." else args.path, .directory = true };
             },
             .edit_file => blk: {
                 const Single = struct { path: []const u8, old_text: []const u8, new_text: []const u8 };
@@ -193,7 +227,7 @@ pub const Request = struct {
                 break :blk .{ .kind = kind, .path = args.path, .after = args.content };
             },
         };
-        try workspace.validate(req.path);
+        if (!req.directory) try workspace.validate(req.path);
         if (req.before.len > 65536 or req.after.len > 65536) return error.InvalidToolCall;
         if (std.mem.findScalar(u8, req.after, 0) != null) return error.InvalidToolCall;
         return req;
@@ -201,14 +235,22 @@ pub const Request = struct {
 
     // Compare parsed arguments independently of call IDs and JSON formatting.
     pub fn eql(a: Request, b: Request) bool {
-        if (a.kind != b.kind or !std.mem.eql(u8, a.path, b.path)) return false;
+        if (a.kind != b.kind or a.directory != b.directory or !std.mem.eql(u8, a.path, b.path)) return false;
         if (a.external) |left| {
             const right = b.external orelse return false;
             return std.mem.eql(u8, left.name, right.name) and std.mem.eql(u8, left.arguments, right.arguments);
         }
         if (b.external != null) return false;
+        if ((a.program == null) != (b.program == null)) return false;
         switch (a.kind) {
             .web => return a.web.?.search == b.web.?.search and std.mem.eql(u8, a.web.?.text, b.web.?.text),
+            .js => {
+                const l = a.js.?;
+                const r = b.js.?;
+                if (!std.mem.eql(u8, l.code, r.code) or l.read_files.len != r.read_files.len) return false;
+                for (l.read_files, r.read_files) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+                return true;
+            },
             .clock => return true,
             .command => return a.process == b.process and a.process_id == b.process_id and
                 std.mem.eql(u8, a.script, b.script),
@@ -275,18 +317,28 @@ pub const Context = struct {
 
     fn apply(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) ![]const u8 {
         switch (req.kind) {
-            .command, .clock, .web => unreachable,
+            .command, .clock, .web, .js => unreachable,
             .search => {
                 const results = try search.run(io, arena, root, req.lookup.?, null);
                 return results.report(arena);
             },
             .read => {
+                if (req.directory) {
+                    var listing = try workspace.list(io, arena, root, if (std.mem.eql(u8, req.path, ".")) "" else req.path);
+                    while (true) {
+                        const json = try std.json.Stringify.valueAlloc(arena, listing, .{});
+                        if (json.len <= 65536) return json;
+                        listing.items = listing.items[0 .. listing.items.len / 2];
+                        listing.limited = true;
+                    }
+                }
                 if (req.batch) |batch| {
                     for (batch.paths[0..batch.count]) |path| _ = ctx.reads.remove(path);
                     const files = try batch.read(io, arena, root);
                     for (files) |file| try ctx.reads.put(arena, file.path, file.text);
                     return std.json.Stringify.valueAlloc(arena, files, .{});
                 }
+
                 _ = ctx.reads.remove(req.path);
                 if (req.range) |range| return range.read(io, arena, root, req.path);
                 const text = try workspace.read(io, arena, root, req.path);
@@ -309,6 +361,13 @@ pub const Context = struct {
     }
 
     pub fn execute(ctx: *Context, req: Request, io: std.Io, arena: Allocator, root: []const u8) !Result {
+        if (req.js) |script| return @import("js_worker.zig").run(io, arena, root, script) catch |err| switch (err) {
+            error.OutOfMemory, error.Canceled => return err,
+            error.Timeout => .{ .status = .failed, .text = "JavaScript exceeded 5 seconds." },
+            error.FileTooBig, error.StreamTooLong => .{ .status = .failed, .text = "Snapshots exceed 8 MiB." },
+            error.InvalidPath, error.FileNotFound, error.AccessDenied, error.InvalidProject => .{ .status = .failed, .text = "Cannot read the requested project snapshots." },
+            else => .{ .status = .failed, .text = "JavaScript worker failed." },
+        };
         if (req.web) |action| return ctx.web.execute(io, arena, action);
         if (req.kind == .clock) {
             const now = @import("local_time.zig").now() orelse return .{ .status = .failed, .text = "无法读取本机时间。" };
@@ -331,7 +390,7 @@ pub const Context = struct {
             ctx.reads.clearRetainingCapacity();
             ctx.exited_one = false;
             const timeout: std.Io.Timeout = .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(ctx.command_timeout) } };
-            const output = command.run(io, arena, ctx.env, root, req.script, timeout) catch |err| return .{
+            const output = command.runWithProgram(io, arena, ctx.env, root, req.script, req.program, timeout) catch |err| return .{
                 .uncertain = if (err == error.Timeout or err == error.CommandUnconfirmed) true else null,
                 .status = .failed,
                 .text = switch (err) {

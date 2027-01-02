@@ -130,7 +130,7 @@ pub fn sendWithBrief(self: *Chat, model: []const u8, text: []const u8, brief: []
     if (std.mem.trim(u8, text, " \t\r\n").len == 0) return error.EmptyMessage;
     const a = self.allocator;
     const web = self.config.web_search and self.enabled.contains(.web) and std.mem.eql(u8, name, self.config.web_model);
-    const general = (self.toolRoot().len != 0 or self.enabled.contains(.clock)) and std.mem.eql(u8, name, self.config.tool_model);
+    const general = (self.toolRoot().len != 0 or self.enabled.contains(.clock) or self.enabled.contains(.js)) and std.mem.eql(u8, name, self.config.tool_model);
     const tools = self.max_tool_calls != 0 and (web or general);
     try self.history.ensureUnusedCapacity(a, 2);
     try self.outcomes.ensureUnusedCapacity(a, 1);

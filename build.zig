@@ -41,6 +41,18 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const quickjs = b.dependency("quickjs", .{});
+    const engine = b.addLibrary(.{
+        .name = "quickjs",
+        .root_module = b.createModule(.{ .target = target, .optimize = .ReleaseSmall, .link_libc = true }),
+    });
+    engine.root_module.addCSourceFiles(.{
+        .root = quickjs.path("."),
+        .files = &.{ "quickjs.c", "dtoa.c", "libregexp.c", "libunicode.c" },
+        .flags = &.{ "-std=gnu11", "-D_GNU_SOURCE" },
+    });
+    engine.root_module.addIncludePath(quickjs.path("."));
+    engine.root_module.addCSourceFile(.{ .file = b.path("src/core/js_worker.c") });
     const runtime = b.createModule(.{
         .root_source_file = b.path("src/runtime.zig"),
         .target = target,
@@ -60,6 +72,7 @@ pub fn build(b: *std.Build) void {
     const runtime_test = b.step("test-runtime", "Run the host-agnostic runtime tests");
     for ([_]?*std.Build.Module{ core, runtime, desktop, cli_module }) |entry| {
         const module = entry orelse continue;
+        module.linkLibrary(engine);
         switch (target.result.os.tag) {
             .macos => {
                 if (!target.query.isNativeCpu()) {
@@ -100,6 +113,7 @@ fn package(b: *std.Build, exe: *std.Build.Step.Compile, nanoui: *std.Build.Depen
         _ = files.add("Contents/Info.plist", b.fmt(@embedFile("assets/packaging/Info.plist.in"), .{ .version = numbers }));
         _ = files.addCopyFile(b.path("assets/icons/light/Tanit.icns"), "Contents/Resources/Tanit.icns");
     }
+    _ = files.addCopyFile(b.dependency("quickjs", .{}).path("LICENSE"), b.fmt("{s}QuickJS-NG.txt", .{licenses}));
     _ = files.addCopyFile(b.path("LICENSE"), b.fmt("{s}Tanit.txt", .{licenses}));
     _ = files.addCopyFile(b.path("src/ui/brands/README.md"), b.fmt("{s}Brands.md", .{licenses}));
     inline for (.{ "LICENSE", "THIRD_PARTY_NOTICES.md" }) |name| {

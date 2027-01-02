@@ -99,7 +99,7 @@ pub const Request = struct {
         defer if (done) |event| event.set(io);
         // Search destinations come from the application or user settings. Keep their
         // names for the selected resolver. Pin model-supplied page URLs to public IPs.
-        const address = if (kind == .web) try publicAddress(io, host) else null;
+        const address = if (kind == .web) try pageAddress(io, host, proxy == null) else null;
         const peer = proxy orelse Proxy{ .host = host, .port = port };
         try io.checkCancel();
         const self = try a.create(Request);
@@ -160,12 +160,28 @@ pub const Request = struct {
     }
 
     // Pin the validated address for both TCP and CONNECT. TLS and Host use the original name.
-    fn publicAddress(io: Io, host: Host) !Io.net.IpAddress {
+    fn pageAddress(io: Io, host: Host, direct: bool) !Io.net.IpAddress {
+        const target = try resolvePage(io, host);
+        if (!target.synthetic) return target.ip;
+        // The target alone cannot establish that the local resolver synthesizes
+        // addresses. Never forward local routing tokens to a CONNECT proxy.
+        if (!direct) return error.NoPublicAddress;
+        const first = try resolvePage(io, try Host.init("example.com"));
+        if (!first.synthetic) return error.NoPublicAddress;
+        const second = try resolvePage(io, try Host.init("example.org"));
+        if (!second.synthetic or first.ip.eql(&second.ip)) return error.NoPublicAddress;
+        return target.ip;
+    }
+
+    const PageAddress = struct { ip: Io.net.IpAddress, synthetic: bool = false };
+
+    fn resolvePage(io: Io, host: Host) !PageAddress {
         var storage: [32]Host.LookupResult = undefined;
         var answers: Io.Queue(Host.LookupResult) = .init(&storage);
         var lookup = try io.concurrent(Host.lookup, .{ host, io, &answers, .{ .port = 443 } });
         defer lookup.cancel(io) catch {};
         var v6: ?Io.net.IpAddress = null;
+        var synthetic: ?Io.net.IpAddress = null;
         while (answers.getOne(io)) |answer| switch (answer) {
             .canonical_name => continue,
             .address => |address| {
@@ -185,17 +201,25 @@ pub const Request = struct {
                     169 => if (b[1] == 254) continue,
                     172 => if (b[1] >= 16 and b[1] <= 31) continue,
                     192 => if (b[1] == 168 or b[1] == 0 or (b[1] == 88 and b[2] == 99)) continue,
-                    198 => if (b[1] == 18 or b[1] == 19 or (b[1] == 51 and b[2] == 100)) continue,
+                    198 => {
+                        if (b[1] == 18 or b[1] == 19) {
+                            synthetic = .{ .ip4 = ip4 };
+                            continue;
+                        }
+                        if (b[1] == 51 and b[2] == 100) continue;
+                    },
                     203 => if (b[1] == 0 and b[2] == 113) continue,
                     else => {},
                 }
-                return .{ .ip4 = ip4 };
+                return .{ .ip = .{ .ip4 = ip4 } };
             },
         } else |err| switch (err) {
             error.Canceled => return err,
             error.Closed => try lookup.await(io),
         }
-        return v6 orelse error.NoPublicAddress;
+        if (v6) |ip| return .{ .ip = ip };
+        if (synthetic) |ip| return .{ .ip = ip, .synthetic = true };
+        return error.NoPublicAddress;
     }
 
     fn httpReader(input: *Io.Reader) std.http.Reader {

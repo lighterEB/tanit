@@ -52,12 +52,14 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
     interrupt_after = None
     continuation = threading.Event()
 
-    def run(enabled, answers, error=None, budget=None, extra=()):
+    def run(enabled, answers, error=None, budget=None, extra=(), project=True):
         calls.clear()
         sizes.clear()
         continuation.clear()
         master, slave = pty.openpty()
         args = [cli, 'chat', '--project', '.', '--ask-tools', enabled, '--jsonl', '--timeout', '2', '验证']
+        if not project:
+            del args[2:4]
         if budget is not None:
             args.extend(['--max-tool-calls', str(budget)])
         args.extend(extra)
@@ -105,6 +107,18 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         target = root / 'note.txt'
         target.write_text('private-prefix old private-suffix\n')
         subprocess.run(['git', 'add', 'note.txt'], cwd=root, env=env, check=True)
+        actions = [('run_js', dict(code='console.log(typeof process, typeof fetch); 6 * 7'))]
+        run('js', [True], project=False)
+        assert json.loads(calls[-1]['messages'][-1]['content'])['text'] == 'undefined undefined\n42'
+        actions = [('list_dir', dict(path='.')),
+                   ('run_program', dict(program='printf', arguments=['%s', '$HOME; *'])),
+                   ('run_js', dict(read_files=['note.txt'], code='[tanit.readText("note.txt").length, tanit.readBytes("note.txt")[0]]')),
+                   ('run_js', dict(code='tanit.readText("note.txt")'))]
+        run('read,command,js', [True] * 4)
+        results = [json.loads(call['messages'][-1]['content']) for call in calls[1:]]
+        assert 'note.txt' in results[0]['text'] and '$HOME; *' in results[1]['text']
+        assert json.loads(results[2]['text']) == [target.stat().st_size, ord('p')]
+        assert results[3]['status'] == 'failed' and 'not in read_files' in results[3]['text']
         actions = [('search_project', dict(mode='filename', query='note')),
                    ('read_file', dict(path='note.txt')),
                    ('edit_file', dict(path='note.txt', old_text='old', new_text='new')),
@@ -112,7 +126,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         events = run('read,search,edit,command', [True] * 4)
         assert len(calls) == 5 and [e['id'] for e in events if e['type'] == 'decision'] == ['c0', 'c1', 'c2', 'c3']
         assert [e['text'] for e in events if e['type'] == 'text'] == ['步骤0', '步骤1', '步骤2', '步骤3', '完成']
-        assert {t['function']['name'] for t in calls[0]['tools']} == {name for name, _ in actions}
+        assert {t['function']['name'] for t in calls[0]['tools']} == {name for name, _ in actions} | {'list_dir', 'run_program'}
         assert 'private-prefix new' in calls[-1]['messages'][-1]['content']
         assert '+private-prefix new' in subprocess.check_output(['git', 'diff'], cwd=root, env=env, text=True)
         assert 'private-prefix' not in str(events)
@@ -222,7 +236,7 @@ with tempfile.TemporaryDirectory() as home, ThreadingHTTPServer(('127.0.0.1', 0)
         events = run('read', [True, True], extra=batch)
         assert len(calls) == 2 and events[-1]['reads'] == 2
         assert [(e['round'], e['operation']) for e in events if e['type'] == 'decision'] == [(1, 1), (1, 2)]
-        assert {t['function']['name'] for t in calls[0]['tools']} == {'read_file', 'read_files'}
+        assert {t['function']['name'] for t in calls[0]['tools']} == {'read_file', 'read_files', 'list_dir'}
         files = json.loads(json.loads(calls[1]['messages'][-1]['content'])['text'])
         assert files == [dict(path='c', text=documents['c']), dict(path='note.txt', text=target.read_text())]
         actions = [('read_files', dict(paths=['a', 'b', 'c']))]

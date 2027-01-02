@@ -374,7 +374,7 @@ pub fn startTurn(self: *Controller, chat: *Chat, model: []const u8, text: []cons
     const has_mcp = if (chat.mcp) |client| client.connected() else false;
     const provider_tools = !self.mcp_owns_tool_model and std.mem.eql(u8, trimmed_model, chat.config.tool_model);
     const web_tools = chat.config.web_search and std.mem.eql(u8, trimmed_model, chat.config.web_model);
-    var available: tools.Enabled = if (!provider_tools) .empty else if (chat.toolRoot().len == 0) .initOne(.clock) else .full;
+    var available: tools.Enabled = if (!provider_tools) .empty else if (chat.toolRoot().len == 0) .initMany(&.{ .clock, .js }) else .full;
     if (web_tools) available.insert(.web) else available.remove(.web);
     var effective_ask: ?tools.Enabled = if (available.count() != 0) available else null;
     var prepared: Workflow.Prepared = .{};

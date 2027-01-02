@@ -51,7 +51,7 @@ const help =
     \\  [--instructions-for 相对目录] 按项目根到目标目录加载 AGENTS.md。
     \\  [--mcp 名称] 选择本地或远程服务。交互终端使用 /mcp connect 确认连接。
     \\在终端直接运行 tanit 开始多轮对话。/status 查看状态，/exit 退出。用 -- 分隔以短横线开头的消息。
-    \\--ask-tools 可选 read,search,edit,create,command,clock,web，逐次在终端确认。每轮默认最多调用 4 次。
+    \\--ask-tools 可选 read,search,edit,create,command,clock,web,js，逐次在终端确认。每轮默认最多调用 4 次。
     \\--compact-results 仅在本轮超出发送上限时摘录工具结果。--jsonl 逐行输出事件。--include-usage 请求用量。
     \\通过 TANIT_ENDPOINT、TANIT_MODEL、TANIT_PROTOCOL 和 TANIT_API_KEY 指定连接。
     \\协议：chat（默认）、responses、anthropic、gemini。请输入完整端点地址。
@@ -62,6 +62,7 @@ const help =
 ;
 
 pub fn main(init: std.process.Init) u8 {
+    if (@import("core/js_worker.zig").dispatch(init.minimal.args)) |status| return status;
     run(init) catch |err| {
         terminal.report(init.io, err);
         return if (err == error.InvalidArguments or err == error.MissingProject) 2 else 1;

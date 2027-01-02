@@ -80,6 +80,7 @@ pub fn validateRequest(self: Catalog, variant: Variant, req: Request, required_c
         if (variant != .run_command or !std.mem.eql(u8, req.script, check)) return error.ReproductionRequired;
     }
     if (!self.available(variant)) return error.ToolDenied;
+    if (req.js) |script| if (script.read_files.len != 0 and !self.enabled.contains(.read)) return error.ToolDenied;
     if (req.external) |external| {
         for (self.external_names) |name| {
             if (std.mem.eql(u8, name, external.name)) return;
@@ -100,7 +101,7 @@ const text_field = .{ .type = "string" };
 
 const definitions = .{
     .web_search = .{
-        .description = "Search the public web for current facts including weather, news and documentation. Use a short public query with place and date. Never include private data. Cite source URLs.",
+        .description = "Search the public web for current facts including weather, news and documentation. Use a short public query. For recent posts, search the account and platform first, then fetch a dated archive. Check the publication date before reporting any current fact. Never include private data. Cite source URLs.",
         .fields = .{ .query = text_field },
     },
     .web_fetch = .{
@@ -114,6 +115,10 @@ const definitions = .{
     .read_files = batch,
     .read_file = .{
         .description = "Read approved UTF-8 file, max 64 KiB.",
+        .fields = .{ .path = path_field },
+    },
+    .list_dir = .{
+        .description = "List direct children of a project directory. Use . for the root.",
         .fields = .{ .path = path_field },
     },
     .search_project = .{
@@ -154,6 +159,16 @@ const definitions = .{
         else
             "Approved /bin/sh, project cwd, no stdin/background jobs, time limited.",
         .fields = .{ .command = text_field },
+    },
+    .run_js = .{
+        .description = "Run synchronous offline JavaScript without Node, network or system APIs. Use console.log or a final expression. 5 seconds, 64 KiB output. With read permission, declare project paths in read_files (8 MiB total) for tanit.readText(path) or tanit.readBytes(path).",
+        .fields = .{ .code = text_field, .read_files = .{ .type = "array", .items = path_field, .maxItems = @import("../js_worker.zig").max_files, .uniqueItems = true } },
+        .required = .{"code"},
+    },
+    .run_program = .{
+        .description = "Run an approved external program with structured arguments in the project directory. No shell parsing.",
+        .fields = .{ .program = text_field, .arguments = .{ .type = "array", .items = text_field, .maxItems = 128 } },
+        .required = .{"program"},
     },
 };
 
@@ -246,6 +261,8 @@ pub fn write(self: Catalog, out: *std.json.Stringify, format: Format) !void {
                 try emit(out, format, tag, ranged_read)
             else if (tag == .search_project and self.scoped_search)
                 try emit(out, format, tag, scoped)
+            else if (tag == .run_js and !self.enabled.contains(.read))
+                try emit(out, format, tag, .{ .description = "Run synchronous offline JavaScript. Use console.log or a final expression. No files, network or system APIs.", .fields = .{ .code = text_field } })
             else
                 try emit(out, format, tag, @field(definitions, @tagName(tag)));
         }
@@ -294,7 +311,7 @@ test "optional schemas and invocations require both the extension and its parent
     const full = try std.json.Stringify.valueAlloc(a, extended, .{});
     const Case = struct { Call, Kind, []const u8 };
     for ([_]Case{
-        .{ testCall("read_files", "{\"paths\":[\"a\",\"b\"]}"), .read, "read_files" },
+        .{ testCall("read_files", "{\"paths\":[\"a\",\"b\"]}"), .read, "\"name\":\"read_files\"" },
         .{ testCall("read_file", "{\"path\":\"a\",\"start_line\":1,\"end_line\":2}"), .read, "start_line" },
         .{ testCall("search_project", "{\"mode\":\"content\",\"query\":\"foo\",\"extension\":\"zig\"}"), .search, "extension" },
         .{

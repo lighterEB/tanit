@@ -28,6 +28,8 @@ pub const Output = struct {
     stderr: []const u8,
 };
 
+pub const Program = struct { name: []const u8, arguments: []const []const u8 };
+
 // Start Windows children suspended: do not let the shell launch descendants
 // until it belongs to the job. POSIX spawn creates a separate process group.
 pub const Group = if (windows) struct {
@@ -133,6 +135,10 @@ fn collect(io: Io, arena: Allocator, child: *Child, done: *Io.Event) anyerror!Ou
 pub const Process = struct { child: Child, group: Group };
 
 pub fn spawn(io: Io, arena: Allocator, env: Environment, root: []const u8, command: []const u8) !Process {
+    return spawnWithProgram(io, arena, env, root, command, null);
+}
+
+fn spawnWithProgram(io: Io, arena: Allocator, env: Environment, root: []const u8, command: []const u8, program: ?Program) !Process {
     if (!std.fs.path.isAbsolute(root)) return error.InvalidProject;
     var vars = std.process.Environ.Map.init(arena);
     defer vars.deinit();
@@ -147,7 +153,12 @@ pub fn spawn(io: Io, arena: Allocator, env: Environment, root: []const u8, comma
     } else "/bin/sh";
     try io.checkCancel();
     var child = try std.process.spawn(io, .{
-        .argv = if (windows) &.{ shell, "/d", "/s", "/c", command } else &.{ shell, "-c", command },
+        .argv = if (program) |p| blk: {
+            const argv = try arena.alloc([]const u8, p.arguments.len + 1);
+            argv[0] = p.name;
+            @memcpy(argv[1..], p.arguments);
+            break :blk argv;
+        } else if (windows) &.{ shell, "/d", "/s", "/c", command } else &.{ shell, "-c", command },
         .cwd = .{ .path = root },
         .environ_map = &vars,
         .stdin = .ignore,
@@ -165,7 +176,11 @@ pub fn spawn(io: Io, arena: Allocator, env: Environment, root: []const u8, comma
 }
 
 pub fn run(io: Io, arena: Allocator, env: Environment, root: []const u8, command: []const u8, timeout: Io.Timeout) !Output {
-    const process = try spawn(io, arena, env, root, command);
+    return runWithProgram(io, arena, env, root, command, null, timeout);
+}
+
+pub fn runWithProgram(io: Io, arena: Allocator, env: Environment, root: []const u8, command: []const u8, program: ?Program, timeout: Io.Timeout) !Output {
+    const process = try spawnWithProgram(io, arena, env, root, command, program);
     var child = process.child;
     var group = process.group;
     defer if (!group.close()) std.log.err("Could not confirm command group termination", .{});

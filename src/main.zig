@@ -8,6 +8,7 @@ pub const std_options = nanoui.std_options;
 pub const std_options_debug_threaded_io = nanoui.std_options_debug_threaded_io;
 
 pub fn main(init: nanoui.Init) u8 {
+    if (@import("core/js_worker.zig").dispatch(if (nanoui.Init == std.process.Init.Minimal) init.args else init.minimal.args)) |status| return status;
     run(init) catch |err| nanoui.panic.call(@errorName(err), null);
     return 0;
 }
@@ -82,6 +83,7 @@ fn run(init: nanoui.Init) !void {
 
 test {
     if (@import("desktop_test_options").ui_playback) _ = @import("ui_playback.zig");
+    _ = @import("ui/reply.zig");
 }
 
 test "deleting selected draft lines consumes one separator without trimming other lines" {
@@ -131,6 +133,11 @@ test "language picker switches the open workbench without rewriting a draft" {
     for ([_]f32{ 1160, 380 }) |width| {
         window.resize(width, 760);
         window.settle(0.3);
+        for ([_]i18n.Key{ .dark, .light, .system }, [_]?bool{ true, false, null }) |key, mode| {
+            try clickControl(&window, i18n.tr(key));
+            window.settle(0.2);
+            try std.testing.expect(state.appearance == mode);
+        }
         try window.clickText(languageLabel(.auto));
         window.settle(0.3);
         try std.testing.expect(window.hasText(languageLabel(.en)));
@@ -196,7 +203,7 @@ test "selecting a saved model keeps the draft and provider default" {
     state.restoreModel();
     window.settle(0.2);
     try std.testing.expectEqualStrings("first", state.composer.model.text());
-    try clickControl(&window, i18n.tr(.new_chat));
+    try clickControl(&window, "保留草稿");
     window.settle(0.2);
     try std.testing.expectEqualStrings("second", state.composer.model.text());
     try std.testing.expectEqualStrings("保留草稿", state.threads.items[state.active].draft.text());
@@ -378,7 +385,7 @@ test "old sessions keep defaults and preference-only changes survive restart" {
     }
 }
 
-test "new chat reuses an unsent launcher thread instead of multiplying empty threads" {
+test "new chat preserves drafts in the sidebar and reuses only empty launchers" {
     const a = std.testing.allocator;
     const profile = try @import("config.zig").Profile.init(a, "", "", "");
     var state: Workbench = .{ .allocator = a, .settings = .{ .catalog = .{ .active = profile }, .path = "" } };
@@ -389,15 +396,20 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     defer window.deinit();
     window.settle(1);
 
-    // Launcher with a draft (and/or project): clicking 新建对话 must stay on the launcher, not spawn duplicates.
+    try clickControl(&window, i18n.tr(.new_chat));
+    window.settle(0.1);
+    try std.testing.expectEqual(@as(usize, 1), state.threads.items.len);
+    try std.testing.expect(window.ctx.focus == state.threads.items[0].draft.last_id);
     state.threads.items[0].draft.set("尚未发送的草稿");
     window.settle(0.1);
     try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.1);
-    try std.testing.expectEqual(@as(usize, 1), state.threads.items.len);
-    try std.testing.expectEqualStrings("尚未发送的草稿", state.threads.items[0].draft.text());
-
-    // Once a thread has sent messages, 新建对话 creates one launcher thread and subsequent clicks reuse it.
+    try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
+    try std.testing.expectEqualStrings("", state.threads.items[state.active].draft.text());
+    try clickControl(&window, "尚未发送的草稿");
+    window.settle(0.1);
+    try std.testing.expectEqualStrings("尚未发送的草稿", state.threads.items[state.active].draft.text());
+    state.threads.items[0].draft.clear();
     try state.threads.items[0].chat.history.append(a, .{ .role = .user, .content = try a.dupe(u8, "第一条消息") });
     window.settle(0.1);
     try clickControl(&window, i18n.tr(.new_chat));
@@ -405,9 +417,7 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
     try std.testing.expectEqual(@as(usize, 1), state.active);
 
-    // Adding a draft on the new launcher thread and clicking 新建对话 from either thread reuses that launcher.
-    state.threads.items[1].draft.set("第二条草稿");
-    window.settle(0.1);
+    // Repeated clicks reuse the blank launcher.
     try clickControl(&window, i18n.tr(.new_chat));
     window.settle(0.1);
     try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
@@ -419,7 +429,7 @@ test "new chat reuses an unsent launcher thread instead of multiplying empty thr
     window.settle(0.1);
     try std.testing.expectEqual(@as(usize, 2), state.threads.items.len);
     try std.testing.expectEqual(@as(usize, 1), state.active);
-    try std.testing.expectEqualStrings("第二条草稿", state.threads.items[1].draft.text());
+    try std.testing.expectEqualStrings("", state.threads.items[1].draft.text());
 }
 
 test "search panel finds clipped titles and message bodies without changing drafts" {
@@ -665,7 +675,7 @@ test "workspace groups collapse and keep project and standalone drafts separate"
     try std.testing.expectEqualStrings("alpha", local.chat.project);
     try std.testing.expect(local.draft.text().len == 0 and local.runtime.permissions.entries.items.len == 0);
     local.draft.set("local draft");
-    try clickControl(&window, i18n.tr(.new_chat));
+    try clickControl(&window, "standalone draft");
     window.settle(0.2);
     try std.testing.expectEqualStrings("standalone draft", state.threads.items[state.active].draft.text());
     try clickControl(&window, i18n.tr(.new_in_workspace));

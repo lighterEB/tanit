@@ -240,10 +240,10 @@ pub fn run(j: anytype) !void {
                 }
                 if (j.stop.isSet()) return error.Canceled;
                 const checking = if (j.required_check) |check| req.kind == .command and req.process == null and req.external == null and
-                    std.mem.eql(u8, req.script, check) else false;
+                    req.program == null and std.mem.eql(u8, req.script, check) else false;
                 const concurrent_write = checking and j.manager != null and j.manager.?.active();
                 if (approved) j.phase.store(.tool_execution, .monotonic);
-                if (approved and j.create_chat_dir and req.kind != .clock and req.web == null and req.external == null) {
+                if (approved and j.create_chat_dir and req.js == null and req.kind != .clock and req.web == null and req.external == null) {
                     try @import("workspace.zig").ensureChatDir(j.io, j.project);
                     j.create_chat_dir = false;
                 }
@@ -271,7 +271,7 @@ pub fn run(j: anytype) !void {
                     if (!automatic or req.kind == .command or req.kind == .edit or req.kind == .create)
                         try failures.append(arena, req);
                 } else failures.clearRetainingCapacity();
-                if (req.kind == .read and outcome.status == .success) j.files_read += cost;
+                if (req.kind == .read and !req.directory and outcome.status == .success) j.files_read += cost;
                 if (j.required_check != null) {
                     if (checking and approved) {
                         j.verification = if (outcome.status != .success) .failed else if (concurrent_write) .stale else .passed;
