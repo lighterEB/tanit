@@ -46,10 +46,10 @@ def check_draft(binary, packaged):
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('TANIT_', 'NANOUI_'))}
         env.update(APPDATA=home, HOME=home)
         session = Path(home) / ('Tanit' if os.name == 'nt' else 'Library/Application Support/Tanit') / 'sessions.json'
-        # New chat focuses the unsent draft, including after a restart.
+        # Reopen the saved draft by title. New chat starts a separate blank thread.
         for app, steps, expected in [
             (binary, 'chord:cmd+n;type:打包验证', '打包验证'),
-            (packaged, 'chord:cmd+n;key:end;type:OK', '打包验证OK'),
+            (packaged, 'click:打包验证;key:end;type:OK', '打包验证OK'),
         ]:
             subprocess.run([app, f'--nanoui-snapshot={home}/package.png', '--nanoui-script=' + steps],
                            env=env, check=True, timeout=12)
